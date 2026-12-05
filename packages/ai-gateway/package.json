@@ -8,6 +8,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "lint:js": "eslint . --max-warnings 0",
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {

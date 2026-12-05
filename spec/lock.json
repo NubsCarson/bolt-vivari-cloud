@@ -129,9 +129,200 @@
         "c4404bb2e91c"
       ]
     },
+    "spec/billingQuota.md": {
+      "@document": [
+        "53b21c4e6770"
+      ],
+      "## Story: Meter credits safely without overspend": [
+        "b1fe8f14eb7c"
+      ],
+      "Story: Meter credits safely without overspend / A quota account tracks monthly allowance, rollover top-ups, and active holds": [
+        "73ea266cf32e",
+        "1917bc15ad1a"
+      ],
+      "Story: Meter credits safely without overspend / Pre-flight holds only succeed when total available balance covers them": [
+        "e3b0c44298fc",
+        "9d83dad12ad4",
+        "ba0a34850187"
+      ],
+      "Story: Meter credits safely without overspend / Settlement debits monthly credits before rollover top-ups and releases its hold": [
+        "e3b0c44298fc",
+        "757943da68fe",
+        "ba0a34850187"
+      ],
+      "Story: Meter credits safely without overspend / Aborted turns release their reserved hold cleanly without charging credits": [
+        "e3b0c44298fc",
+        "33b04f1ff0be",
+        "ba0a34850187"
+      ],
+      "Story: Meter credits safely without overspend / Top-up purchases add non-expiring rollover credits": [
+        "e3b0c44298fc",
+        "d33f909f3696",
+        "ba0a34850187"
+      ],
+      "Story: Meter credits safely without overspend / Balances, holds, and spend counters are never negative": [
+        "e3b0c44298fc",
+        "c0be8207eef2",
+        "ba0a34850187"
+      ],
+      "Story: Meter credits safely without overspend / Total active holds never exceed total remaining credits": [
+        "e3b0c44298fc",
+        "a7bc496de26a",
+        "ba0a34850187"
+      ],
+      "Story: Meter credits safely without overspend / Zero active holds implies zero reserved credits": [
+        "e3b0c44298fc",
+        "36e93f6b165b",
+        "ba0a34850187"
+      ],
+      "Story: Meter credits safely without overspend / Rollover top-up credits are never debited while monthly credits remain": [
+        "e3b0c44298fc",
+        "a6d8fcaea42a",
+        "ba0a34850187"
+      ],
+      "Story: Meter credits safely without overspend / Rollover top-up credits can be spent once monthly credits are exhausted": [
+        "e3b0c44298fc",
+        "9501254acd97",
+        "ba0a34850187"
+      ]
+    },
+    "spec/contextConsent.md": {
+      "@document": [
+        "df6b33c66e96"
+      ],
+      "## Story: Protect personal email and calendar context with explicit consent": [
+        "45fa3b49dfc8"
+      ],
+      "Story: Protect personal email and calendar context with explicit consent / Consent starts signed out with no OAuth tokens or stored context": [
+        "e3b0c44298fc",
+        "73f3b0ae033d"
+      ],
+      "Story: Protect personal email and calendar context with explicit consent / Initial sign-in grants identity only and never enables context scopes": [
+        "e3b0c44298fc",
+        "724783df9048",
+        "3a9c6cc24f64"
+      ],
+      "Story: Protect personal email and calendar context with explicit consent / Context sync requires explicit opt-in after sign-in": [
+        "e3b0c44298fc",
+        "6d4f3f17bea6",
+        "3a9c6cc24f64"
+      ],
+      "Story: Protect personal email and calendar context with explicit consent / Syncing extracts a structured profile and between 3 and 5 suggestions": [
+        "e3b0c44298fc",
+        "ca8c9553de1e",
+        "3a9c6cc24f64"
+      ],
+      "Story: Protect personal email and calendar context with explicit consent / Users can dismiss individual suggestion cards": [
+        "e3b0c44298fc",
+        "4ad5b3250f6d",
+        "3a9c6cc24f64"
+      ],
+      "Story: Protect personal email and calendar context with explicit consent / One-click revoke clears consent, OAuth tokens, profile, and suggestions atomically": [
+        "e3b0c44298fc",
+        "c5bd9f8a6781",
+        "3a9c6cc24f64"
+      ],
+      "Story: Protect personal email and calendar context with explicit consent / Context consent requires an authenticated session": [
+        "e3b0c44298fc",
+        "630622a6ad6f",
+        "3a9c6cc24f64"
+      ],
+      "Story: Protect personal email and calendar context with explicit consent / Stored context profiles require active sign-in and explicit consent": [
+        "e3b0c44298fc",
+        "043aed235d2e",
+        "3a9c6cc24f64"
+      ],
+      "Story: Protect personal email and calendar context with explicit consent / Active suggestions exist only when a profile is present and stay bounded": [
+        "e3b0c44298fc",
+        "cf11026210e8",
+        "3a9c6cc24f64"
+      ],
+      "Story: Protect personal email and calendar context with explicit consent / Revoking context leaves no tokens, profile, or suggestions behind": [
+        "e3b0c44298fc",
+        "61cdcd5da8f2",
+        "3a9c6cc24f64"
+      ],
+      "Story: Protect personal email and calendar context with explicit consent / A user can sign in, opt in, and sync personalized build suggestions": [
+        "e3b0c44298fc",
+        "a50ad1c8d43e",
+        "3a9c6cc24f64"
+      ]
+    },
     "spec/index.md": {
       "@document": [
-        "b4f1b3b07f62"
+        "2f30cbaa1630"
+      ]
+    },
+    "spec/studioSession.md": {
+      "@document": [
+        "0df159883ea5"
+      ],
+      "## Story: Transition from calm chat to self-healing Vivari Studio": [
+        "178f59de49a3"
+      ],
+      "Story: Transition from calm chat to self-healing Vivari Studio / A studio session tracks lifecycle phase, bounded repair count, and iframe recovery nonce": [
+        "e3b0c44298fc",
+        "66c1fba5be75"
+      ],
+      "Story: Transition from calm chat to self-healing Vivari Studio / Opening Studio moves from calm chat home into booting": [
+        "e3b0c44298fc",
+        "f82cff44d480",
+        "cbbf2bd08601"
+      ],
+      "Story: Transition from calm chat to self-healing Vivari Studio / A healthy boot marks the Studio ready": [
+        "e3b0c44298fc",
+        "ed83920f3b79",
+        "cbbf2bd08601"
+      ],
+      "Story: Transition from calm chat to self-healing Vivari Studio / Reporting a preview crash starts bounded auto-repair and flags the visible iframe": [
+        "e3b0c44298fc",
+        "cd238e8766e5",
+        "cbbf2bd08601"
+      ],
+      "Story: Transition from calm chat to self-healing Vivari Studio / Completing repair reloads the visible iframe when crashed and blank, or preserves DOM on healthy HMR": [
+        "e3b0c44298fc",
+        "03006783bba8",
+        "cbbf2bd08601"
+      ],
+      "Story: Transition from calm chat to self-healing Vivari Studio / A failed repair attempt retries up to the budget before escalating to manual error": [
+        "e3b0c44298fc",
+        "fbefca859258",
+        "cbbf2bd08601"
+      ],
+      "Story: Transition from calm chat to self-healing Vivari Studio / Manual retry resets the repair budget and forces a fresh preview boot": [
+        "e3b0c44298fc",
+        "d1be94905cef",
+        "cbbf2bd08601"
+      ],
+      "Story: Transition from calm chat to self-healing Vivari Studio / Auto-repair attempts never exceed the budget and nonce never decreases": [
+        "e3b0c44298fc",
+        "4ac2d59976dc",
+        "cbbf2bd08601"
+      ],
+      "Story: Transition from calm chat to self-healing Vivari Studio / A ready Studio never leaves the visible preview flagged as crashed": [
+        "e3b0c44298fc",
+        "2878a2a951e6",
+        "cbbf2bd08601"
+      ],
+      "Story: Transition from calm chat to self-healing Vivari Studio / Recovery nonce never moves backward": [
+        "e3b0c44298fc",
+        "792619b86715",
+        "cbbf2bd08601"
+      ],
+      "Story: Transition from calm chat to self-healing Vivari Studio / Completing repair on a crashed blank iframe bumps the recovery nonce, while healthy HMR preserves it": [
+        "e3b0c44298fc",
+        "9a565cc561c4",
+        "ce43deca45de"
+      ],
+      "Story: Transition from calm chat to self-healing Vivari Studio / Studio can recover a crashed blank iframe back to ready": [
+        "e3b0c44298fc",
+        "3c7d989afaf0",
+        "cbbf2bd08601"
+      ],
+      "Story: Transition from calm chat to self-healing Vivari Studio / Studio escalates to manual error once all repair attempts are exhausted": [
+        "e3b0c44298fc",
+        "48c55c1b4eae",
+        "cbbf2bd08601"
       ]
     }
   },

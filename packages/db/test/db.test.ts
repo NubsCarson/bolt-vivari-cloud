@@ -1,0 +1,209 @@
+import { describe, expect, test } from "vitest";
+import {
+  applyAsyncSchema,
+  createD1DbStore,
+  createDbRepositories,
+  createFieldCipher,
+  createNodeSqliteDbStore,
+  type D1DatabaseLike,
+  type SqlParam,
+} from "../src/index.ts";
+
+describe("@repo/db", () => {
+  test("applies all 16 schema tables and runs typed repository CRUD + snapshot persistence", () => {
+    const db = createNodeSqliteDbStore(":memory:");
+    try {
+      const tables = db
+        .query<{ readonly name: string }>(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC",
+        )
+        .map((row) => row.name);
+      expect(tables).toEqual([
+        "build_suggestions",
+        "chat_messages",
+        "cloud_connections",
+        "context_profiles",
+        "credit_balances",
+        "credit_holds",
+        "credit_ledger",
+        "oauth_tokens",
+        "sessions",
+        "snapshot_blobs",
+        "stripe_events",
+        "subscriptions",
+        "users",
+        "workspace_deployments",
+        "workspace_snapshots",
+        "workspaces",
+      ]);
+
+      const repos = createDbRepositories(db);
+      const user = repos.users.upsertGoogleUser({
+        googleSub: "sub-123",
+        email: "founder@example.com",
+        name: "Maya Founder",
+        avatarUrl: "https://example.com/avatar.png",
+      });
+      expect(user.isDemo).toBe(false);
+      expect(repos.users.findByGoogleSub("sub-123")?.id).toBe(user.id);
+
+      const session = repos.sessions.create({
+        id: "sess_hash_1",
+        userId: user.id,
+        expiresAt: Date.now() + 60_000,
+        ipHash: "iphash",
+      });
+      expect(repos.sessions.findActiveById(session.id)?.userId).toBe(user.id);
+      repos.sessions.revokeById(session.id);
+      expect(repos.sessions.findActiveById(session.id)).toBeUndefined();
+
+      const profile = repos.contextProfiles.upsert({
+        userId: user.id,
+        sourceMode: "google_live",
+        profile: {
+          role: "Founder",
+          industry: "SaaS",
+          summary: "Runs weekly client invoicing",
+          recurringWorkflows: [],
+          toolsUsed: ["Sheets", "Stripe"],
+          upcomingMilestones: [],
+          focusAreas: ["Automation"],
+        },
+        sourceStats: {
+          emailsAnalyzed: 18,
+          calendarEventsAnalyzed: 12,
+          lastWindowDays: 30,
+          syncedAt: Date.now(),
+        },
+      });
+      const suggestions = repos.buildSuggestions.replaceForUser(user.id, profile.id, [
+        {
+          title: "Invoice Tracker",
+          summary: "Automate Friday sheets",
+          signalLabel: "Weekly Friday invoice sheet",
+          stackBadge: "React + Supabase",
+          estimatedCredits: 25,
+          seedPrompt: "Build an invoice tracker",
+          rank: 1,
+        },
+      ]);
+      expect(suggestions).toHaveLength(1);
+      const firstSuggestion = suggestions[0];
+      expect(firstSuggestion).toBeDefined();
+      expect(repos.buildSuggestions.updateStatus(user.id, firstSuggestion ? firstSuggestion.id : "", "launched")).toBe(true);
+
+      const ws = repos.workspaces.create({
+        userId: user.id,
+        title: "Invoice Tracker",
+        mode: "studio",
+      });
+      const msg = repos.chatMessages.append({
+        workspaceId: ws.id,
+        role: "user",
+        content: { text: "Build an invoice tracker" },
+      });
+      expect(repos.chatMessages.listByWorkspaceId(ws.id)).toEqual([msg]);
+
+      const snap = repos.snapshots.save(ws.id, user.id, {
+        "package.json": "{\"name\":\"app\"}",
+        "src/App.tsx": "export function App() { return null; }",
+      });
+      expect(snap?.fileCount).toBe(2);
+      expect(snap).toBeDefined();
+      const savedSnapId = snap ? snap.id : "";
+      expect(repos.snapshots.getLatest(ws.id)?.id).toBe(savedSnapId);
+      expect(repos.snapshots.getFilesBySnapshotId(savedSnapId)).toEqual({
+        "package.json": "{\"name\":\"app\"}",
+        "src/App.tsx": "export function App() { return null; }",
+      });
+
+      repos.cloudConnections.upsert({
+        userId: user.id,
+        provider: "supabase",
+        accountLabel: "maya@studio",
+        credentialsEnc: "v1:cipher",
+      });
+      expect(repos.cloudConnections.listByUserId(user.id)).toHaveLength(1);
+
+      const dep = repos.deployments.create({
+        workspaceId: ws.id,
+        userId: user.id,
+        provider: "vercel",
+        status: "queued",
+        envKeys: ["VITE_SUPABASE_URL"],
+      });
+      const ready = repos.deployments.updateStatus(dep.id, user.id, {
+        status: "ready",
+        liveUrl: "https://invoice-tracker.vercel.app",
+      });
+      expect(ready?.liveUrl).toBe("https://invoice-tracker.vercel.app");
+    } finally {
+      db.close();
+    }
+  });
+
+  test("encrypts and decrypts fields with AES-256-GCM and HKDF purpose binding", () => {
+    const cipher = createFieldCipher("test-master-encryption-key-32-bytes");
+    const encrypted = cipher.encrypt("ya29.access-token-sample", "oauth:google:access");
+    expect(encrypted.startsWith("v1:")).toBe(true);
+    expect(cipher.decrypt(encrypted, "oauth:google:access")).toBe("ya29.access-token-sample");
+    expect(() => cipher.decrypt(encrypted, "oauth:google:refresh")).toThrow();
+  });
+
+  test("rolls back failed savepoint transactions cleanly", () => {
+    const db = createNodeSqliteDbStore(":memory:");
+    try {
+      const repos = createDbRepositories(db);
+      const user = repos.users.upsertDemoUser({
+        email: "demo@example.com",
+        name: "Demo User",
+        avatarUrl: null,
+      });
+      expect(() =>
+        db.transaction(() => {
+          repos.workspaces.create({ userId: user.id, title: "Rolled back" });
+          throw new Error("abort");
+        }),
+      ).toThrow("abort");
+      expect(repos.workspaces.listByUserId(user.id)).toHaveLength(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("adapts D1-like async interface cleanly", async () => {
+    const executed: string[] = [];
+    const fakeD1: D1DatabaseLike = {
+      exec(sql: string) {
+        executed.push(sql);
+        return Promise.resolve();
+      },
+      prepare(sql: string) {
+        let bound: readonly SqlParam[] = [];
+        const stmt = {
+          bind(...values: readonly SqlParam[]) {
+            bound = values;
+            return stmt;
+          },
+          all<Row = Record<string, unknown>>() {
+            return Promise.resolve({ results: [{ sql, count: bound.length }] as unknown as readonly Row[] });
+          },
+          first<Row = Record<string, unknown>>() {
+            return Promise.resolve({ sql, count: bound.length } as unknown as Row);
+          },
+          run() {
+            return Promise.resolve({ meta: { changes: 1, last_row_id: 7 } });
+          },
+        };
+        return stmt;
+      },
+    };
+    const d1Store = createD1DbStore(fakeD1);
+    await applyAsyncSchema(d1Store);
+    expect(executed.length).toBeGreaterThanOrEqual(16);
+    const row = await d1Store.queryOne<{ readonly count: number }>("SELECT 1", ["a"]);
+    expect(row?.count).toBe(1);
+    const res = await d1Store.execute("DELETE FROM sessions", []);
+    expect(res.changes).toBe(1);
+  });
+});

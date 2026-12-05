@@ -3,3 +3,82 @@
 @source "./";
 @source not "./**/*.meta.tsx";
 @source not "./**/*.stories.tsx";
+
+:root {
+  color-scheme: light dark;
+}
+
+.light {
+  color-scheme: light;
+}
+
+.dark {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  min-block-size: 100dvb;
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+[data-vt="composer"] {
+  view-transition-name: prompt-composer;
+}
+
+::view-transition-old(prompt-composer),
+::view-transition-new(prompt-composer) {
+  animation-duration: var(--duration-slow);
+  animation-timing-function: var(--ease-standard);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none;
+  }
+}
+
+[data-grid="suggestions"] {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 1rem;
+}
+
+[data-card="suggestion"] {
+  grid-row: span 4;
+  display: grid;
+  grid-template-rows: auto auto 1fr auto;
+  grid-template-rows: subgrid;
+  row-gap: 0.5rem;
+  min-inline-size: 0;
+  overflow: hidden;
+}
+
+[data-pane="studio"] {
+  container-type: inline-size;
+  min-inline-size: 0;
+}
+
+@container (inline-size < 420px) {
+  [data-toolbar-label] {
+    display: none;
+  }
+}
+
+@media (forced-colors: active) {
+  [data-card="suggestion"],
+  dialog:modal {
+    border: 1px solid CanvasText;
+  }
+}

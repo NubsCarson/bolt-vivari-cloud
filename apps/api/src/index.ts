@@ -1,34 +1,30 @@
-export const API_DEFAULT_PORT = 4325;
+import {
+  API_DEFAULT_PORT,
+  createApiApp,
+  type ApiApp,
+  type ApiEnvMap,
+  type ApiHealthStatus,
+  type CreateApiAppOptions,
+} from "./app.ts";
+
+let defaultApp: ApiApp | null = null;
+
+function getDefaultApp(): ApiApp {
+  if (!defaultApp) {
+    defaultApp = createApiApp();
+  }
+  return defaultApp;
+}
 
 export function handleApiRequest(request: Request): Promise<Response> {
-  const url = new URL(request.url);
-  if (url.pathname === "/api/health" && request.method === "GET") {
-    return Promise.resolve(
-      new Response(
-        JSON.stringify({
-          ok: true,
-          service: "bolt-vivari-cloud-api",
-          port: API_DEFAULT_PORT,
-        }),
-        {
-          status: 200,
-          headers: {
-            "content-type": "application/json; charset=utf-8",
-            "cache-control": "no-store",
-            "x-content-type-options": "nosniff",
-          },
-        },
-      ),
-    );
-  }
-  return Promise.resolve(
-    new Response(JSON.stringify({ error: "Not found" }), {
-      status: 404,
-      headers: {
-        "content-type": "application/json; charset=utf-8",
-        "cache-control": "no-store",
-        "x-content-type-options": "nosniff",
-      },
-    }),
-  );
+  return getDefaultApp().handle(request);
 }
+
+export {
+  API_DEFAULT_PORT,
+  createApiApp,
+  type ApiApp,
+  type ApiEnvMap,
+  type ApiHealthStatus,
+  type CreateApiAppOptions,
+};

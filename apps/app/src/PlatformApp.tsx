@@ -1,0 +1,72 @@
+import { useSyncExternalStore } from "react";
+import { X } from "lucide-react";
+import { Alert, Button } from "@repo/ui";
+import { BillingDialog } from "./components/BillingDialog.tsx";
+import { ChatHome } from "./components/ChatHome.tsx";
+import { CloudDialog } from "./components/CloudDialog.tsx";
+import { PrivacyDialog } from "./components/PrivacyDialog.tsx";
+import { StudioWorkbench } from "./components/StudioWorkbench.tsx";
+import { TopBar } from "./components/TopBar.tsx";
+import { type PlatformStore, createPlatformStore } from "./state/platform-store.ts";
+
+let defaultStore: PlatformStore | null = null;
+
+function getDefaultStore(): PlatformStore {
+  if (!defaultStore) {
+    defaultStore = createPlatformStore();
+  }
+  return defaultStore;
+}
+
+export interface PlatformAppProps {
+  readonly store?: PlatformStore;
+}
+
+export function PlatformApp({ store }: PlatformAppProps) {
+  const activeStore = store ?? getDefaultStore();
+  const snapshot = useSyncExternalStore(activeStore.subscribe, activeStore.getSnapshot, activeStore.getSnapshot);
+
+  return (
+    <div className="flex min-h-dvh flex-col bg-background text-foreground">
+      <a
+        href={snapshot.route.kind === "studio" ? "#studio-heading" : "#home-heading"}
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-primary focus:px-3 focus:py-1.5 focus:text-xs focus:font-medium focus:text-primary-foreground"
+      >
+        Skip to content
+      </a>
+
+      <TopBar snapshot={snapshot} store={activeStore} />
+
+      {snapshot.urgentAlert && (
+        <div className="mx-auto w-full max-w-4xl px-4 pt-3">
+          <Alert variant="destructive" className="flex items-center justify-between gap-3">
+            <span>{snapshot.urgentAlert}</span>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Dismiss alert"
+              onClick={() => activeStore.clearAlert()}
+              className="size-7"
+            >
+              <X className="size-3.5" aria-hidden="true" />
+            </Button>
+          </Alert>
+        </div>
+      )}
+
+      {snapshot.route.kind === "studio" ? (
+        <StudioWorkbench snapshot={snapshot} store={activeStore} />
+      ) : (
+        <ChatHome snapshot={snapshot} store={activeStore} />
+      )}
+
+      <BillingDialog snapshot={snapshot} store={activeStore} />
+      <PrivacyDialog snapshot={snapshot} store={activeStore} />
+      <CloudDialog snapshot={snapshot} store={activeStore} />
+
+      <p role="status" aria-live="polite" className="sr-only">
+        {snapshot.announcement}
+      </p>
+    </div>
+  );
+}

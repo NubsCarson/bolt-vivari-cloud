@@ -96,6 +96,43 @@ function scratchApp(): { readonly root: string; readonly app: string; readonly t
     fs.symlinkSync(name === "@repo/design-system" ? design : fs.realpathSync(path.join(modules, name)), link);
   }
   buildTokenProject(design);
+  const greeterMain = [
+    'import { Layer, ManagedRuntime } from "effect";',
+    'import * as KeyValueStore from "effect/persistence/KeyValueStore";',
+    'import { StrictMode } from "react";',
+    'import { flushSync } from "react-dom";',
+    'import { createRoot } from "react-dom/client";',
+    'import { ready } from "../gen/app.react.ts";',
+    'import { App } from "./App.tsx";',
+    'import { greeter, linked } from "./greeter.vibe";',
+    'import { nameIn } from "./link.ts";',
+    'import "./main.css";',
+    'const root = createRoot(document.getElementById("root")!);',
+    "const runtimeOf = (layer: typeof greeter) => ManagedRuntime.make(Layer.provide(layer, KeyValueStore.layerStorage(() => localStorage)));",
+    "type Greeter = ReturnType<typeof runtimeOf>;",
+    "let latest = runtimeOf(greeter);",
+    "let showing: Greeter | undefined;",
+    "const carried = nameIn(location.search);",
+    'const opened = carried ? latest.runPromiseExit(linked({ type: "greet", name: carried })) : Promise.resolve(undefined);',
+    "async function show(runtime: Greeter) {",
+    "  const greeted = await opened;",
+    "  await ready(runtime);",
+    "  if (runtime !== latest) return runtime.dispose();",
+    "  flushSync(() => root.render(<StrictMode><App runtime={runtime} greeted={greeted} /></StrictMode>));",
+    "  const previous = showing;",
+    "  showing = runtime;",
+    "  return previous?.dispose();",
+    "}",
+    "void show(latest);",
+    'import.meta.hot?.accept("./greeter.vibe", (saved) => {',
+    "  if (saved === undefined) return;",
+    '  if (!Layer.isLayer(saved.greeter)) return import.meta.hot!.invalidate("greeter.vibe no longer exports greeter");',
+    "  latest = runtimeOf(saved.greeter as typeof greeter);",
+    "  void show(latest);",
+    "});",
+    "",
+  ].join("\n");
+  fs.writeFileSync(path.join(app, "src/main.tsx"), greeterMain);
   return { root, app, tokens: path.join(design, "tokens.json") };
 }
 
@@ -255,6 +292,17 @@ describe("project CLI", () => {
               android: { kind: "boolean", description: "Open the app in an Android emulator, or a phone attached over USB, booting the only AVD if none is attached" },
               target: { kind: "string", description: "The simulator's name or UDID, or the AVD's name or adb serial, to open with --ios or --android" },
               https: { kind: "boolean", description: "Serve over HTTPS with a self-signed certificate, for what a phone's browser allows only on a secure page" },
+            },
+          },
+          {
+            name: "prepare-vivari",
+            summary: "Prepare Vivari preview service worker, bridge files, and Bug A Request-shimmed worker assets",
+            usage: "pnpm cli prepare-vivari [--app <path>] [--force] [--offline] [--sync-public] [--json]",
+            flags: {
+              app: { kind: "string", short: "a", description: "App package directory to prepare (defaults to apps/app)" },
+              force: { kind: "boolean", description: "Rebuild cached Vivari bridge files and npm pack even if already stamped" },
+              offline: { kind: "boolean", description: "Skip remote GitHub fetch when local bridge cache is unavailable" },
+              "sync-public": { kind: "boolean", description: "Also mirror worker assets and vendor pack into public/assets and public/vendor" },
             },
           },
         ],
@@ -830,6 +878,48 @@ describe("project CLI", () => {
       });
     } finally {
       await new Promise<void>((resolve) => { server.close(() => { resolve(); }); });
+    }
+  });
+
+  test("prepare-vivari injects inspector into preview sw.js and patches process-worker Request shim", async () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "prepare-vivari-test-"));
+    try {
+      const appDir = path.join(scratch, "apps/app");
+      fs.mkdirSync(path.join(appDir, "public"), { recursive: true });
+      fs.writeFileSync(path.join(appDir, "public/inspector-script.js"), "globalThis.__INSPECTOR_SENTINEL__ = true;\n");
+      const recorded = createRecorder();
+      const exitCode = await runCli({
+        argv: ["prepare-vivari", "--app", path.relative(templateRoot, appDir), "--offline", "--json"],
+        commands,
+        rootDir: templateRoot,
+        cwd: templateRoot,
+        io: recorded.io,
+      });
+      expect(exitCode).toBe(0);
+      const report = parseJson(recorded.out()) as {
+        readonly ok: boolean;
+        readonly command: string;
+        readonly data: {
+          readonly patchedProcessWorker: string | null;
+          readonly copiedAssets: readonly string[];
+        };
+      };
+      expect(report.ok).toBe(true);
+      expect(report.command).toBe("prepare-vivari");
+      expect(report.data.patchedProcessWorker).toMatch(/^process-worker-.*\.js$/);
+
+      const previewSw = fs.readFileSync(path.join(appDir, ".cache/vivari-preview/sw.js"), "utf8");
+      expect(previewSw).toContain("__INSPECTOR_SENTINEL__");
+
+      const ideSw = fs.readFileSync(path.join(appDir, "public/sw.js"), "utf8");
+      expect(ideSw).toContain("skipWaiting");
+
+      const workerFile = path.join(appDir, ".cache/vivari-assets", report.data.patchedProcessWorker!);
+      const workerSource = fs.readFileSync(workerFile, "utf8");
+      expect(workerSource).toContain("bolt.vivari.requestBodyShimInstalled");
+      expect(workerSource).toContain("class __VivariRequest extends __VVNativeReq");
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
     }
   });
 });

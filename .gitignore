@@ -20,6 +20,12 @@ _apalache-out/
 /.t3/skills
 .turbo/
 .cache/
+.data/
+*.sqlite
+*.sqlite-*
+.env
+.env.local
+.env.*.local
 .alchemy/
 .wrangler/
 .worktrees/

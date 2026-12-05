@@ -1,0 +1,222 @@
+import {
+  ArrowRight,
+  Calendar,
+  Mail,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  X,
+} from "lucide-react";
+import { Badge, Button, Card, CardFooter, CardTitle, Spinner } from "@repo/ui";
+import type { PlatformSnapshot, PlatformStore } from "../state/platform-store.ts";
+import { PromptComposer } from "./PromptComposer.tsx";
+
+export interface ChatHomeProps {
+  readonly snapshot: PlatformSnapshot;
+  readonly store: PlatformStore;
+}
+
+export function ChatHome({ snapshot, store }: ChatHomeProps) {
+  const { auth, context, busyContext, busyAuth, busyChat, selectedLane } = snapshot;
+  const tier = auth.billing?.tier ?? "free";
+  const activeSuggestions = context.suggestions.filter((item) => item.status === "active").slice(0, 5);
+  const firstName = auth.user?.name.split(" ")[0] ?? null;
+
+  return (
+    <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col justify-center gap-8 px-4 py-10 sm:px-6 sm:py-16">
+      <section className="flex flex-col items-center gap-3 text-center">
+        <Badge variant="outline" className="gap-1.5 px-3 py-1 text-xs">
+          <Sparkles className="size-3 text-primary" aria-hidden="true" />
+          <span>Frontier cloud AI · Instant browser studio</span>
+        </Badge>
+        <h1
+          id="home-heading"
+          tabIndex={-1}
+          className="text-3xl font-semibold tracking-tight text-foreground outline-none sm:text-4xl"
+        >
+          {firstName ? `What should we build next, ${firstName}?` : "What would you like to build?"}
+        </h1>
+        <p className="max-w-xl text-sm text-muted-foreground">
+          Start with a simple conversation, or optionally connect read-only Gmail &amp; Calendar to
+          discover tailored tools you can build and run live in your browser.
+        </p>
+      </section>
+
+      <section className="mx-auto w-full max-w-2xl">
+        <PromptComposer
+          lane={selectedLane}
+          tier={tier}
+          busy={busyChat}
+          placeholder="Ask anything or describe an app to build (e.g. 'Create a client invoice tracker with CSV export')..."
+          onLaneChange={(lane) => store.setLane(lane)}
+          onSubmit={(prompt) => void store.sendPrompt(prompt, false)}
+          onStop={() => store.stopStreaming()}
+        />
+      </section>
+
+      {!auth.authenticated && (
+        <section className="mx-auto flex w-full max-w-2xl flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 shadow-sm">
+          <div className="flex flex-col gap-0.5">
+            <p className="text-sm font-medium text-foreground">Try it immediately with zero setup</p>
+            <p className="text-xs text-muted-foreground">
+              Launch the interactive founder sandbox (Maya Lin) or sign in with Google SSO.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="primary"
+              size="sm"
+              loading={busyAuth}
+              onClick={() => void store.startDemoMode()}
+            >
+              Try Interactive Demo
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              data-auth-url="/api/auth/google/start?mode=signin"
+              onClick={() => void store.startGoogleAuth("signin")}
+            >
+              Sign in with Google
+            </Button>
+          </div>
+        </section>
+      )}
+
+      {auth.authenticated && !context.connected && (
+        <section className="mx-auto w-full max-w-2xl">
+          <Card className="gap-3 p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center gap-2">
+                  <Mail className="size-4 text-primary" aria-hidden="true" />
+                  <Calendar className="size-4 text-primary" aria-hidden="true" />
+                  <CardTitle>Personalize build ideas with Gmail &amp; Calendar</CardTitle>
+                </div>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  Optional read-only access (<span className="font-mono">gmail.readonly</span>,{" "}
+                  <span className="font-mono">calendar.readonly</span>). We extract recurring workflows
+                  in memory, never persist raw email bodies, and let you revoke &amp; purge in one click.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {auth.isDemo ? (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    loading={busyContext}
+                    onClick={() => void store.syncContext()}
+                  >
+                    Sync Demo Context
+                  </Button>
+                ) : (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    data-auth-url="/api/auth/google/start?mode=connect_context"
+                    onClick={() => void store.startGoogleAuth("connect_context")}
+                  >
+                    Connect Gmail &amp; Calendar
+                  </Button>
+                )}
+              </div>
+            </div>
+          </Card>
+        </section>
+      )}
+
+      {auth.authenticated && busyContext && (
+        <section className="mx-auto flex items-center gap-2 text-sm text-muted-foreground">
+          <Spinner size="sm" aria-hidden />
+          <span>Analyzing recent patterns to craft tailored app ideas...</span>
+        </section>
+      )}
+
+      {auth.authenticated && context.connected && context.profile && (
+        <section aria-labelledby="suggestions-heading" className="flex flex-col gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 id="suggestions-heading" className="text-sm font-semibold text-foreground">
+                Best things to build for you
+              </h2>
+              <Badge variant="secondary">
+                {context.profile.profile.role} · {context.profile.sourceStats.emailsAnalyzed} emails ·{" "}
+                {context.profile.sourceStats.calendarEventsAnalyzed} events
+              </Badge>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => store.openModal("privacy")}
+              >
+                <ShieldCheck className="size-3.5" aria-hidden="true" />
+                <span>Inspect &amp; Privacy</span>
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="Refresh personal context suggestions"
+                loading={busyContext}
+                onClick={() => void store.syncContext()}
+              >
+                <RefreshCw className="size-3.5" aria-hidden="true" />
+              </Button>
+            </div>
+          </div>
+
+          {activeSuggestions.length > 0 ? (
+            <div data-grid="suggestions">
+              {activeSuggestions.map((suggestion) => (
+                <Card key={suggestion.id} data-card="suggestion" className="p-4 transition-shadow hover:shadow-md">
+                  <div className="flex min-w-0 items-start justify-between gap-2">
+                    <Badge variant="info" className="min-w-0 max-w-full truncate">
+                      {suggestion.signalLabel}
+                    </Badge>
+                    <button
+                      type="button"
+                      aria-label={`Dismiss suggestion ${suggestion.title}`}
+                      onClick={() => void store.dismissSuggestion(suggestion.id)}
+                      className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+                    >
+                      <X className="size-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                  <CardTitle className="min-w-0 text-sm leading-snug">{suggestion.title}</CardTitle>
+                  <p className="min-w-0 text-xs leading-relaxed text-muted-foreground">{suggestion.summary}</p>
+                  <CardFooter className="min-w-0 flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <Badge variant="outline" className="max-w-full truncate">
+                        {suggestion.stackBadge}
+                      </Badge>
+                      <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+                        ~{suggestion.estimatedCredits} cr
+                      </span>
+                    </div>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={busyChat}
+                      onClick={() => void store.launchSuggestion(suggestion)}
+                      className="shrink-0"
+                    >
+                      <span>Build &amp; Open</span>
+                      <ArrowRight className="size-3.5" aria-hidden="true" />
+                    </Button>
+                  </CardFooter>
+                </Card>
+              ))}
+            </div>
+          ) : (
+            <Card className="p-4">
+              <p className="text-xs text-muted-foreground">
+                All current suggestions were dismissed. Type anything above or refresh your context to
+                generate fresh ideas.
+              </p>
+            </Card>
+          )}
+        </section>
+      )}
+    </main>
+  );
+}

@@ -1,0 +1,315 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+import type { CliContext, CommandResult } from "../runner.ts";
+
+export const VIVARI_UPSTREAM_REVISION = "3e8665304fe4a4aded91e8ce10161b59a3c40b7d";
+const STUDIO_PUBLIC_PREFIX = "packages/studio/public";
+const BRIDGE_FILES = ["__vv-bridge.html", "__vv-preview-boot.html"] as const;
+const PACK_RECIPE_FILES = [
+  "scripts/vendor-npm.mjs",
+  "scripts/lib/pack-version.mjs",
+  "packages/kernel-host/node-gyp-stub.js",
+] as const;
+const NPM_PACK_REL = "vendor/npm-pack.bin";
+const SW_INJECTION_POINT = "const tag =\n    flag +";
+const WORKER_GLOBALS_ANCHOR = "function installWebGlobals(g) {";
+const WORKER_PATCH_MARKER = "bolt.vivari.requestBodyShimInstalled";
+
+export interface PrepareVivariFlags {
+  readonly app?: string;
+  readonly force: boolean;
+  readonly offline: boolean;
+  readonly "sync-public": boolean;
+}
+
+export interface PrepareVivariData {
+  readonly appDir: string;
+  readonly revision: string;
+  readonly sdkDir: string;
+  readonly previewCacheDir: string;
+  readonly assetsCacheDir: string;
+  readonly vendorCacheDir: string;
+  readonly copiedAssets: readonly string[];
+  readonly patchedProcessWorker: string | null;
+  readonly bridgeSource: "cached" | "local-seed" | "downloaded" | "offline-skipped";
+  readonly syncedPublic: boolean;
+}
+
+const IDE_SERVICE_WORKER_SOURCE = [
+  "(function () {",
+  "  const scope = globalThis;",
+  '  scope.addEventListener("install", () => {',
+  "    scope.skipWaiting();",
+  "  });",
+  '  scope.addEventListener("activate", (event) => {',
+  "    event.waitUntil(scope.clients.claim());",
+  "  });",
+  "})();",
+  "",
+].join("\n");
+
+function buildWorkerRequestShimSnippet(): string {
+  return [
+    "\tconst __vvReqMarker = Symbol.for(\"bolt.vivari.requestBodyShimInstalled\");",
+    "\tif (typeof g.Request === \"function\" && typeof g.ReadableStream === \"function\" && !g.Request[__vvReqMarker]) {",
+    "\t\tconst __VVNativeReq = g.Request;",
+    "\t\tconst __VVRS = g.ReadableStream;",
+    "\t\tconst __vvNativeBody = (v) => v === null || v === undefined || typeof v === \"string\" || v instanceof ArrayBuffer || ArrayBuffer.isView(v) || (typeof g.Blob === \"function\" && v instanceof g.Blob) || (typeof g.FormData === \"function\" && v instanceof g.FormData) || (typeof g.URLSearchParams === \"function\" && v instanceof g.URLSearchParams) || v instanceof __VVRS;",
+    "\t\tconst __vvBytes = (c) => { if (c instanceof Uint8Array) { const b = new Uint8Array(c.byteLength); b.set(c); return b; } if (ArrayBuffer.isView(c)) { const v = new Uint8Array(c.buffer, c.byteOffset, c.byteLength); const b = new Uint8Array(v.byteLength); b.set(v); return b; } if (c instanceof ArrayBuffer) { const b = new Uint8Array(c.byteLength); b.set(new Uint8Array(c)); return b; } const e = new TextEncoder().encode(typeof c === \"string\" ? c : String(c)); const b = new Uint8Array(e.byteLength); b.set(e); return b; };",
+    "\t\tconst __vvAdapt = (body) => {",
+    "\t\t\tif (__vvNativeBody(body) || typeof body !== \"object\" || body === null) return null;",
+    "\t\t\tif (typeof body[Symbol.asyncIterator] === \"function\") { let it = null; return new __VVRS({ start() { it = body[Symbol.asyncIterator](); }, async pull(c) { if (!it) { c.close(); return; } try { const s = await it.next(); if (s.done) { c.close(); return; } c.enqueue(__vvBytes(s.value)); } catch (e) { c.error(e); } }, async cancel() { if (it && typeof it.return === \"function\") await it.return(); } }); }",
+    "\t\t\tif (typeof body.on === \"function\" && typeof body.read === \"function\") { let done = false; return new __VVRS({ start(c) { body.on(\"data\", (ch) => { if (done) return; c.enqueue(__vvBytes(ch)); if (c.desiredSize !== null && c.desiredSize <= 0 && typeof body.pause === \"function\") body.pause(); }); body.on(\"end\", () => { if (done) return; done = true; c.close(); }); body.on(\"error\", (e) => { if (done) return; done = true; c.error(e); }); body.on(\"close\", () => { if (done) return; done = true; c.close(); }); }, pull() { if (!done && typeof body.resume === \"function\") body.resume(); }, cancel() { done = true; if (typeof body.destroy === \"function\") body.destroy(); } }); }",
+    "\t\t\treturn null;",
+    "\t\t};",
+    "\t\tclass __VivariRequest extends __VVNativeReq {",
+    "\t\t\tconstructor(input, init) {",
+    "\t\t\t\tif (init && init.body !== null && init.body !== undefined) { const st = __vvAdapt(init.body); if (st) { const ni = Object.assign({}, init, { body: st }); if (ni.duplex === undefined) ni.duplex = \"half\"; super(input, ni); return; } }",
+    "\t\t\t\tsuper(input, init);",
+    "\t\t\t}",
+    "\t\t\tstatic [Symbol.hasInstance](value) { return value instanceof __VVNativeReq; }",
+    "\t\t}",
+    "\t\tObject.defineProperty(__VivariRequest, \"name\", { value: __VVNativeReq.name });",
+    "\t\tObject.defineProperty(__VivariRequest, __vvReqMarker, { value: true });",
+    "\t\tg.Request = __VivariRequest;",
+    "\t}",
+  ].join("\n");
+}
+
+function resolveVivariSdkDir(rootDir: string, appDir: string): string {
+  const candidates = [
+    path.join(rootDir, "packages/vivari-studio/package.json"),
+    path.join(appDir, "package.json"),
+    path.join(rootDir, "package.json"),
+  ];
+  for (const manifest of candidates) {
+    if (!fs.existsSync(manifest)) continue;
+    try {
+      const req = createRequire(manifest);
+      return path.dirname(req.resolve("@vivari/core/package.json"));
+    } catch {
+      continue;
+    }
+  }
+  throw new Error("Could not resolve @vivari/core from packages/vivari-studio or apps/app.");
+}
+
+export function patchProcessWorkerSource(source: string): { readonly content: string; readonly patched: boolean } {
+  if (source.includes(WORKER_PATCH_MARKER)) {
+    return { content: source, patched: false };
+  }
+  const index = source.indexOf(WORKER_GLOBALS_ANCHOR);
+  if (index < 0) {
+    throw new Error("Could not locate installWebGlobals(g) in Vivari process-worker bundle.");
+  }
+  const insertAt = index + WORKER_GLOBALS_ANCHOR.length;
+  const content = `${source.slice(0, insertAt)}\n${buildWorkerRequestShimSnippet()}${source.slice(insertAt)}`;
+  return { content, patched: true };
+}
+
+export function injectInspectorIntoPreviewSw(swSource: string, inspectorSource: string): string {
+  if (!swSource.includes(SW_INJECTION_POINT)) {
+    throw new Error("Could not locate inspector injection point in Vivari preview service worker.");
+  }
+  const safeInspector = inspectorSource.replace(/<\/script/gi, "<\\/script");
+  const inspectorTag = `<script>${safeInspector}</script>`;
+  return swSource.replace(SW_INJECTION_POINT, () => `const tag =\n    ${JSON.stringify(inspectorTag)} +\n    flag +`);
+}
+
+async function fileExists(target: string): Promise<boolean> {
+  try {
+    await fsp.access(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function downloadFromVivari(scratchDir: string, relativePath: string): Promise<void> {
+  const url = `https://raw.githubusercontent.com/maitrungduc1410/vivari/${VIVARI_UPSTREAM_REVISION}/${relativePath}`;
+  const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+  if (!response.ok) {
+    throw new Error(`Could not fetch ${relativePath} from Vivari: HTTP ${String(response.status)}`);
+  }
+  const dest = path.join(scratchDir, relativePath);
+  await fsp.mkdir(path.dirname(dest), { recursive: true });
+  await fsp.writeFile(dest, new Uint8Array(await response.arrayBuffer()));
+}
+
+async function tryCopyFromLocalSeed(
+  rootDir: string,
+  previewCacheDir: string,
+  vendorCacheDir: string,
+): Promise<boolean> {
+  const seedRoots = [
+    process.env.VIVARI_SEED_DIR,
+    path.resolve(rootDir, "../bolt-diy-vivari"),
+  ].filter((value): value is string => Boolean(value));
+
+  for (const seedRoot of seedRoots) {
+    const stampFile = path.join(seedRoot, "public/vendor/.vivari-revision");
+    const stamp = await fsp.readFile(stampFile, "utf8").catch(() => "");
+    if (stamp.trim() !== VIVARI_UPSTREAM_REVISION) continue;
+    const bridgeSources = BRIDGE_FILES.map((file) => path.join(seedRoot, ".cache/vivari-preview", file));
+    const npmPackSource = path.join(seedRoot, "public", NPM_PACK_REL);
+    const present = await Promise.all([...bridgeSources, npmPackSource].map(fileExists));
+    if (!present.every(Boolean)) continue;
+
+    await fsp.mkdir(previewCacheDir, { recursive: true });
+    await fsp.mkdir(vendorCacheDir, { recursive: true });
+    await Promise.all([
+      ...BRIDGE_FILES.map((file) =>
+        fsp.copyFile(path.join(seedRoot, ".cache/vivari-preview", file), path.join(previewCacheDir, file)),
+      ),
+      fsp.copyFile(npmPackSource, path.join(vendorCacheDir, "npm-pack.bin")),
+    ]);
+    await fsp.writeFile(path.join(vendorCacheDir, ".vivari-revision"), VIVARI_UPSTREAM_REVISION);
+    return true;
+  }
+  return false;
+}
+
+async function prepareBridgeAndVendor(
+  rootDir: string,
+  previewCacheDir: string,
+  vendorCacheDir: string,
+  flags: PrepareVivariFlags,
+): Promise<"cached" | "local-seed" | "downloaded" | "offline-skipped"> {
+  const stampPath = path.join(vendorCacheDir, ".vivari-revision");
+  const required = [...BRIDGE_FILES.map((file) => path.join(previewCacheDir, file)), path.join(vendorCacheDir, "npm-pack.bin")];
+  const existingStamp = await fsp.readFile(stampPath, "utf8").catch(() => "");
+  const allPresent = (await Promise.all(required.map(fileExists))).every(Boolean);
+
+  if (!flags.force && existingStamp.trim() === VIVARI_UPSTREAM_REVISION && allPresent) {
+    return "cached";
+  }
+
+  if (await tryCopyFromLocalSeed(rootDir, previewCacheDir, vendorCacheDir)) {
+    return "local-seed";
+  }
+
+  if (flags.offline) {
+    return "offline-skipped";
+  }
+
+  const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), "bolt-vivari-"));
+  try {
+    await Promise.all(
+      [...PACK_RECIPE_FILES, ...BRIDGE_FILES.map((file) => `${STUDIO_PUBLIC_PREFIX}/${file}`)].map((rel) =>
+        downloadFromVivari(scratch, rel),
+      ),
+    );
+    execFileSync(process.execPath, [path.join(scratch, PACK_RECIPE_FILES[0])], {
+      cwd: scratch,
+      env: { ...process.env, VV_VENDOR_DIR: path.join(scratch, "npm") },
+      stdio: "pipe",
+    });
+    await fsp.mkdir(previewCacheDir, { recursive: true });
+    await fsp.mkdir(vendorCacheDir, { recursive: true });
+    await Promise.all([
+      ...BRIDGE_FILES.map((file) =>
+        fsp.copyFile(path.join(scratch, STUDIO_PUBLIC_PREFIX, file), path.join(previewCacheDir, file)),
+      ),
+      fsp.copyFile(path.join(scratch, STUDIO_PUBLIC_PREFIX, NPM_PACK_REL), path.join(vendorCacheDir, "npm-pack.bin")),
+    ]);
+    await fsp.writeFile(stampPath, VIVARI_UPSTREAM_REVISION);
+    return "downloaded";
+  } finally {
+    await fsp.rm(scratch, { recursive: true, force: true });
+  }
+}
+
+export async function runPrepareVivari(
+  args: { readonly flags: PrepareVivariFlags; readonly positionals: readonly string[] },
+  ctx: CliContext,
+): Promise<CommandResult<PrepareVivariData>> {
+  const appRel = args.flags.app ?? "apps/app";
+  const appDir = path.resolve(ctx.rootDir, appRel);
+  const publicDir = path.join(appDir, "public");
+  const previewCacheDir = path.join(appDir, ".cache/vivari-preview");
+  const assetsCacheDir = path.join(appDir, ".cache/vivari-assets");
+  const vendorCacheDir = path.join(appDir, ".cache/vivari-vendor");
+
+  const sdkDir = resolveVivariSdkDir(ctx.rootDir, appDir);
+  const sdkAssetsDir = path.join(sdkDir, "dist/assets");
+  const inspectorPath = path.join(publicDir, "inspector-script.js");
+
+  if (!(await fileExists(inspectorPath))) {
+    return {
+      ok: false,
+      message: `Missing inspector script at ${path.relative(ctx.rootDir, inspectorPath)}.`,
+    };
+  }
+
+  await fsp.mkdir(publicDir, { recursive: true });
+  await fsp.mkdir(previewCacheDir, { recursive: true });
+  await fsp.mkdir(assetsCacheDir, { recursive: true });
+  await fsp.mkdir(vendorCacheDir, { recursive: true });
+
+  const assetNames = (await fsp.readdir(sdkAssetsDir)).filter((name) => name !== "sw.js").sort();
+  let patchedProcessWorker: string | null = null;
+
+  for (const name of assetNames) {
+    const srcPath = path.join(sdkAssetsDir, name);
+    const dstPath = path.join(assetsCacheDir, name);
+    if (name.startsWith("process-worker-") && name.endsWith(".js")) {
+      const raw = await fsp.readFile(srcPath, "utf8");
+      const patched = patchProcessWorkerSource(raw);
+      await fsp.writeFile(dstPath, patched.content);
+      patchedProcessWorker = name;
+    } else {
+      await fsp.copyFile(srcPath, dstPath);
+    }
+  }
+
+  const [inspectorSource, sdkSwSource] = await Promise.all([
+    fsp.readFile(inspectorPath, "utf8"),
+    fsp.readFile(path.join(sdkAssetsDir, "sw.js"), "utf8"),
+  ]);
+  const injectedSw = injectInspectorIntoPreviewSw(sdkSwSource, inspectorSource);
+  await fsp.writeFile(path.join(previewCacheDir, "sw.js"), injectedSw);
+  await fsp.writeFile(path.join(publicDir, "sw.js"), IDE_SERVICE_WORKER_SOURCE);
+
+  const bridgeSource = await prepareBridgeAndVendor(ctx.rootDir, previewCacheDir, vendorCacheDir, args.flags);
+
+  if (args.flags["sync-public"]) {
+    const publicAssetsDir = path.join(publicDir, "assets");
+    const publicVendorDir = path.join(publicDir, "vendor");
+    await fsp.mkdir(publicAssetsDir, { recursive: true });
+    await fsp.mkdir(publicVendorDir, { recursive: true });
+    await Promise.all(
+      assetNames.map((name) => fsp.copyFile(path.join(assetsCacheDir, name), path.join(publicAssetsDir, name))),
+    );
+    const npmPackCache = path.join(vendorCacheDir, "npm-pack.bin");
+    if (await fileExists(npmPackCache)) {
+      await fsp.copyFile(npmPackCache, path.join(publicVendorDir, "npm-pack.bin"));
+      await fsp.writeFile(path.join(publicVendorDir, ".vivari-revision"), VIVARI_UPSTREAM_REVISION);
+    }
+  }
+
+  const data: PrepareVivariData = {
+    appDir: path.relative(ctx.rootDir, appDir) || ".",
+    revision: VIVARI_UPSTREAM_REVISION,
+    sdkDir: path.relative(ctx.rootDir, sdkDir),
+    previewCacheDir: path.relative(ctx.rootDir, previewCacheDir),
+    assetsCacheDir: path.relative(ctx.rootDir, assetsCacheDir),
+    vendorCacheDir: path.relative(ctx.rootDir, vendorCacheDir),
+    copiedAssets: assetNames,
+    patchedProcessWorker,
+    bridgeSource,
+    syncedPublic: args.flags["sync-public"],
+  };
+
+  return {
+    ok: true,
+    data,
+    lines: [
+      `Prepared Vivari assets for ${data.appDir} (${String(assetNames.length)} worker assets, bridge: ${bridgeSource})`,
+      ...(patchedProcessWorker ? [`Patched Bug A Request shim into ${patchedProcessWorker}`] : []),
+    ],
+  };
+}

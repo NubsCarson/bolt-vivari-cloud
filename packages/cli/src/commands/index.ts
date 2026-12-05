@@ -70,4 +70,30 @@ const deviceCommand = defineLazyCommand({
   load: async () => (await import("./device.ts")).runDevice,
 });
 
-export const commands: readonly RegisteredCommand[] = [statusCommand, deployCommand, deviceCommand];
+const prepareVivariCommand = defineLazyCommand({
+  name: "prepare-vivari",
+  summary: "Prepare Vivari preview service worker, bridge files, and Bug A Request-shimmed worker assets",
+  usage: "pnpm cli prepare-vivari [--app <path>] [--force] [--offline] [--sync-public] [--json]",
+  flags: {
+    app: {
+      kind: "string",
+      short: "a",
+      description: "App package directory to prepare (defaults to apps/app)",
+    },
+    force: {
+      kind: "boolean",
+      description: "Rebuild cached Vivari bridge files and npm pack even if already stamped",
+    },
+    offline: {
+      kind: "boolean",
+      description: "Skip remote GitHub fetch when local bridge cache is unavailable",
+    },
+    "sync-public": {
+      kind: "boolean",
+      description: "Also mirror worker assets and vendor pack into public/assets and public/vendor",
+    },
+  },
+  load: async () => (await import("./prepare-vivari.ts")).runPrepareVivari,
+});
+
+export const commands: readonly RegisteredCommand[] = [statusCommand, deployCommand, deviceCommand, prepareVivariCommand];

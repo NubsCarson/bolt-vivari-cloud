@@ -1,11 +1,59 @@
-import { CREDIT_MICRO_USD_UNIT, DEFAULT_MARGIN_MULTIPLIER } from "@repo/contracts";
-
-export function calculateCreditsFromMicroUsd(
-  costMicroUsd: number,
-  marginMultiplier = DEFAULT_MARGIN_MULTIPLIER,
-): number {
-  if (costMicroUsd <= 0) {
-    return 0;
-  }
-  return Math.max(1, Math.ceil((costMicroUsd * marginMultiplier) / CREDIT_MICRO_USD_UNIT));
-}
+export {
+  BILLING_PERIOD_MS,
+  calculateCreditsFromMicroUsd,
+  calculateSettledCredits,
+  CREDIT_MICRO_USD_UNIT,
+  DAY_MS,
+  DEFAULT_HOLD_TTL_MS,
+  DEFAULT_MARGIN_MULTIPLIER,
+  getLaneReservationFloor,
+  getTierDefinition,
+  getTopUpPack,
+  getUpgradeOptions,
+  getUpgradeTiersFor,
+  isLaneAllowedForTier,
+  isPaidSubscriptionTier,
+  isSubscriptionTier,
+  isTopUpPackId,
+  LANE_RESERVATION_FLOOR_CREDITS,
+  listTierDefinitions,
+  listTopUpPacks,
+  ORDERED_SUBSCRIPTION_TIERS,
+  TIER_DEFINITIONS,
+  TOP_UP_PACKS,
+  type PaidSubscriptionTier,
+  type UpgradeOptions,
+} from "./catalog.ts";
+export { BillingError, isBillingError, type BillingErrorCode } from "./errors.ts";
+export {
+  createCreditMeteringEngine,
+  type ApplySubscriptionChangeInput,
+  type ApplySubscriptionChangeResult,
+  type BillingSummaryOptions,
+  type BillingSummaryView,
+  type CreditMeteringEngine,
+  type CreditMeteringOptions,
+  type EnsureAccountOptions,
+  type GrantTopUpInput,
+  type GrantTopUpResult,
+  type ReleaseHoldResult,
+  type ReserveHoldDenied,
+  type ReserveHoldDeniedReason,
+  type ReserveHoldGranted,
+  type ReserveHoldOptions,
+  type ReserveHoldResult,
+  type SettleHoldResult,
+  type SettleHoldUsage,
+} from "./metering.ts";
+export {
+  createBillingService,
+  resolveStripeConfigFromEnv,
+  type BillingService,
+  type CreateBillingPortalSessionInput,
+  type CreateCheckoutSessionInput,
+  type HandleStripeWebhookInput,
+  type StripeBillingConfig,
+  type StripeClientLike,
+  type StripePriceMap,
+  type StripeWebhookResult,
+} from "./stripe.ts";

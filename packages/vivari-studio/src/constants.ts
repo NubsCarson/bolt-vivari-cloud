@@ -1,0 +1,10 @@
+export const VIVARI_STUDIO_WORKDIR = "/home/project";
+export const VIVARI_PREVIEW_BRIDGE_HOST = "bolt-preview.localhost";
+export const VIVARI_MAX_AUTO_REPAIR_ATTEMPTS = 3;
+export const VIVARI_REQUEST_SHIM_FILENAME = ".vivari-request-shim.cjs";
+export const VIVARI_PREVIEW_CHECK_TIMEOUT_MS = 10_000;
+export const VIVARI_VISIBLE_PROBE_TIMEOUT_MS = 2_500;
+export const VIVARI_SERVER_READY_TIMEOUT_MS = 45_000;
+export const VIVARI_MAX_TEXT_BYTES = 256_000;
+export const VIVARI_MAX_OUTPUT_CHARS = 32_000;
+export const VIVARI_MAX_TERMINAL_CHUNKS = 500;

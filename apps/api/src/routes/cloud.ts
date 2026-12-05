@@ -1,0 +1,915 @@
+import {
+  buildSupabasePublicEnv,
+  CloudIntegrationError,
+  createDemoCloudAdapter,
+  createElizaCloudAdapterStub,
+  createSupabaseVercelAdapter,
+  formatDotEnvFile,
+  isElizaCloudComingSoonError,
+  maskAccountLabel,
+  type CloudProviderToken,
+  type DemoCloudAdapter,
+  type DetailedMigrationsResult,
+  type ElizaCloudAdapterStub,
+  type SupabaseVercelAdapter,
+} from "@repo/cloud-integrations";
+import {
+  TIER_DEFINITIONS,
+  type CloudConnectionProvider,
+  type CloudConnectionRecord,
+  type CloudConnectionSummary,
+  type DatabaseBinding,
+  type DeploymentEvent,
+  type SubscriptionTier,
+  type WorkspaceDeploymentRecord,
+} from "@repo/contracts";
+import type { DbRepositories, DbStore, FieldCipher } from "@repo/db";
+import { z } from "zod";
+import { jsonResponse, type AuthenticatedSession } from "../middleware/index.ts";
+
+const CLOUD_CIPHER_PURPOSE_PREFIX = "cloud_connection";
+const MAX_LOGS_TAIL_LINES = 40;
+const MAX_DEPLOY_FILES = 500;
+const MAX_DEPLOY_BYTES = 8 * 1024 * 1024;
+
+const connectSupabaseSchema = z.object({
+  token: z.string().trim().min(1).max(4096).optional(),
+  demo: z.boolean().optional(),
+  accountLabel: z.string().trim().min(1).max(120).optional(),
+  organizationId: z.string().trim().min(1).max(128).optional(),
+});
+
+const connectVercelSchema = z.object({
+  token: z.string().trim().min(1).max(4096).optional(),
+  demo: z.boolean().optional(),
+  teamId: z.string().trim().min(1).max(128).optional(),
+  accountLabel: z.string().trim().min(1).max(120).optional(),
+});
+
+const createSupabaseProjectSchema = z.object({
+  name: z.string().trim().min(2).max(80),
+  region: z.string().trim().min(2).max(40).optional(),
+  orgId: z.string().trim().min(1).max(128).optional(),
+  workspaceId: z.string().trim().min(1).max(128).optional(),
+});
+
+const bindSupabaseSchema = z.object({
+  projectId: z.string().trim().min(1).max(128),
+  workspaceId: z.string().trim().min(1).max(128).optional(),
+});
+
+const applyMigrationsSchema = z.object({
+  projectId: z.string().trim().min(1).max(128),
+  workspaceId: z.string().trim().min(1).max(128).optional(),
+  confirmed: z.boolean(),
+  migrations: z
+    .array(
+      z.object({
+        name: z.string().trim().min(1).max(128),
+        sql: z.string().min(1).max(1_048_576),
+      }),
+    )
+    .min(1)
+    .max(50),
+});
+
+const deployVercelSchema = z.object({
+  workspaceId: z.string().trim().min(1).max(128),
+  projectName: z.string().trim().min(1).max(80).optional(),
+  files: z.record(z.string().min(1).max(512), z.string()).optional(),
+  env: z.record(z.string().min(1).max(128), z.string()).optional(),
+  supabaseProjectId: z.string().trim().min(1).max(128).optional(),
+});
+
+const elizaProvisionSchema = z.object({
+  workspaceId: z.string().trim().min(1).max(128),
+  characterJson: z.record(z.string(), z.unknown()).optional(),
+  env: z.record(z.string(), z.string()).optional(),
+});
+
+export interface CloudRouteDeps {
+  readonly db: DbStore;
+  readonly repos: DbRepositories;
+  readonly cipher: FieldCipher;
+  readonly supabaseVercelAdapter?: SupabaseVercelAdapter;
+  readonly demoAdapter?: DemoCloudAdapter;
+  readonly elizaAdapter?: ElizaCloudAdapterStub;
+  readonly resolveUserTier?: (userId: string) => SubscriptionTier;
+}
+
+export interface CloudRoutesHandler {
+  handle(request: Request, session: AuthenticatedSession): Promise<Response | null>;
+}
+
+interface StoredTokenPayload {
+  readonly accessToken: string;
+  readonly organizationId?: string;
+  readonly teamId?: string;
+}
+
+interface ResolvedCloudContext {
+  readonly db: DbStore;
+  readonly repos: DbRepositories;
+  readonly cipher: FieldCipher;
+  readonly supabaseVercelAdapter: SupabaseVercelAdapter;
+  readonly demoAdapter: DemoCloudAdapter;
+  readonly elizaAdapter: ElizaCloudAdapterStub;
+  readonly resolveUserTier: (userId: string) => SubscriptionTier;
+}
+
+function cipherPurpose(userId: string, provider: CloudConnectionProvider): string {
+  return `${CLOUD_CIPHER_PURPOSE_PREFIX}:${userId}:${provider}`;
+}
+
+async function readJsonBody(request: Request): Promise<unknown> {
+  try {
+    const raw: unknown = await request.json();
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+function toConnectionSummary(record: CloudConnectionRecord): CloudConnectionSummary {
+  return {
+    id: record.id,
+    provider: record.provider,
+    accountLabel: record.accountLabel,
+    connected: true,
+    metadata: record.metadata,
+    createdAt: record.createdAt,
+  };
+}
+
+function readUserTier(db: DbStore, userId: string): SubscriptionTier {
+  const row = db.queryOne<{ readonly tier: SubscriptionTier }>(
+    "SELECT tier FROM subscriptions WHERE user_id = ?",
+    [userId],
+  );
+  return row?.tier ?? "free";
+}
+
+function isDemoConnection(record: CloudConnectionRecord | undefined): boolean {
+  return record?.metadata.mode === "demo";
+}
+
+function shouldUseDemoAdapter(
+  session: AuthenticatedSession,
+  connection: CloudConnectionRecord | undefined,
+): boolean {
+  if (isDemoConnection(connection)) {
+    return true;
+  }
+  if (!connection && session.user.isDemo) {
+    return true;
+  }
+  return false;
+}
+
+function checkLivePlanGate(
+  ctx: ResolvedCloudContext,
+  session: AuthenticatedSession,
+  usingDemo: boolean,
+): Response | null {
+  if (usingDemo || session.user.isDemo) {
+    return null;
+  }
+  const tier = ctx.resolveUserTier(session.user.id);
+  if (!TIER_DEFINITIONS[tier].allowCloudDeploy) {
+    return jsonResponse(
+      {
+        code: "UPGRADE_REQUIRED",
+        error: `Cloud deployment requires Pro or Scale plan (current tier: ${TIER_DEFINITIONS[tier].displayName}).`,
+        tier,
+        requiredTier: "pro",
+      },
+      403,
+    );
+  }
+  return null;
+}
+
+function mapCloudErrorResponse(error: unknown): Response {
+  if (isElizaCloudComingSoonError(error)) {
+    return jsonResponse(
+      {
+        code: error.code,
+        error: error.message,
+        roadmap: error.roadmap,
+      },
+      error.statusCode,
+    );
+  }
+  if (error instanceof CloudIntegrationError) {
+    return jsonResponse(
+      {
+        code: error.code,
+        error: error.message,
+        provider: error.provider,
+        ...(error.details ? { details: error.details } : {}),
+      },
+      error.statusCode,
+    );
+  }
+  const message = error instanceof Error ? error.message : "Cloud integration operation failed";
+  return jsonResponse({ code: "CLOUD_ERROR", error: message }, 500);
+}
+
+function findDeploymentForUser(
+  ctx: ResolvedCloudContext,
+  idOrExternalId: string,
+  userId: string,
+): WorkspaceDeploymentRecord | undefined {
+  const direct = ctx.repos.deployments.findByIdForUser(idOrExternalId, userId);
+  if (direct) {
+    return direct;
+  }
+  const row = ctx.db.queryOne<{ readonly id: string }>(
+    "SELECT id FROM workspace_deployments WHERE external_deploy_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 1",
+    [idOrExternalId, userId],
+  );
+  if (!row) {
+    return undefined;
+  }
+  return ctx.repos.deployments.findByIdForUser(row.id, userId);
+}
+
+function formatSseFrame(eventName: string, payload: unknown): string {
+  return `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+}
+
+function appendLogTail(lines: string[], logLine: string | undefined): string {
+  if (logLine && logLine.trim()) {
+    lines.push(logLine.trim());
+    if (lines.length > MAX_LOGS_TAIL_LINES) {
+      lines.splice(0, lines.length - MAX_LOGS_TAIL_LINES);
+    }
+  }
+  return lines.join("\n");
+}
+
+function handleCloudStatus(
+  ctx: ResolvedCloudContext,
+  url: URL,
+  session: AuthenticatedSession,
+): Response {
+  const userId = session.user.id;
+  const records = ctx.repos.cloudConnections.listByUserId(userId);
+  const summaries = records.map(toConnectionSummary);
+  const supabaseRecord = records.find((item) => item.provider === "supabase");
+  const vercelRecord = records.find((item) => item.provider === "vercel");
+  const workspaceId = url.searchParams.get("workspaceId")?.trim();
+  const deployments = workspaceId
+    ? ctx.repos.deployments.listByWorkspaceId(workspaceId, userId)
+    : [];
+
+  return jsonResponse(
+    {
+      demoMode: session.user.isDemo,
+      connections: summaries,
+      providers: {
+        supabase: {
+          connected: Boolean(supabaseRecord) || session.user.isDemo,
+          mode: supabaseRecord
+            ? isDemoConnection(supabaseRecord)
+              ? "demo"
+              : "live"
+            : session.user.isDemo
+              ? "demo"
+              : "disconnected",
+          accountLabel:
+            supabaseRecord?.accountLabel ??
+            (session.user.isDemo ? "Maya Studio Sandbox" : null),
+        },
+        vercel: {
+          connected: Boolean(vercelRecord) || session.user.isDemo,
+          mode: vercelRecord
+            ? isDemoConnection(vercelRecord)
+              ? "demo"
+              : "live"
+            : session.user.isDemo
+              ? "demo"
+              : "disconnected",
+          accountLabel:
+            vercelRecord?.accountLabel ??
+            (session.user.isDemo ? "Maya Studio Sandbox" : null),
+        },
+      },
+      elizaCloud: ctx.elizaAdapter.getRoadmapMetadata("overview"),
+      deployments,
+    },
+    200,
+  );
+}
+
+async function handleSupabaseConnect(
+  ctx: ResolvedCloudContext,
+  request: Request,
+  session: AuthenticatedSession,
+): Promise<Response> {
+  const raw = await readJsonBody(request);
+  const parsed = connectSupabaseSchema.safeParse(raw ?? {});
+  if (!parsed.success) {
+    return jsonResponse({ error: "Invalid Supabase connection payload" }, 400);
+  }
+  const userId = session.user.id;
+  const useDemo = parsed.data.demo === true || (!parsed.data.token && session.user.isDemo);
+  if (useDemo) {
+    const encrypted = ctx.cipher.encrypt(
+      JSON.stringify({ accessToken: "demo_supabase_sandbox" }),
+      cipherPurpose(userId, "supabase"),
+    );
+    const saved = ctx.repos.cloudConnections.upsert({
+      userId,
+      provider: "supabase",
+      accountLabel: parsed.data.accountLabel ?? "Maya Studio Sandbox",
+      credentialsEnc: encrypted,
+      metadata: { mode: "demo" },
+    });
+    return jsonResponse({ connection: toConnectionSummary(saved), mode: "demo" }, 200);
+  }
+
+  if (!parsed.data.token) {
+    return jsonResponse({ error: "Supabase access token is required" }, 400);
+  }
+
+  const verified = await ctx.supabaseVercelAdapter.validateSupabaseToken(
+    parsed.data.token,
+    request.signal,
+  );
+  const organizationId = parsed.data.organizationId ?? verified.defaultOrgId ?? undefined;
+  const encrypted = ctx.cipher.encrypt(
+    JSON.stringify({
+      accessToken: parsed.data.token,
+      ...(organizationId ? { organizationId } : {}),
+    }),
+    cipherPurpose(userId, "supabase"),
+  );
+  const saved = ctx.repos.cloudConnections.upsert({
+    userId,
+    provider: "supabase",
+    accountLabel: parsed.data.accountLabel
+      ? maskAccountLabel(parsed.data.accountLabel)
+      : verified.accountLabel,
+    credentialsEnc: encrypted,
+    metadata: {
+      mode: "live",
+      defaultOrgId: organizationId ?? null,
+      organizations: verified.organizations,
+      projectCount: verified.projectCount,
+    },
+  });
+  return jsonResponse(
+    {
+      connection: toConnectionSummary(saved),
+      mode: "live",
+      organizations: verified.organizations,
+    },
+    200,
+  );
+}
+
+async function handleSupabaseProjects(
+  ctx: ResolvedCloudContext,
+  request: Request,
+  session: AuthenticatedSession,
+  method: string,
+): Promise<Response> {
+  const userId = session.user.id;
+  const connection = ctx.repos.cloudConnections.getByUserAndProvider(userId, "supabase");
+  const useDemo = shouldUseDemoAdapter(session, connection);
+  const adapter = useDemo ? ctx.demoAdapter : ctx.supabaseVercelAdapter;
+
+  if (method === "GET") {
+    const projects = await adapter.listDatabases(userId);
+    return jsonResponse({ provider: adapter.id, projects }, 200);
+  }
+
+  const gateError = checkLivePlanGate(ctx, session, useDemo);
+  if (gateError) {
+    return gateError;
+  }
+
+  const raw = await readJsonBody(request);
+  const parsed = createSupabaseProjectSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonResponse({ error: "Invalid Supabase project creation payload" }, 400);
+  }
+
+  const binding = await adapter.provisionDatabase(userId, {
+    name: parsed.data.name,
+    ...(parsed.data.region ? { region: parsed.data.region } : {}),
+    ...(parsed.data.orgId ? { orgId: parsed.data.orgId } : {}),
+  });
+
+  let deployment: WorkspaceDeploymentRecord | null = null;
+  if (parsed.data.workspaceId) {
+    const workspace = ctx.repos.workspaces.findByIdForUser(parsed.data.workspaceId, userId);
+    if (workspace) {
+      deployment = ctx.repos.deployments.create({
+        workspaceId: workspace.id,
+        userId,
+        provider: binding.provider === "demo" ? "demo" : "supabase",
+        externalProjectId: binding.projectId,
+        status: "ready",
+        liveUrl: binding.publicEnv.SUPABASE_URL ?? null,
+        envKeys: Object.keys(binding.publicEnv),
+        logsTail: `Provisioned Supabase database "${binding.projectName}" (${binding.projectId})`,
+      });
+    }
+  }
+
+  return jsonResponse(
+    {
+      binding,
+      dotEnv: formatDotEnvFile(binding.publicEnv),
+      deployment,
+    },
+    201,
+  );
+}
+
+async function handleSupabaseBind(
+  ctx: ResolvedCloudContext,
+  request: Request,
+  session: AuthenticatedSession,
+): Promise<Response> {
+  const raw = await readJsonBody(request);
+  const parsed = bindSupabaseSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonResponse({ error: "Invalid Supabase bind payload" }, 400);
+  }
+
+  const userId = session.user.id;
+  const connection = ctx.repos.cloudConnections.getByUserAndProvider(userId, "supabase");
+  const useDemo = shouldUseDemoAdapter(session, connection);
+  const adapter = useDemo ? ctx.demoAdapter : ctx.supabaseVercelAdapter;
+
+  const binding = await adapter.bindDatabase(userId, parsed.data.projectId);
+  let deployment: WorkspaceDeploymentRecord | null = null;
+  if (parsed.data.workspaceId) {
+    const workspace = ctx.repos.workspaces.findByIdForUser(parsed.data.workspaceId, userId);
+    if (workspace) {
+      deployment = ctx.repos.deployments.create({
+        workspaceId: workspace.id,
+        userId,
+        provider: binding.provider === "demo" ? "demo" : "supabase",
+        externalProjectId: binding.projectId,
+        status: "ready",
+        liveUrl: binding.publicEnv.SUPABASE_URL ?? null,
+        envKeys: Object.keys(binding.publicEnv),
+        logsTail: `Bound Supabase project "${binding.projectName}" (${binding.projectId})`,
+      });
+    }
+  }
+
+  return jsonResponse(
+    {
+      binding,
+      dotEnv: formatDotEnvFile(binding.publicEnv),
+      deployment,
+    },
+    200,
+  );
+}
+
+async function handleSupabaseMigrationsApply(
+  ctx: ResolvedCloudContext,
+  request: Request,
+  session: AuthenticatedSession,
+): Promise<Response> {
+  const raw = await readJsonBody(request);
+  const parsed = applyMigrationsSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonResponse({ error: "Invalid SQL migration payload" }, 400);
+  }
+  if (!parsed.data.confirmed) {
+    return jsonResponse(
+      {
+        code: "CONFIRMATION_REQUIRED",
+        error: "Explicit user confirmation (confirmed: true) is required before applying SQL migrations.",
+      },
+      400,
+    );
+  }
+
+  const userId = session.user.id;
+  const connection = ctx.repos.cloudConnections.getByUserAndProvider(userId, "supabase");
+  const useDemo = shouldUseDemoAdapter(session, connection);
+  const detailed: DetailedMigrationsResult = useDemo
+    ? await ctx.demoAdapter.applyMigrationsDetailed(
+        userId,
+        parsed.data.projectId,
+        parsed.data.migrations,
+      )
+    : await ctx.supabaseVercelAdapter.applyMigrationsDetailed(
+        userId,
+        parsed.data.projectId,
+        parsed.data.migrations,
+      );
+
+  if (parsed.data.workspaceId) {
+    const workspace = ctx.repos.workspaces.findByIdForUser(parsed.data.workspaceId, userId);
+    if (workspace) {
+      const hashSummary = detailed.hashes
+        .map((entry) => `${entry.status}:${entry.name}@${entry.sha256.slice(0, 12)}`)
+        .join("\n");
+      ctx.repos.deployments.create({
+        workspaceId: workspace.id,
+        userId,
+        provider: useDemo ? "demo" : "supabase",
+        externalProjectId: parsed.data.projectId,
+        status: detailed.error ? "error" : "ready",
+        logsTail: detailed.error ? `${hashSummary}\nERROR: ${detailed.error}`.trim() : hashSummary,
+      });
+    }
+  }
+
+  return jsonResponse(
+    {
+      projectId: parsed.data.projectId,
+      applied: detailed.applied,
+      skipped: detailed.skipped,
+      hashes: detailed.hashes,
+      ...(detailed.error ? { error: detailed.error } : {}),
+    },
+    detailed.error ? 422 : 200,
+  );
+}
+
+async function handleVercelConnect(
+  ctx: ResolvedCloudContext,
+  request: Request,
+  session: AuthenticatedSession,
+): Promise<Response> {
+  const raw = await readJsonBody(request);
+  const parsed = connectVercelSchema.safeParse(raw ?? {});
+  if (!parsed.success) {
+    return jsonResponse({ error: "Invalid Vercel connection payload" }, 400);
+  }
+  const userId = session.user.id;
+  const useDemo = parsed.data.demo === true || (!parsed.data.token && session.user.isDemo);
+  if (useDemo) {
+    const encrypted = ctx.cipher.encrypt(
+      JSON.stringify({ accessToken: "demo_vercel_sandbox" }),
+      cipherPurpose(userId, "vercel"),
+    );
+    const saved = ctx.repos.cloudConnections.upsert({
+      userId,
+      provider: "vercel",
+      accountLabel: parsed.data.accountLabel ?? "Maya Studio Sandbox",
+      credentialsEnc: encrypted,
+      metadata: { mode: "demo" },
+    });
+    return jsonResponse({ connection: toConnectionSummary(saved), mode: "demo" }, 200);
+  }
+
+  if (!parsed.data.token) {
+    return jsonResponse({ error: "Vercel access token is required" }, 400);
+  }
+
+  const verified = await ctx.supabaseVercelAdapter.validateVercelToken(
+    parsed.data.token,
+    request.signal,
+  );
+  const teamId = parsed.data.teamId ?? verified.defaultTeamId ?? undefined;
+  const encrypted = ctx.cipher.encrypt(
+    JSON.stringify({
+      accessToken: parsed.data.token,
+      ...(teamId ? { teamId } : {}),
+    }),
+    cipherPurpose(userId, "vercel"),
+  );
+  const saved = ctx.repos.cloudConnections.upsert({
+    userId,
+    provider: "vercel",
+    accountLabel: parsed.data.accountLabel
+      ? maskAccountLabel(parsed.data.accountLabel)
+      : verified.accountLabel,
+    credentialsEnc: encrypted,
+    metadata: {
+      mode: "live",
+      username: verified.username,
+      teamId: teamId ?? null,
+    },
+  });
+  return jsonResponse({ connection: toConnectionSummary(saved), mode: "live" }, 200);
+}
+
+async function handleVercelDeploy(
+  ctx: ResolvedCloudContext,
+  request: Request,
+  session: AuthenticatedSession,
+): Promise<Response> {
+  const raw = await readJsonBody(request);
+  const parsed = deployVercelSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonResponse({ error: "Invalid Vercel deployment payload" }, 400);
+  }
+
+  const userId = session.user.id;
+  const workspace = ctx.repos.workspaces.findByIdForUser(parsed.data.workspaceId, userId);
+  if (!workspace) {
+    return jsonResponse({ error: "Workspace not found" }, 404);
+  }
+
+  const vercelConn = ctx.repos.cloudConnections.getByUserAndProvider(userId, "vercel");
+  const useDemo = shouldUseDemoAdapter(session, vercelConn);
+  const gateError = checkLivePlanGate(ctx, session, useDemo);
+  if (gateError) {
+    return gateError;
+  }
+
+  let files: Readonly<Record<string, string>> | undefined = parsed.data.files;
+  if (!files || Object.keys(files).length === 0) {
+    const latestSnap = ctx.repos.snapshots.getLatest(workspace.id);
+    if (latestSnap) {
+      files = ctx.repos.snapshots.getFilesBySnapshotId(latestSnap.id);
+    }
+  }
+  if (!files || Object.keys(files).length === 0) {
+    return jsonResponse(
+      { error: "No workspace files provided and no saved workspace snapshot exists" },
+      400,
+    );
+  }
+
+  const entries = Object.entries(files);
+  if (entries.length > MAX_DEPLOY_FILES) {
+    return jsonResponse({ error: "Deployment exceeds 500 file limit" }, 413);
+  }
+  let totalBytes = 0;
+  for (const [, content] of entries) {
+    totalBytes += Buffer.byteLength(content, "utf8");
+    if (totalBytes > MAX_DEPLOY_BYTES) {
+      return jsonResponse({ error: "Deployment exceeds 8 MB payload limit" }, 413);
+    }
+  }
+
+  let mergedEnv: Record<string, string> = { ...(parsed.data.env ?? {}) };
+  let supabaseBinding: DatabaseBinding | null = null;
+  if (parsed.data.supabaseProjectId) {
+    const supaConn = ctx.repos.cloudConnections.getByUserAndProvider(userId, "supabase");
+    const supaAdapter = shouldUseDemoAdapter(session, supaConn)
+      ? ctx.demoAdapter
+      : ctx.supabaseVercelAdapter;
+    supabaseBinding = await supaAdapter.bindDatabase(userId, parsed.data.supabaseProjectId);
+    mergedEnv = {
+      ...buildSupabasePublicEnv(
+        supabaseBinding.publicEnv.SUPABASE_URL ?? "",
+        supabaseBinding.publicEnv.SUPABASE_ANON_KEY ?? "",
+      ),
+      ...mergedEnv,
+    };
+  }
+
+  const adapter = useDemo ? ctx.demoAdapter : ctx.supabaseVercelAdapter;
+  const deployResult = await adapter.deployWorkspace({
+    userId,
+    workspaceId: workspace.id,
+    projectName: parsed.data.projectName ?? workspace.title,
+    files,
+    env: mergedEnv,
+  });
+
+  const deployment = ctx.repos.deployments.create({
+    workspaceId: workspace.id,
+    userId,
+    provider: useDemo ? "demo" : "vercel",
+    externalProjectId: deployResult.projectId,
+    externalDeployId: deployResult.deployId,
+    status: "queued",
+    envKeys: Object.keys(mergedEnv),
+    logsTail: `Queued ${useDemo ? "demo" : "vercel"} deployment ${deployResult.deployId}`,
+  });
+
+  return jsonResponse(
+    {
+      deployment,
+      deployId: deployResult.deployId,
+      projectId: deployResult.projectId,
+      eventsUrl: `/api/cloud/vercel/deployments/${encodeURIComponent(deployment.id)}/events`,
+      ...(supabaseBinding ? { supabaseBinding } : {}),
+    },
+    202,
+  );
+}
+
+function handleVercelDeploymentEvents(
+  ctx: ResolvedCloudContext,
+  request: Request,
+  session: AuthenticatedSession,
+  deploymentIdParam: string,
+): Response {
+  const userId = session.user.id;
+  const deployment = findDeploymentForUser(ctx, deploymentIdParam, userId);
+  if (!deployment) {
+    return jsonResponse({ error: "Deployment not found" }, 404);
+  }
+
+  const externalDeployId = deployment.externalDeployId ?? deployment.id;
+  const adapter =
+    deployment.provider === "demo"
+      ? ctx.demoAdapter
+      : deployment.provider === "eliza_cloud"
+        ? ctx.elizaAdapter
+        : ctx.supabaseVercelAdapter;
+
+  const encoder = new TextEncoder();
+  const logLines: string[] = deployment.logsTail ? deployment.logsTail.split("\n") : [];
+
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      let latestStatus = deployment.status;
+      try {
+        for await (const event of adapter.streamDeploymentStatus(
+          userId,
+          externalDeployId,
+          request.signal,
+        )) {
+          if (request.signal.aborted) {
+            break;
+          }
+          latestStatus = event.status;
+          const tail = appendLogTail(logLines, event.logLine ?? event.errorMessage);
+          ctx.repos.deployments.updateStatus(deployment.id, userId, {
+            status: event.status,
+            ...(event.liveUrl ? { liveUrl: event.liveUrl } : {}),
+            logsTail: tail,
+          });
+          const enriched: DeploymentEvent & { readonly deploymentId: string } = {
+            ...event,
+            deploymentId: deployment.id,
+          };
+          controller.enqueue(encoder.encode(formatSseFrame("deployment", enriched)));
+        }
+        controller.enqueue(
+          encoder.encode(
+            formatSseFrame("done", {
+              deploymentId: deployment.id,
+              deployId: externalDeployId,
+              status: latestStatus,
+            }),
+          ),
+        );
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "Failed to stream deployment status";
+        const tail = appendLogTail(logLines, message);
+        ctx.repos.deployments.updateStatus(deployment.id, userId, {
+          status: "error",
+          logsTail: tail,
+        });
+        controller.enqueue(
+          encoder.encode(
+            formatSseFrame("deployment", {
+              deploymentId: deployment.id,
+              deployId: externalDeployId,
+              status: "error",
+              errorMessage: message,
+            }),
+          ),
+        );
+      } finally {
+        controller.close();
+      }
+    },
+  });
+
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      "content-type": "text/event-stream; charset=utf-8",
+      "cache-control": "no-cache, no-transform",
+      connection: "keep-alive",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "strict-origin-when-cross-origin",
+      vary: "Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site",
+    },
+  });
+}
+
+function createDefaultTokenResolver(
+  repos: DbRepositories,
+  cipher: FieldCipher,
+): (userId: string, provider: "supabase" | "vercel") => Promise<CloudProviderToken | null> {
+  return (userId, provider) => {
+    const record = repos.cloudConnections.getByUserAndProvider(userId, provider);
+    if (!record || isDemoConnection(record)) {
+      return Promise.resolve(null);
+    }
+    const decrypted = cipher.decrypt(record.credentialsEnc, cipherPurpose(userId, provider));
+    const parsed = JSON.parse(decrypted) as StoredTokenPayload;
+    return Promise.resolve({
+      provider,
+      accessToken: parsed.accessToken,
+      accountLabel: record.accountLabel,
+      metadata: {
+        ...record.metadata,
+        ...(parsed.organizationId ? { organizationId: parsed.organizationId } : {}),
+        ...(parsed.teamId ? { teamId: parsed.teamId } : {}),
+      },
+    });
+  };
+}
+
+export function createCloudRoutes(deps: CloudRouteDeps): CloudRoutesHandler {
+  const ctx: ResolvedCloudContext = {
+    db: deps.db,
+    repos: deps.repos,
+    cipher: deps.cipher,
+    supabaseVercelAdapter:
+      deps.supabaseVercelAdapter ??
+      createSupabaseVercelAdapter({
+        resolveToken: createDefaultTokenResolver(deps.repos, deps.cipher),
+      }),
+    demoAdapter: deps.demoAdapter ?? createDemoCloudAdapter(),
+    elizaAdapter: deps.elizaAdapter ?? createElizaCloudAdapterStub(),
+    resolveUserTier: deps.resolveUserTier ?? ((userId) => readUserTier(deps.db, userId)),
+  };
+
+  return {
+    async handle(request: Request, session: AuthenticatedSession): Promise<Response | null> {
+      const url = new URL(request.url);
+      if (!url.pathname.startsWith("/api/cloud/")) {
+        return null;
+      }
+      const method = request.method.toUpperCase();
+
+      try {
+        if (url.pathname === "/api/cloud/status" && method === "GET") {
+          return handleCloudStatus(ctx, url, session);
+        }
+
+        if (url.pathname === "/api/cloud/supabase/connect" && method === "POST") {
+          return await handleSupabaseConnect(ctx, request, session);
+        }
+
+        if (url.pathname === "/api/cloud/supabase" && method === "DELETE") {
+          const deleted = ctx.repos.cloudConnections.deleteByUserAndProvider(
+            session.user.id,
+            "supabase",
+          );
+          return jsonResponse({ ok: true, provider: "supabase", disconnected: deleted }, 200);
+        }
+
+        if (url.pathname === "/api/cloud/supabase/projects" && (method === "GET" || method === "POST")) {
+          return await handleSupabaseProjects(ctx, request, session, method);
+        }
+
+        if (url.pathname === "/api/cloud/supabase/bind" && method === "POST") {
+          return await handleSupabaseBind(ctx, request, session);
+        }
+
+        if (url.pathname === "/api/cloud/supabase/migrations/apply" && method === "POST") {
+          return await handleSupabaseMigrationsApply(ctx, request, session);
+        }
+
+        if (url.pathname === "/api/cloud/vercel/connect" && method === "POST") {
+          return await handleVercelConnect(ctx, request, session);
+        }
+
+        if (url.pathname === "/api/cloud/vercel" && method === "DELETE") {
+          const deleted = ctx.repos.cloudConnections.deleteByUserAndProvider(
+            session.user.id,
+            "vercel",
+          );
+          return jsonResponse({ ok: true, provider: "vercel", disconnected: deleted }, 200);
+        }
+
+        if (url.pathname === "/api/cloud/vercel/deploy" && method === "POST") {
+          return await handleVercelDeploy(ctx, request, session);
+        }
+
+        const eventsMatch = /^\/api\/cloud\/vercel\/deployments\/([^/]+)\/events$/.exec(url.pathname);
+        if (eventsMatch && method === "GET") {
+          const deploymentId = decodeURIComponent(eventsMatch[1] ?? "");
+          return handleVercelDeploymentEvents(ctx, request, session, deploymentId);
+        }
+
+        if (url.pathname === "/api/cloud/eliza/roadmap" && method === "GET") {
+          return jsonResponse({ roadmap: ctx.elizaAdapter.getRoadmapMetadata("overview") }, 200);
+        }
+
+        if (url.pathname === "/api/cloud/eliza/provision" && method === "POST") {
+          const raw = await readJsonBody(request);
+          const parsed = elizaProvisionSchema.safeParse(raw ?? {});
+          if (!parsed.success) {
+            return jsonResponse({ error: "Invalid Eliza Cloud provision payload" }, 400);
+          }
+          await ctx.elizaAdapter.provisionHostedAgent({
+            userId: session.user.id,
+            workspaceId: parsed.data.workspaceId,
+            characterJson: parsed.data.characterJson ?? {},
+            secrets: parsed.data.env ?? {},
+          });
+          return jsonResponse({ ok: true }, 200);
+        }
+
+        return null;
+      } catch (error) {
+        return mapCloudErrorResponse(error);
+      }
+    },
+  };
+}

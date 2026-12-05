@@ -1,0 +1,572 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import type {
+  AuthMeResponse,
+  BillingSummaryResponse,
+  BuildSuggestion,
+  ContextProfileResponse,
+  CreditSummary,
+  QuotaExceededPayload,
+  Workspace,
+  WorkspaceSseEvent,
+} from "@repo/contracts";
+import { TIER_DEFINITIONS, TOP_UP_PACKS } from "@repo/contracts";
+import { ApiHttpError, createPlatformApiClient, type PlatformApiClient } from "../src/api/client.ts";
+import { PlatformApp } from "../src/PlatformApp.tsx";
+import { createPlatformStore } from "../src/state/platform-store.ts";
+import { createTestStudioController } from "../src/vivari/bridge.ts";
+
+const envGlobal = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
+const prevAct = envGlobal.IS_REACT_ACT_ENVIRONMENT;
+const mounted: Array<{ readonly container: HTMLDivElement; readonly root: Root }> = [];
+
+async function unmountAll(): Promise<void> {
+  for (const item of mounted.splice(0)) {
+    await act(() => Promise.resolve(item.root.unmount()));
+    item.container.remove();
+  }
+}
+
+function makeCreditSummary(tier: "free" | "pro" | "scale", availableCredits: number): CreditSummary {
+  const allowance = TIER_DEFINITIONS[tier].monthlyCredits;
+  return {
+    tier,
+    status: "active",
+    monthlyAllowance: allowance,
+    monthlyUsed: Math.max(0, allowance - availableCredits),
+    monthlyRemaining: Math.min(allowance, availableCredits),
+    topupRemaining: Math.max(0, availableCredits - allowance),
+    totalRemaining: availableCredits,
+    activeHoldsCredits: 0,
+    availableCredits,
+    resetAt: Date.now() + 86_400_000,
+    billingMode: "demo_sandbox",
+    cancelAtPeriodEnd: false,
+  };
+}
+
+function makeInitialSuggestions(): BuildSuggestion[] {
+  return [
+    {
+      id: "sug-invoice",
+      userId: "u-maya",
+      profileId: "prof-maya",
+      title: "Client Retainer & Friday Invoice Tracker",
+      summary: "Automate weekly client invoice status checks and overdue follow-up reminders.",
+      signalLabel: "Weekly Friday invoice sheet",
+      stackBadge: "React · Vite · Supabase",
+      estimatedCredits: 22,
+      seedPrompt: "Build a Client Retainer & Friday Invoice Tracker with status filters and CSV export.",
+      rank: 1,
+      status: "active",
+      createdAt: Date.now(),
+    },
+    {
+      id: "sug-offsite",
+      userId: "u-maya",
+      profileId: "prof-maya",
+      title: "Lisbon Studio Offsite Planner",
+      summary: "Coordinate travel itineraries, workshop sessions, and team budgets.",
+      signalLabel: "Upcoming Lisbon offsite",
+      stackBadge: "React · Tailwind",
+      estimatedCredits: 18,
+      seedPrompt: "Build a Lisbon Studio Offsite Planner with schedule and budget split.",
+      rank: 2,
+      status: "active",
+      createdAt: Date.now(),
+    },
+  ];
+}
+
+function makeMayaContext(connected: boolean, suggestions: readonly BuildSuggestion[]): ContextProfileResponse {
+  if (!connected) {
+    return { connected: false, sourceMode: null, profile: null, suggestions: [] };
+  }
+  return {
+    connected: true,
+    sourceMode: "demo_seed",
+    profile: {
+      id: "prof-maya",
+      userId: "u-maya",
+      sourceMode: "demo_seed",
+      profile: {
+        role: "Product Studio Founder",
+        industry: "Design & Software",
+        summary: "Runs a boutique product studio balancing client retainers and launches.",
+        recurringWorkflows: [
+          {
+            id: "wf-1",
+            label: "Friday invoice reconciliation",
+            cadence: "Weekly",
+            painPoint: "Manual spreadsheet checks across 6 clients",
+            toolsInvolved: ["Stripe", "Sheets", "Notion"],
+          },
+        ],
+        toolsUsed: ["Stripe", "Notion", "Linear"],
+        upcomingMilestones: [
+          { id: "ms-1", title: "Lisbon Offsite", dateIso: "2026-06-14", category: "travel" },
+        ],
+        focusAreas: ["Client ops", "Q2 launch"],
+      },
+      sourceStats: {
+        emailsAnalyzed: 18,
+        calendarEventsAnalyzed: 12,
+        lastWindowDays: 30,
+        syncedAt: Date.now(),
+      },
+      syncedAt: Date.now(),
+      expiresAt: null,
+    },
+    suggestions: [...suggestions],
+  };
+}
+
+function makeBillingResponse(tier: "free" | "pro" | "scale", credits: number): BillingSummaryResponse {
+  return {
+    summary: makeCreditSummary(tier, credits),
+    subscription: {
+      id: "sub-maya",
+      userId: "u-maya",
+      tier,
+      status: "active",
+      stripeCustomerId: null,
+      stripeSubscriptionId: null,
+      seatCount: 1,
+      periodStart: Date.now(),
+      periodEnd: Date.now() + 86_400_000 * 30,
+      cancelAtPeriodEnd: false,
+    },
+    ledger: [
+      {
+        id: "led-1",
+        userId: "u-maya",
+        workspaceId: null,
+        entryType: "monthly_grant",
+        creditsDelta: 150,
+        bucket: "monthly",
+        provider: null,
+        modelId: null,
+        costMicroUsd: 0,
+        idempotencyKey: "init-1",
+        createdAt: Date.now(),
+      },
+    ],
+    plans: Object.values(TIER_DEFINITIONS),
+    topUpPacks: TOP_UP_PACKS,
+  };
+}
+
+function makeMockApi(options?: { readonly failChatWith402?: boolean }): PlatformApiClient {
+  let authenticated = false;
+  let tier: "free" | "pro" | "scale" = "free";
+  let credits = 150;
+  let contextConnected = false;
+  let suggestions = makeInitialSuggestions();
+  const workspaces: Workspace[] = [];
+
+  const getAuth = (): AuthMeResponse =>
+    authenticated
+      ? {
+          authenticated: true,
+          user: {
+            id: "u-maya",
+            googleSub: null,
+            email: "maya@atelier.demo",
+            name: "Maya Lin",
+            avatarUrl: null,
+            isDemo: true,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          },
+          scopes: ["openid", "email", "profile"],
+          hasContextScopes: contextConnected,
+          isDemo: true,
+          billing: makeCreditSummary(tier, credits),
+        }
+      : {
+          authenticated: false,
+          user: null,
+          scopes: [],
+          hasContextScopes: false,
+          isDemo: false,
+          billing: null,
+        };
+
+  return {
+    getHealth: () => Promise.resolve({ ok: true, demoMode: true, providers: { googleOAuth: false } }),
+    getAuthMe: () => Promise.resolve(getAuth()),
+    startDemoSession: () => {
+      authenticated = true;
+      return Promise.resolve(getAuth());
+    },
+    logout: () => {
+      authenticated = false;
+      contextConnected = false;
+      return Promise.resolve();
+    },
+    getContextProfile: () => Promise.resolve(makeMayaContext(contextConnected, suggestions)),
+    syncContext: () => {
+      contextConnected = true;
+      return Promise.resolve(makeMayaContext(contextConnected, suggestions));
+    },
+    updateContextProfile: (input) => {
+      if (input.dismissSuggestionId) {
+        suggestions = suggestions.map((item) =>
+          item.id === input.dismissSuggestionId ? { ...item, status: "dismissed" } : item,
+        );
+      }
+      return Promise.resolve(makeMayaContext(contextConnected, suggestions));
+    },
+    revokeContext: () => {
+      contextConnected = false;
+      suggestions = [];
+      return Promise.resolve();
+    },
+    listWorkspaces: () => Promise.resolve([...workspaces]),
+    createWorkspace: (input) => {
+      const ws: Workspace = {
+        id: `ws-${workspaces.length + 1}`,
+        userId: "u-maya",
+        orgId: null,
+        title: input.title ?? "Untitled App",
+        mode: input.mode ?? "studio",
+        templateId: null,
+        runtimeAdapter: "platform_gateway",
+        cloudAdapter: "supabase_vercel",
+        previewStatus: "ready",
+        lastSnapshotId: null,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      workspaces.unshift(ws);
+      return Promise.resolve(ws);
+    },
+    getWorkspace: (id) =>
+      Promise.resolve({
+        workspace: workspaces.find((item) => item.id === id) ?? {
+          id,
+          userId: "u-maya",
+          orgId: null,
+          title: "Recovered App",
+          mode: "studio",
+          templateId: null,
+          runtimeAdapter: "platform_gateway",
+          cloudAdapter: "supabase_vercel",
+          previewStatus: "ready",
+          lastSnapshotId: null,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+        messages: [],
+        latestSnapshot: null,
+      }),
+    deleteWorkspace: () => Promise.resolve(),
+    saveSnapshot: (workspaceId) =>
+      Promise.resolve({
+        id: "snap-1",
+        workspaceId,
+        manifest: {},
+        archiveBlobKey: "mem://snap-1",
+        fileCount: 1,
+        createdAt: Date.now(),
+      }),
+    getLatestSnapshot: () => Promise.resolve(null),
+    streamChat: async function* (): AsyncIterable<WorkspaceSseEvent> {
+      if (options?.failChatWith402) {
+        const payload: QuotaExceededPayload = {
+          code: "QUOTA_EXCEEDED",
+          message: "You need at least 15 Build Credits for Frontier Code.",
+          requiredCredits: 15,
+          availableCredits: 0,
+          tier: "free",
+          upgradeTiers: ["pro", "scale"],
+          topUpPacks: TOP_UP_PACKS,
+        };
+        throw new ApiHttpError(402, payload.message, payload);
+      }
+      await Promise.resolve();
+      credits = Math.max(0, credits - 18);
+      yield { type: "intent_upgrade", mode: "build_app", reason: "Building interactive web app" };
+      yield { type: "token", delta: "Generated your Retainer & Invoice Tracker app." };
+      yield {
+        type: "file_op",
+        op: "write",
+        path: "src/App.tsx",
+        content: "export function App() { return <main>Retainer Tracker</main>; }",
+      };
+      yield { type: "shell_op", command: "npm run dev" };
+      yield {
+        type: "usage",
+        provider: "openrouter",
+        model: "anthropic/claude-sonnet-4",
+        inputTokens: 800,
+        outputTokens: 450,
+        exactCostMicroUsd: 90_000,
+      };
+      yield { type: "credits_updated", creditsCharged: 18, summary: makeCreditSummary(tier, credits) };
+      yield { type: "done", finishReason: "stop" };
+    },
+    streamRepair: async function* (): AsyncIterable<WorkspaceSseEvent> {
+      await Promise.resolve();
+      yield {
+        type: "repair_plan",
+        attempt: 1,
+        diagnosis: "Fixed missing import in src/App.tsx",
+        targetFiles: ["src/App.tsx"],
+      };
+      yield {
+        type: "file_op",
+        op: "write",
+        path: "src/App.tsx",
+        content: "export function App() { return <main>Repaired</main>; }",
+      };
+      yield { type: "done", finishReason: "stop" };
+    },
+    getBillingSummary: () => Promise.resolve(makeBillingResponse(tier, credits)),
+    createCheckout: (input) => {
+      if (input.kind === "subscription") {
+        tier = input.tier;
+        credits = TIER_DEFINITIONS[tier].monthlyCredits;
+      } else {
+        credits += input.packId === "pack_5000" ? 5000 : 1000;
+      }
+      return Promise.resolve({ mode: "demo_instant", summary: makeCreditSummary(tier, credits) });
+    },
+    createBillingPortal: () =>
+      Promise.resolve({ mode: "demo_sandbox", message: "Demo billing portal active inline." }),
+    getCloudStatus: () => Promise.resolve({ connections: [], demoMode: true }),
+    connectSupabase: () =>
+      Promise.resolve({
+        id: "conn-sb",
+        provider: "supabase",
+        accountLabel: "demo@supabase",
+        connected: true,
+        metadata: {},
+        createdAt: Date.now(),
+      }),
+    disconnectSupabase: () => Promise.resolve(),
+    listSupabaseProjects: () =>
+      Promise.resolve([{ id: "sb-demo-1", name: "atelier-prod", region: "us-east-1", status: "ACTIVE" }]),
+    provisionSupabaseProject: (opts) =>
+      Promise.resolve({
+        provider: "demo",
+        projectId: "sb-new-1",
+        projectName: opts.name,
+        publicEnv: {
+          VITE_SUPABASE_URL: "https://sb-new-1.supabase.co",
+          VITE_SUPABASE_ANON_KEY: "anon-demo-key",
+        },
+      }),
+    bindSupabaseProject: (projectId) =>
+      Promise.resolve({
+        provider: "demo",
+        projectId,
+        projectName: "atelier-prod",
+        publicEnv: {
+          VITE_SUPABASE_URL: "https://atelier-prod.supabase.co",
+          VITE_SUPABASE_ANON_KEY: "anon-demo-key",
+        },
+      }),
+    applySupabaseMigrations: (_projectId, migrations) =>
+      Promise.resolve({ applied: migrations.map((m) => m.name) }),
+    connectVercel: () =>
+      Promise.resolve({
+        id: "conn-vc",
+        provider: "vercel",
+        accountLabel: "demo@vercel",
+        connected: true,
+        metadata: {},
+        createdAt: Date.now(),
+      }),
+    disconnectVercel: () => Promise.resolve(),
+    deployVercel: () => Promise.resolve({ deployId: "dep-1", projectId: "prj-1" }),
+    streamVercelDeployment: async function* () {
+      await Promise.resolve();
+      yield { deployId: "dep-1", status: "building", logLine: "Building Vite production bundle..." };
+      yield {
+        deployId: "dep-1",
+        status: "ready",
+        liveUrl: "https://atelier-tracker.vercel.app",
+        logLine: "Deployment ready.",
+      };
+    },
+  };
+}
+
+function mountApp(api: PlatformApiClient) {
+  window.history.replaceState({}, "", "/");
+  const store = createPlatformStore(api, {
+    autoHydrate: false,
+    controllerFactory: () => createTestStudioController(),
+  });
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  mounted.push({ container, root });
+  return { store, container, root };
+}
+
+describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
+  beforeAll(() => {
+    envGlobal.IS_REACT_ACT_ENVIRONMENT = true;
+  });
+
+  afterEach(async () => {
+    await unmountAll();
+    window.localStorage.clear();
+  });
+
+  afterAll(() => {
+    envGlobal.IS_REACT_ACT_ENVIRONMENT = prevAct;
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("renders calm ChatGPT-simple home, guards unconfigured Google SSO inline, and morphs into Studio", async () => {
+    const api = makeMockApi();
+    const { store, container, root } = mountApp(api);
+
+    await act(async () => {
+      await store.hydrate();
+      root.render(<PlatformApp store={store} />);
+    });
+
+    expect(container.textContent).toContain("What would you like to build?");
+    expect(container.querySelector('button[data-auth-url="/api/auth/google/start?mode=signin"]')).not.toBeNull();
+    expect(container.querySelector("iframe")).toBeNull();
+
+    await act(async () => {
+      await store.startGoogleAuth("signin");
+    });
+    expect(store.getSnapshot().urgentAlert).toContain("Try Interactive Demo");
+
+    await act(async () => {
+      await store.startDemoMode();
+    });
+
+    expect(container.textContent).toContain("Best things to build for you");
+    expect(container.textContent).toContain("Client Retainer & Friday Invoice Tracker");
+    expect(container.textContent).toContain("Product Studio Founder");
+
+    const activeSuggestion = store.getSnapshot().context.suggestions[0];
+    expect(activeSuggestion).toBeDefined();
+
+    await act(async () => {
+      if (activeSuggestion) {
+        await store.launchSuggestion(activeSuggestion);
+      }
+    });
+
+    expect(store.getSnapshot().route.kind).toBe("studio");
+    expect(container.querySelector('iframe[title="Live application preview"]')).not.toBeNull();
+    expect(container.textContent).toContain("src/App.tsx");
+    expect(store.getSnapshot().auth.billing?.availableCredits).toBe(132);
+  });
+
+  // spec/billingQuota.md, "Story: Meter credits safely without overspend"
+  it("opens native Billing modal on 402 quota exceeded and upgrades to Pro in Demo Sandbox", async () => {
+    const api = makeMockApi({ failChatWith402: true });
+    const { store, container, root } = mountApp(api);
+
+    await act(async () => {
+      await store.startDemoMode();
+      root.render(<PlatformApp store={store} />);
+    });
+
+    await act(async () => {
+      await store.sendPrompt("Build a complex SaaS dashboard", true);
+    });
+
+    expect(store.getSnapshot().openModal).toBe("billing");
+    expect(store.getSnapshot().quotaBlocked?.code).toBe("QUOTA_EXCEEDED");
+    expect(container.querySelector("dialog")).not.toBeNull();
+    expect(container.textContent).toContain("Out of Build Credits");
+
+    await act(async () => {
+      await store.checkoutSubscription("pro");
+    });
+
+    expect(store.getSnapshot().auth.billing?.tier).toBe("pro");
+    expect(store.getSnapshot().auth.billing?.availableCredits).toBe(2000);
+    expect(store.getSnapshot().quotaBlocked).toBeNull();
+  });
+
+  // spec/contextConsent.md, "Story: Protect personal email and calendar context with explicit consent"
+  it("supports Context Privacy revoke & purge and Cloud Supabase + Vercel deploy", async () => {
+    const api = makeMockApi();
+    const { store, container, root } = mountApp(api);
+
+    await act(async () => {
+      await store.startDemoMode();
+      root.render(<PlatformApp store={store} />);
+    });
+
+    await act(() => {
+      store.openModal("privacy");
+      return Promise.resolve();
+    });
+    expect(container.textContent).toContain("Revoke Google Access & Purge Data");
+
+    await act(async () => {
+      await store.revokeContext();
+    });
+    expect(store.getSnapshot().context.connected).toBe(false);
+    expect(store.getSnapshot().context.suggestions).toHaveLength(0);
+
+    await act(async () => {
+      await store.bindSupabase("sb-demo-1");
+      await store.deployToVercel("atelier-tracker");
+    });
+
+    expect(store.getSnapshot().files[".env.local"]).toContain("VITE_SUPABASE_URL=");
+    expect(store.getSnapshot().cloud.deployStatus).toBe("ready");
+    expect(store.getSnapshot().cloud.liveUrl).toBe("https://atelier-tracker.vercel.app");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("unwraps enveloped API responses from cloud and snapshot endpoints", async () => {
+    const mockFetch: typeof fetch = (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/cloud/supabase/bind")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              binding: {
+                provider: "demo",
+                projectId: "sb-1",
+                projectName: "atelier-prod",
+                publicEnv: { VITE_SUPABASE_URL: "https://sb-1.supabase.co", VITE_SUPABASE_ANON_KEY: "anon" },
+              },
+              dotEnv: "VITE_SUPABASE_URL=https://sb-1.supabase.co",
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+        );
+      }
+      if (url.endsWith("/api/cloud/vercel/deploy")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              deployment: { id: "dep-db-1" },
+              deployId: "ext-1",
+              projectId: "prj-1",
+            }),
+            { status: 202, headers: { "content-type": "application/json" } },
+          ),
+        );
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+    };
+
+    const client = createPlatformApiClient(mockFetch);
+    const binding = await client.bindSupabaseProject("sb-1", "ws-1");
+    expect(binding.publicEnv.VITE_SUPABASE_URL).toBe("https://sb-1.supabase.co");
+    const deployed = await client.deployVercel({
+      workspaceId: "ws-1",
+      projectName: "demo",
+      files: { "index.html": "<html/>" },
+      env: {},
+    });
+    expect(deployed.deployId).toBe("dep-db-1");
+  });
+});

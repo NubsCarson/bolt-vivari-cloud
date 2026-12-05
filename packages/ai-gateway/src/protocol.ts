@@ -1,0 +1,398 @@
+import type {
+  AgentContextInput,
+  AgentStreamEvent,
+  BuildSuggestionDraft,
+  EphemeralContextSignals,
+  PersonalContextProfile,
+  PlanRepairInput,
+} from "@repo/contracts";
+import { z } from "zod";
+
+export const recurringWorkflowSignalSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  cadence: z.string().min(1),
+  painPoint: z.string().min(1),
+  toolsInvolved: z.array(z.string().min(1)).max(12),
+});
+
+export const upcomingMilestoneSignalSchema = z.object({
+  id: z.string().min(1),
+  title: z.string().min(1),
+  dateIso: z.string().nullable(),
+  category: z.string().min(1),
+});
+
+export const personalContextProfileSchema = z.object({
+  role: z.string().min(1),
+  industry: z.string().min(1),
+  summary: z.string().min(1),
+  recurringWorkflows: z.array(recurringWorkflowSignalSchema).max(10),
+  toolsUsed: z.array(z.string().min(1)).max(20),
+  upcomingMilestones: z.array(upcomingMilestoneSignalSchema).max(10),
+  focusAreas: z.array(z.string().min(1)).max(10),
+});
+
+export const buildSuggestionDraftSchema = z.object({
+  title: z.string().min(1),
+  summary: z.string().min(1),
+  signalLabel: z.string().min(1),
+  stackBadge: z.string().min(1),
+  estimatedCredits: z.number().int().min(1).max(500),
+  seedPrompt: z.string().min(10),
+  rank: z.number().int().min(1).max(10),
+});
+
+export const contextExtractionOutputSchema = z.object({
+  profile: personalContextProfileSchema,
+  suggestions: z.array(buildSuggestionDraftSchema).min(3).max(5),
+});
+
+export interface ContextExtractionParsed {
+  readonly profile: PersonalContextProfile;
+  readonly suggestions: readonly BuildSuggestionDraft[];
+}
+
+function extractFirstJsonObject(rawText: string): string {
+  const trimmed = rawText.trim();
+  const fencedMatch = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
+  if (fencedMatch && fencedMatch[1]) {
+    return fencedMatch[1].trim();
+  }
+  const firstBrace = trimmed.indexOf("{");
+  const lastBrace = trimmed.lastIndexOf("}");
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    return trimmed.slice(firstBrace, lastBrace + 1);
+  }
+  return trimmed;
+}
+
+export function parseContextExtractionJson(rawText: string): ContextExtractionParsed {
+  const candidate = extractFirstJsonObject(rawText);
+  const parsed: unknown = JSON.parse(candidate);
+  const validated = contextExtractionOutputSchema.parse(parsed);
+  return {
+    profile: validated.profile,
+    suggestions: validated.suggestions.map((item, idx) => ({
+      ...item,
+      rank: idx + 1,
+    })),
+  };
+}
+
+export function buildChatSystemPrompt(input: AgentContextInput): string {
+  const parts: string[] = [
+    "You are Bolt Vivari Cloud, an AI application builder that runs live React + Vite web apps in a browser sandbox.",
+    "Always reply concisely and clearly. When the user wants to build or modify an application, emit structured XML action blocks:",
+    '<bolt_intent mode="build_app" reason="short reason"/>',
+    '<bolt_file op="write" path="relative/path.tsx">full file content</bolt_file>',
+    '<bolt_file op="delete" path="relative/path.tsx"></bolt_file>',
+    '<bolt_shell cwd=".">npm install</bolt_shell>',
+    "When answering a general question without modifying code, emit <bolt_intent mode=\"chat\" reason=\"short reason\"/> and plain markdown text only.",
+    "Every generated React + Vite app MUST include complete, valid, runnable package.json, index.html, vite.config.ts, src/main.tsx, src/App.tsx, and src/styles.css with zero external unbundled CDN scripts.",
+  ];
+
+  if (input.personalContext) {
+    parts.push(
+      `Personal Context Profile (structured, opt-in): Role=${input.personalContext.role}; Industry=${input.personalContext.industry}; Tools=${input.personalContext.toolsUsed.join(", ")}; Focus=${input.personalContext.focusAreas.join(", ")}.`,
+    );
+  }
+
+  if (input.workspaceSummary) {
+    parts.push(
+      `Workspace Summary: framework=${input.workspaceSummary.framework ?? "vite-react"}; supabaseBound=${String(Boolean(input.workspaceSummary.supabaseBound))}; files=${input.workspaceSummary.files.slice(0, 60).join(", ")}.`,
+    );
+  }
+
+  if (input.systemHints) {
+    parts.push(input.systemHints);
+  }
+
+  return parts.join("\n\n");
+}
+
+export function buildRepairSystemPrompt(input: PlanRepairInput): string {
+  const fileSections = Object.entries(input.relevantFiles)
+    .slice(0, 12)
+    .map(([filePath, content]) => `--- FILE: ${filePath} ---\n${content.slice(0, 8000)}`)
+    .join("\n\n");
+
+  return [
+    `You are performing automated repair attempt ${String(input.attempt)} of 3 for workspace ${input.workspaceId}.`,
+    "Diagnose the root cause concisely, emit a <bolt_repair_plan> tag, and emit complete <bolt_file op=\"write\" path=\"...\"> replacements to fix the error cleanly.",
+    "Tag format:",
+    `<bolt_repair_plan attempt="${String(input.attempt)}" files="src/App.tsx">Concise diagnosis</bolt_repair_plan>`,
+    '<bolt_file op="write" path="src/App.tsx">fixed full file contents</bolt_file>',
+    '<bolt_shell cwd=".">npm install</bolt_shell>',
+    "Error trace:",
+    input.errorTrace.slice(0, 6000),
+    "Relevant workspace files:",
+    fileSections,
+  ].join("\n\n");
+}
+
+export function buildContextExtractionPrompt(signals: EphemeralContextSignals): string {
+  const emailLines = signals.emails.map(
+    (email, idx) =>
+      `${String(idx + 1)}. [${email.dateIso}] (${email.senderDomain}) ${email.subject} — ${email.snippet}`,
+  );
+  const calendarLines = signals.calendarEvents.map(
+    (ev, idx) =>
+      `${String(idx + 1)}. [${ev.startIso}] ${ev.summary} (recurrence=${ev.recurrence ?? "none"}, attendees=${String(ev.attendeeCount)}, org=${ev.organizerDomain ?? "self"})`,
+  );
+
+  return [
+    "Analyze these scrubbed ephemeral Gmail metadata snippets and Calendar event summaries.",
+    "NEVER quote sensitive PII or raw message verbatim; synthesize ONLY high-level recurring workflows, tools, milestones, and 3 to 5 concrete web apps the user would immediately benefit from building.",
+    "Return ONLY valid JSON matching this exact shape:",
+    '{"profile":{"role":"...","industry":"...","summary":"...","recurringWorkflows":[{"id":"wf-1","label":"...","cadence":"...","painPoint":"...","toolsInvolved":["..."]}],"toolsUsed":["..."],"upcomingMilestones":[{"id":"ms-1","title":"...","dateIso":"YYYY-MM-DD or null","category":"..."}],"focusAreas":["..."]},"suggestions":[{"title":"...","summary":"...","signalLabel":"...","stackBadge":"React · Vite · Supabase","estimatedCredits":24,"seedPrompt":"...","rank":1}]}',
+    `Window: last ${String(signals.windowDays)} days. Emails (${String(signals.emails.length)}):`,
+    emailLines.join("\n") || "(none)",
+    `Calendar events (${String(signals.calendarEvents.length)}):`,
+    calendarLines.join("\n") || "(none)",
+  ].join("\n\n");
+}
+
+function parseTagAttributes(rawAttrs: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  const attrPattern = /([a-zA-Z0-9_-]+)\s*=\s*"([^"]*)"/g;
+  let match = attrPattern.exec(rawAttrs);
+  while (match !== null) {
+    const key = match[1];
+    const value = match[2];
+    if (key !== undefined && value !== undefined) {
+      attrs[key] = value;
+    }
+    match = attrPattern.exec(rawAttrs);
+  }
+  return attrs;
+}
+
+type ActiveTagState =
+  | {
+      readonly kind: "file";
+      readonly op: "write" | "patch" | "delete";
+      readonly path: string;
+      content: string;
+    }
+  | {
+      readonly kind: "shell";
+      readonly cwd?: string;
+      content: string;
+    }
+  | {
+      readonly kind: "repair_plan";
+      readonly attempt: number;
+      readonly targetFiles: readonly string[];
+      content: string;
+    };
+
+export interface StructuredActionParser {
+  push(chunk: string): AgentStreamEvent[];
+  flush(): AgentStreamEvent[];
+}
+
+const KNOWN_OPEN_PREFIX = "<bolt_";
+
+function findPartialPrefixIndex(text: string, prefix: string): number {
+  const maxLen = Math.min(text.length, prefix.length - 1);
+  for (let len = maxLen; len >= 1; len -= 1) {
+    if (text.endsWith(prefix.slice(0, len))) {
+      return text.length - len;
+    }
+  }
+  return -1;
+}
+
+export function createStructuredActionParser(): StructuredActionParser {
+  let buffer = "";
+  let active: ActiveTagState | null = null;
+
+  function emitText(events: AgentStreamEvent[], text: string): void {
+    if (text.length > 0) {
+      events.push({ type: "text_delta", delta: text });
+    }
+  }
+
+  function processOutsideTag(events: AgentStreamEvent[]): boolean {
+    const startIdx = buffer.indexOf(KNOWN_OPEN_PREFIX);
+    if (startIdx === -1) {
+      const partialIdx = findPartialPrefixIndex(buffer, KNOWN_OPEN_PREFIX);
+      if (partialIdx === -1) {
+        emitText(events, buffer);
+        buffer = "";
+      } else {
+        emitText(events, buffer.slice(0, partialIdx));
+        buffer = buffer.slice(partialIdx);
+      }
+      return false;
+    }
+
+    if (startIdx > 0) {
+      emitText(events, buffer.slice(0, startIdx));
+      buffer = buffer.slice(startIdx);
+    }
+
+    const closeAngleIdx = buffer.indexOf(">");
+    if (closeAngleIdx === -1) {
+      return false;
+    }
+
+    const header = buffer.slice(0, closeAngleIdx + 1);
+    buffer = buffer.slice(closeAngleIdx + 1);
+
+    const intentMatch = /^<bolt_intent\b([^>]*)\/?>$/.exec(header);
+    if (intentMatch) {
+      const attrs = parseTagAttributes(intentMatch[1] ?? "");
+      const mode = attrs.mode === "build_app" ? "build_app" : "chat";
+      const reason = attrs.reason ?? "Model classified turn intent.";
+      events.push({ type: "intent", mode, reason });
+      return true;
+    }
+
+    const fileMatch = /^<bolt_file\b([^>]*)>$/.exec(header);
+    if (fileMatch) {
+      const attrs = parseTagAttributes(fileMatch[1] ?? "");
+      const rawOp = attrs.op;
+      const op: "write" | "patch" | "delete" =
+        rawOp === "patch" || rawOp === "delete" ? rawOp : "write";
+      const filePath = attrs.path ?? "src/App.tsx";
+      active = { kind: "file", op, path: filePath, content: "" };
+      return true;
+    }
+
+    const shellMatch = /^<bolt_shell\b([^>]*)>$/.exec(header);
+    if (shellMatch) {
+      const attrs = parseTagAttributes(shellMatch[1] ?? "");
+      active = {
+        kind: "shell",
+        ...(attrs.cwd ? { cwd: attrs.cwd } : {}),
+        content: "",
+      };
+      return true;
+    }
+
+    const repairMatch = /^<bolt_repair_plan\b([^>]*)>$/.exec(header);
+    if (repairMatch) {
+      const attrs = parseTagAttributes(repairMatch[1] ?? "");
+      const parsedAttempt = Number(attrs.attempt ?? "1");
+      const targetFiles = (attrs.files ?? "")
+        .split(",")
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0);
+      active = {
+        kind: "repair_plan",
+        attempt: Number.isInteger(parsedAttempt) && parsedAttempt > 0 ? parsedAttempt : 1,
+        targetFiles,
+        content: "",
+      };
+      return true;
+    }
+
+    emitText(events, header);
+    return true;
+  }
+
+  function processInsideTag(events: AgentStreamEvent[]): boolean {
+    if (!active) {
+      return false;
+    }
+    const closeTag =
+      active.kind === "file"
+        ? "</bolt_file>"
+        : active.kind === "shell"
+          ? "</bolt_shell>"
+          : "</bolt_repair_plan>";
+
+    const closeIdx = buffer.indexOf(closeTag);
+    if (closeIdx === -1) {
+      const keepTail = Math.max(0, buffer.length - (closeTag.length - 1));
+      if (keepTail > 0) {
+        active.content += buffer.slice(0, keepTail);
+        buffer = buffer.slice(keepTail);
+      }
+      return false;
+    }
+
+    active.content += buffer.slice(0, closeIdx);
+    buffer = buffer.slice(closeIdx + closeTag.length);
+
+    if (active.kind === "file") {
+      const trimmed = active.content.replace(/^\r?\n/, "").replace(/\r?\n$/, "");
+      events.push({
+        type: "file_op",
+        op: active.op,
+        path: active.path,
+        ...(active.op === "delete" ? {} : { content: trimmed }),
+      });
+    } else if (active.kind === "shell") {
+      const command = active.content.trim();
+      if (command.length > 0) {
+        events.push({
+          type: "shell_op",
+          command,
+          ...(active.cwd ? { cwd: active.cwd } : {}),
+        });
+      }
+    } else {
+      events.push({
+        type: "repair_plan",
+        attempt: active.attempt,
+        diagnosis: active.content.trim(),
+        targetFiles: active.targetFiles,
+      });
+    }
+
+    active = null;
+    return true;
+  }
+
+  return {
+    push(chunk: string): AgentStreamEvent[] {
+      const events: AgentStreamEvent[] = [];
+      buffer += chunk;
+      let progressed = true;
+      while (progressed) {
+        progressed = active ? processInsideTag(events) : processOutsideTag(events);
+      }
+      return events;
+    },
+    flush(): AgentStreamEvent[] {
+      const events: AgentStreamEvent[] = [];
+      if (active) {
+        active.content += buffer;
+        buffer = "";
+        if (active.kind === "file") {
+          const trimmed = active.content.replace(/^\r?\n/, "").replace(/\r?\n$/, "");
+          events.push({
+            type: "file_op",
+            op: active.op,
+            path: active.path,
+            ...(active.op === "delete" ? {} : { content: trimmed }),
+          });
+        } else if (active.kind === "shell") {
+          const command = active.content.trim();
+          if (command.length > 0) {
+            events.push({
+              type: "shell_op",
+              command,
+              ...(active.cwd ? { cwd: active.cwd } : {}),
+            });
+          }
+        } else {
+          events.push({
+            type: "repair_plan",
+            attempt: active.attempt,
+            diagnosis: active.content.trim(),
+            targetFiles: active.targetFiles,
+          });
+        }
+        active = null;
+      } else if (buffer.length > 0) {
+        emitText(events, buffer);
+        buffer = "";
+      }
+      return events;
+    },
+  };
+}

@@ -1,0 +1,188 @@
+import type {
+  AuthMeResponse,
+  BillingSummaryResponse,
+  BuildSuggestion,
+  ChatFileAction,
+  ChatMessage,
+  ChatShellAction,
+  CloudConnectionSummary,
+  ContextProfileResponse,
+  DatabaseBinding,
+  DatabaseSummary,
+  DeploymentStatus,
+  ModelLane,
+  QuotaExceededPayload,
+  SqlMigrationInput,
+  StudioViewState,
+  SubscriptionTier,
+  TopUpPackId,
+  VivariFileNode,
+  VivariPreviewState,
+  VivariTerminalChunk,
+  Workspace,
+} from "@repo/contracts";
+import type { VivariStudioController } from "../vivari/bridge.ts";
+
+export type ThemePreference = "system" | "light" | "dark";
+export type LaneSelection = "auto" | ModelLane;
+export type StudioTab = "preview" | "code" | "terminal" | "cloud";
+export type PreviewViewport = "desktop" | "tablet" | "mobile";
+export type ModalKind = "billing" | "privacy" | "cloud" | null;
+
+export interface StreamingAssistantDraft {
+  readonly text: string;
+  readonly fileOps: readonly ChatFileAction[];
+  readonly shellOps: readonly ChatShellAction[];
+  readonly modelId: string | null;
+  readonly lane: ModelLane | null;
+}
+
+export interface AutoRepairState {
+  readonly active: boolean;
+  readonly attempt: number;
+  readonly maxAttempts: number;
+  readonly diagnosis: string | null;
+  readonly manualError: string | null;
+}
+
+export interface CloudDeployState {
+  readonly connections: readonly CloudConnectionSummary[];
+  readonly demoMode: boolean;
+  readonly supabaseProjects: readonly DatabaseSummary[];
+  readonly activeDbBinding: DatabaseBinding | null;
+  readonly migrationResult: { readonly applied: readonly string[]; readonly error?: string } | null;
+  readonly deployId: string | null;
+  readonly deployStatus: DeploymentStatus | null;
+  readonly liveUrl: string | null;
+  readonly deployLogs: readonly string[];
+  readonly deployError: string | null;
+  readonly busy: boolean;
+}
+
+export interface PlatformSnapshot {
+  readonly initialized: boolean;
+  readonly busyAuth: boolean;
+  readonly busyContext: boolean;
+  readonly busyChat: boolean;
+  readonly busyBilling: boolean;
+  readonly viewState: StudioViewState;
+  readonly route: { readonly kind: "home" } | { readonly kind: "studio"; readonly workspaceId: string };
+  readonly auth: AuthMeResponse;
+  readonly context: ContextProfileResponse;
+  readonly workspaces: readonly Workspace[];
+  readonly activeWorkspace: Workspace | null;
+  readonly messages: readonly ChatMessage[];
+  readonly streamingDraft: StreamingAssistantDraft | null;
+  readonly selectedLane: LaneSelection;
+  readonly activeTab: StudioTab;
+  readonly previewViewport: PreviewViewport;
+  readonly files: Readonly<Record<string, string>>;
+  readonly fileTree: readonly VivariFileNode[];
+  readonly selectedFilePath: string | null;
+  readonly terminal: readonly VivariTerminalChunk[];
+  readonly previewState: VivariPreviewState | null;
+  readonly activePreviewUrl: string | null;
+  readonly runtimeStatus: "idle" | "booting" | "ready" | "error";
+  readonly autoRepair: AutoRepairState;
+  readonly billing: BillingSummaryResponse | null;
+  readonly quotaBlocked: QuotaExceededPayload | null;
+  readonly cloud: CloudDeployState;
+  readonly openModal: ModalKind;
+  readonly theme: ThemePreference;
+  readonly resolvedTheme: "light" | "dark";
+  readonly announcement: string;
+  readonly urgentAlert: string | null;
+}
+
+export interface StoreKernel {
+  getState(): PlatformSnapshot;
+  setState(patch: Partial<PlatformSnapshot>): void;
+  ensureStudioController(): Promise<VivariStudioController>;
+  getStudioController(): VivariStudioController | null;
+  startDemoMode(): Promise<void>;
+  transitionToStudio(workspaceId: string, nextViewState: StudioViewState): void;
+  applyEnvToWorkspace(env: Readonly<Record<string, string>>): Promise<void>;
+}
+
+export interface PlatformStore {
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly getSnapshot: () => PlatformSnapshot;
+  readonly hydrate: () => Promise<void>;
+  readonly startDemoMode: () => Promise<void>;
+  readonly startGoogleAuth: (mode: "signin" | "connect_context") => Promise<void>;
+  readonly logout: () => Promise<void>;
+  readonly syncContext: () => Promise<void>;
+  readonly dismissSuggestion: (id: string) => Promise<void>;
+  readonly removeRecurringWorkflow: (workflowId: string) => Promise<void>;
+  readonly updateProfileSummary: (summary: string) => Promise<void>;
+  readonly revokeContext: () => Promise<void>;
+  readonly setLane: (lane: LaneSelection) => void;
+  readonly setActiveTab: (tab: StudioTab) => void;
+  readonly setPreviewViewport: (viewport: PreviewViewport) => void;
+  readonly selectFile: (path: string) => void;
+  readonly updateFileContent: (path: string, content: string) => Promise<void>;
+  readonly setTheme: (pref: ThemePreference) => void;
+  readonly openModal: (modal: ModalKind) => void;
+  readonly clearAlert: () => void;
+  readonly returnHome: () => void;
+  readonly openWorkspace: (workspaceId: string) => Promise<void>;
+  readonly launchSuggestion: (suggestion: BuildSuggestion) => Promise<void>;
+  readonly sendPrompt: (prompt: string, forceStudio?: boolean) => Promise<void>;
+  readonly stopStreaming: () => void;
+  readonly triggerRepair: (errorTrace: string, attempt?: number) => Promise<void>;
+  readonly attachPreviewIframe: (frame: HTMLIFrameElement | null) => () => void;
+  readonly reloadPreview: () => void;
+  readonly exportWorkspaceZip: () => Promise<void>;
+  readonly refreshBilling: () => Promise<void>;
+  readonly checkoutSubscription: (tier: Exclude<SubscriptionTier, "free">) => Promise<void>;
+  readonly checkoutTopUp: (packId: TopUpPackId) => Promise<void>;
+  readonly openBillingPortal: () => Promise<void>;
+  readonly refreshCloud: () => Promise<void>;
+  readonly connectSupabase: (token: string) => Promise<void>;
+  readonly disconnectSupabase: () => Promise<void>;
+  readonly provisionSupabase: (name: string, region: string) => Promise<void>;
+  readonly bindSupabase: (projectId: string) => Promise<void>;
+  readonly applyMigrations: (migrations: readonly SqlMigrationInput[]) => Promise<void>;
+  readonly connectVercel: (token: string) => Promise<void>;
+  readonly disconnectVercel: () => Promise<void>;
+  readonly deployToVercel: (projectName: string) => Promise<void>;
+  readonly reportPreviewCrash: (message: string) => void;
+}
+
+export const DEFAULT_AUTH: AuthMeResponse = {
+  authenticated: false,
+  user: null,
+  scopes: [],
+  hasContextScopes: false,
+  isDemo: false,
+  billing: null,
+};
+
+export const DEFAULT_CONTEXT: ContextProfileResponse = {
+  connected: false,
+  sourceMode: null,
+  profile: null,
+  suggestions: [],
+};
+
+export const DEFAULT_CLOUD: CloudDeployState = {
+  connections: [],
+  demoMode: true,
+  supabaseProjects: [],
+  activeDbBinding: null,
+  migrationResult: null,
+  deployId: null,
+  deployStatus: null,
+  liveUrl: null,
+  deployLogs: [],
+  deployError: null,
+  busy: false,
+};
+
+export const DEFAULT_REPAIR: AutoRepairState = {
+  active: false,
+  attempt: 0,
+  maxAttempts: 3,
+  diagnosis: null,
+  manualError: null,
+};

@@ -1,0 +1,137 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "service": "anthropic",
+      "kind": "llm",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "ANTHROPIC_BASE_URL",
+      "docsUrl": "https://docs.anthropic.com/en/api/messages",
+      "files": [
+        "emulators/http-helper.ts",
+        "emulators/openrouter.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "1c04170e9bf641b850ddb873e67a179a51228d64f074df199c71d26196dbd6b2",
+      "notes": "Stateful loopback Anthropic Messages API boundary emulator for direct BYOK and fallback routing."
+    },
+    {
+      "service": "eliza",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "ELIZA_CLOUD_BASE_URL",
+      "docsUrl": "https://docs.elizaos.ai",
+      "files": [
+        "emulators/eliza.ts",
+        "emulators/http-helper.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "57b26e0af178a73eda04672a6b96cbd01baa7e902df3f6e8fa169f3e9a37cf70",
+      "notes": "Phase 2B Eliza Cloud managed hosting & hosted autonomous agent boundary stub."
+    },
+    {
+      "service": "gemini",
+      "kind": "llm",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "GEMINI_BASE_URL",
+      "docsUrl": "https://ai.google.dev/api",
+      "files": [
+        "emulators/http-helper.ts",
+        "emulators/openrouter.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "1c04170e9bf641b850ddb873e67a179a51228d64f074df199c71d26196dbd6b2",
+      "notes": "Stateful loopback Gemini LLM boundary emulator for direct BYOK and fallback routing."
+    },
+    {
+      "service": "google",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "GOOGLE_BASE_URL",
+      "docsUrl": "https://developers.google.com/identity/protocols/oauth2",
+      "files": [
+        "emulators/google.ts",
+        "emulators/http-helper.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "0f01d8aa6a4f31beea6b5df44221da2eb9863b84874f6295315cf13e857cbeac",
+      "notes": "Stateful loopback Google OAuth 2.0, token revocation, userinfo, Gmail readonly, and Calendar readonly boundary emulator."
+    },
+    {
+      "service": "openai",
+      "kind": "llm",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "OPENAI_BASE_URL",
+      "docsUrl": "https://platform.openai.com/docs/api-reference/chat",
+      "files": [
+        "emulators/http-helper.ts",
+        "emulators/openrouter.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "1c04170e9bf641b850ddb873e67a179a51228d64f074df199c71d26196dbd6b2",
+      "notes": "Stateful loopback OpenAI Chat Completions API boundary emulator for direct BYOK and fallback routing."
+    },
+    {
+      "service": "openrouter",
+      "kind": "llm",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "OPENROUTER_BASE_URL",
+      "docsUrl": "https://openrouter.ai/docs/api-reference/overview",
+      "files": [
+        "emulators/http-helper.ts",
+        "emulators/openrouter.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "1c04170e9bf641b850ddb873e67a179a51228d64f074df199c71d26196dbd6b2",
+      "notes": "Stateful loopback OpenRouter chat completions and models boundary emulator returning exact USD usage cost."
+    },
+    {
+      "service": "stripe",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "STRIPE_BASE_URL",
+      "docsUrl": "https://docs.stripe.com/api",
+      "files": [
+        "emulators/http-helper.ts",
+        "emulators/stripe.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "44e6c8cac79fc2b6f9188bddedd3dd468ac39d1f5a0bbf62083ff6e940f776b6",
+      "notes": "Stateful loopback Stripe Checkout, Customer, and Billing Portal boundary emulator."
+    },
+    {
+      "service": "supabase",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "SUPABASE_BASE_URL",
+      "docsUrl": "https://supabase.com/docs/reference/api/introduction",
+      "files": [
+        "emulators/http-helper.ts",
+        "emulators/supabase.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "30d2bfd0de968f6db23c59ab722bcb654747ff9541057f4bd2a74c0c08191ddb",
+      "notes": "Stateful loopback Supabase Management API v1 emulator (organizations, projects, api-keys, SQL query + _vivari_migrations hash tracking)."
+    },
+    {
+      "service": "vercel",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "VERCEL_BASE_URL",
+      "docsUrl": "https://vercel.com/docs/rest-api/endpoints/deployments",
+      "files": [
+        "emulators/http-helper.ts",
+        "emulators/vercel.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "5ff9ab3a8a3be6948833c94c037b2c0d214131fb82a1e667c12459354cd4051b",
+      "notes": "Stateful loopback Vercel REST API v13 emulator (user token check, deployment creation, QUEUED -> BUILDING -> READY polling, v3 build events)."
+    }
+  ],
+  "ignoreHosts": [
+    "bolt-vivari.cloud"
+  ],
+  "ignoreDirs": [
+    "emulators"
+  ]
+}

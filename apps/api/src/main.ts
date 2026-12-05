@@ -1,13 +1,17 @@
 import http from "node:http";
 import { Readable } from "node:stream";
-import { API_DEFAULT_PORT, handleApiRequest } from "./index.ts";
+import { API_DEFAULT_PORT, createApiApp } from "./app.ts";
 
 function resolvePort(): number {
   const raw = Number(process.env.API_PORT ?? process.env.PORT ?? API_DEFAULT_PORT);
   return Number.isInteger(raw) && raw > 0 && raw < 65536 ? raw : API_DEFAULT_PORT;
 }
 
-function toWebRequest(req: http.IncomingMessage, port: number): Request {
+function toWebRequest(
+  req: http.IncomingMessage,
+  port: number,
+  signal: AbortSignal,
+): Request {
   const host = req.headers.host ?? `127.0.0.1:${String(port)}`;
   const url = new URL(req.url ?? "/", `http://${host}`);
   const headers = new Headers();
@@ -25,20 +29,44 @@ function toWebRequest(req: http.IncomingMessage, port: number): Request {
   const init: RequestInit & { duplex?: "half" } = {
     method,
     headers,
+    signal,
     ...(hasBody ? { body: Readable.toWeb(req) as BodyInit, duplex: "half" as const } : {}),
   };
   return new Request(url, init);
 }
 
+function writeResponseHeaders(res: http.ServerResponse, response: Response): void {
+  res.statusCode = response.status;
+  const setCookies = response.headers.getSetCookie();
+  response.headers.forEach((value, key) => {
+    if (key.toLowerCase() !== "set-cookie") {
+      res.setHeader(key, value);
+    }
+  });
+  if (setCookies.length > 0) {
+    res.setHeader("set-cookie", setCookies);
+  }
+}
+
 const port = resolvePort();
+const app = createApiApp({ env: process.env });
 
 const server = http.createServer((req, res) => {
-  void handleApiRequest(toWebRequest(req, port))
+  const abortController = new AbortController();
+  res.on("close", () => {
+    if (!res.writableEnded) {
+      abortController.abort();
+    }
+  });
+
+  void app
+    .handle(toWebRequest(req, port, abortController.signal))
     .then(async (response) => {
-      res.statusCode = response.status;
-      response.headers.forEach((value, key) => {
-        res.setHeader(key, value);
-      });
+      writeResponseHeaders(res, response);
+      const isEventStream = (response.headers.get("content-type") ?? "").includes("text/event-stream");
+      if (isEventStream) {
+        res.flushHeaders();
+      }
       if (!response.body) {
         res.end();
         return;
@@ -47,14 +75,16 @@ const server = http.createServer((req, res) => {
       try {
         for (;;) {
           const { done, value } = await reader.read();
-          if (done) {
+          if (done || abortController.signal.aborted) {
             break;
           }
           res.write(value);
         }
       } finally {
         reader.releaseLock();
-        res.end();
+        if (!res.writableEnded) {
+          res.end();
+        }
       }
     })
     .catch(() => {
@@ -62,9 +92,21 @@ const server = http.createServer((req, res) => {
         res.statusCode = 500;
         res.setHeader("content-type", "application/json; charset=utf-8");
       }
-      res.end(JSON.stringify({ error: "Internal server error" }));
+      if (!res.writableEnded) {
+        res.end(JSON.stringify({ error: "Internal server error" }));
+      }
     });
 });
+
+function shutdown(): void {
+  server.close(() => {
+    app.close();
+    process.exit(0);
+  });
+}
+
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
 
 server.listen(port, "127.0.0.1", () => {
   process.stdout.write(`api: http://127.0.0.1:${String(port)}\n`);

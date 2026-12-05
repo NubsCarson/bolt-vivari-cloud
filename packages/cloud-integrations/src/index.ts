@@ -5,3 +5,60 @@ export const SUPPORTED_CLOUD_ADAPTERS: readonly CloudAdapterId[] = [
   "eliza_cloud",
   "demo_cloud",
 ];
+
+export {
+  CloudIntegrationError,
+  combineAbortSignals,
+  waitForDelay,
+  type CloudErrorCode,
+  type CloudProviderId,
+  type CloudProviderToken,
+  type CloudTokenResolver,
+  type DetailedMigrationsResult,
+  type DetectedFrameworkInfo,
+  type DetectedFrameworkKind,
+  type ElizaCloudRoadmapMetadata,
+  type FetchLike,
+  type MigrationHashEntry,
+  type SupabaseOrganizationSummary,
+  type SupabaseTokenVerification,
+  type VercelDeploymentPayload,
+  type VercelInlineFile,
+  type VercelProjectSettings,
+  type VercelTokenVerification,
+} from "./types.ts";
+
+export {
+  buildSupabasePublicEnv,
+  buildVercelDeploymentPayload,
+  computeMigrationHash,
+  detectFrameworkFromFiles,
+  formatDotEnvFile,
+  maskAccountLabel,
+  normalizeMigrationSql,
+  sanitizeProjectName,
+  validateSqlMigration,
+} from "./framework.ts";
+
+export {
+  createSupabaseVercelAdapter,
+  SUPABASE_MANAGEMENT_API_ORIGIN,
+  SupabaseVercelAdapter,
+  VERCEL_REST_API_ORIGIN,
+  type SupabaseVercelAdapterOptions,
+} from "./supabase-vercel-adapter.ts";
+
+export {
+  createDemoCloudAdapter,
+  DemoCloudAdapter,
+  type DemoCloudAdapterOptions,
+} from "./demo-cloud-adapter.ts";
+
+export {
+  createElizaCloudAdapterStub,
+  DEFAULT_ELIZA_CLOUD_CONFIG,
+  ELIZA_CLOUD_PLANNED_CAPABILITIES,
+  ElizaCloudAdapterStub,
+  ElizaCloudComingSoonError,
+  isElizaCloudComingSoonError,
+} from "./eliza-cloud-adapter-stub.ts";

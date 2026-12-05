@@ -1,0 +1,361 @@
+import type {
+  ApplyMigrationsResult,
+  AuthMeResponse,
+  BillingPortalResponse,
+  BillingSummaryResponse,
+  ChatTurnRequest,
+  CheckoutRequest,
+  CheckoutResponse,
+  CloudConnectionSummary,
+  ContextProfileResponse,
+  CreateWorkspaceInput,
+  DatabaseBinding,
+  DatabaseSummary,
+  DeployWorkspaceResult,
+  DeploymentEvent,
+  ProvisionDatabaseOptions,
+  QuotaExceededPayload,
+  RepairTurnRequest,
+  SqlMigrationInput,
+  UpdateContextProfileInput,
+  Workspace,
+  WorkspaceDetailResponse,
+  WorkspaceSnapshot,
+  WorkspaceSnapshotPayload,
+  WorkspaceSseEvent,
+} from "@repo/contracts";
+
+export interface CloudStatusResponse {
+  readonly connections: readonly CloudConnectionSummary[];
+  readonly demoMode: boolean;
+}
+
+export interface ApiHealthResponse {
+  readonly ok: boolean;
+  readonly demoMode?: boolean;
+  readonly providers?: {
+    readonly googleOAuth?: boolean;
+    readonly stripeLive?: boolean;
+  };
+}
+
+export class ApiHttpError extends Error {
+  readonly status: number;
+  readonly payload: unknown;
+
+  constructor(status: number, message: string, payload?: unknown) {
+    super(message);
+    this.name = "ApiHttpError";
+    this.status = status;
+    this.payload = payload;
+  }
+}
+
+export function isQuotaExceededPayload(value: unknown): value is QuotaExceededPayload {
+  if (!value || typeof value !== "object") return false;
+  return (value as { code?: unknown }).code === "QUOTA_EXCEEDED";
+}
+
+export interface PlatformApiClient {
+  getHealth(): Promise<ApiHealthResponse | null>;
+  getAuthMe(): Promise<AuthMeResponse>;
+  startDemoSession(): Promise<AuthMeResponse>;
+  logout(): Promise<void>;
+  getContextProfile(): Promise<ContextProfileResponse>;
+  syncContext(): Promise<ContextProfileResponse>;
+  updateContextProfile(input: UpdateContextProfileInput): Promise<ContextProfileResponse>;
+  revokeContext(): Promise<void>;
+  listWorkspaces(): Promise<readonly Workspace[]>;
+  createWorkspace(input: CreateWorkspaceInput): Promise<Workspace>;
+  getWorkspace(id: string): Promise<WorkspaceDetailResponse>;
+  deleteWorkspace(id: string): Promise<void>;
+  saveSnapshot(id: string, payload: WorkspaceSnapshotPayload): Promise<WorkspaceSnapshot>;
+  getLatestSnapshot(id: string): Promise<WorkspaceSnapshotPayload | null>;
+  streamChat(
+    workspaceId: string,
+    body: ChatTurnRequest,
+    signal?: AbortSignal,
+  ): AsyncIterable<WorkspaceSseEvent>;
+  streamRepair(
+    workspaceId: string,
+    body: RepairTurnRequest,
+    signal?: AbortSignal,
+  ): AsyncIterable<WorkspaceSseEvent>;
+  getBillingSummary(): Promise<BillingSummaryResponse>;
+  createCheckout(input: CheckoutRequest): Promise<CheckoutResponse>;
+  createBillingPortal(returnUrl: string): Promise<BillingPortalResponse>;
+  getCloudStatus(): Promise<CloudStatusResponse>;
+  connectSupabase(token: string, accountLabel?: string): Promise<CloudConnectionSummary>;
+  disconnectSupabase(): Promise<void>;
+  listSupabaseProjects(): Promise<readonly DatabaseSummary[]>;
+  provisionSupabaseProject(opts: ProvisionDatabaseOptions): Promise<DatabaseBinding>;
+  bindSupabaseProject(projectId: string, workspaceId: string): Promise<DatabaseBinding>;
+  applySupabaseMigrations(
+    projectId: string,
+    migrations: readonly SqlMigrationInput[],
+  ): Promise<ApplyMigrationsResult>;
+  connectVercel(token: string, accountLabel?: string): Promise<CloudConnectionSummary>;
+  disconnectVercel(): Promise<void>;
+  deployVercel(input: {
+    readonly workspaceId: string;
+    readonly projectName: string;
+    readonly files: Readonly<Record<string, string>>;
+    readonly env: Readonly<Record<string, string>>;
+  }): Promise<DeployWorkspaceResult>;
+  streamVercelDeployment(deployId: string, signal?: AbortSignal): AsyncIterable<DeploymentEvent>;
+}
+
+async function parseJsonSafe(response: Response): Promise<unknown> {
+  const text = await response.text();
+  if (!text) return undefined;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return { message: text };
+  }
+}
+
+async function requestJson<T>(
+  fetchFn: typeof fetch,
+  url: string,
+  init?: RequestInit,
+): Promise<T> {
+  const headers = new Headers(init?.headers);
+  if (init?.body && !headers.has("content-type")) {
+    headers.set("content-type", "application/json");
+  }
+  const response = await fetchFn(url, {
+    credentials: "same-origin",
+    ...init,
+    headers,
+  });
+  if (!response.ok) {
+    const payload = await parseJsonSafe(response);
+    const msg =
+      payload && typeof payload === "object" && "message" in payload && typeof payload.message === "string"
+        ? payload.message
+        : payload && typeof payload === "object" && "error" in payload && typeof payload.error === "string"
+          ? payload.error
+          : `Request failed with status ${response.status}`;
+    throw new ApiHttpError(response.status, msg, payload);
+  }
+  if (response.status === 204) {
+    return undefined as T;
+  }
+  return (await response.json()) as T;
+}
+
+async function* readSseStream<T>(
+  fetchFn: typeof fetch,
+  url: string,
+  init: RequestInit,
+): AsyncIterable<T> {
+  const headers = new Headers(init.headers);
+  headers.set("accept", "text/event-stream");
+  if (init.body && !headers.has("content-type")) {
+    headers.set("content-type", "application/json");
+  }
+  const response = await fetchFn(url, {
+    credentials: "same-origin",
+    ...init,
+    headers,
+  });
+  if (!response.ok) {
+    const payload = await parseJsonSafe(response);
+    const msg =
+      payload && typeof payload === "object" && "message" in payload && typeof payload.message === "string"
+        ? payload.message
+        : `Stream failed with status ${response.status}`;
+    throw new ApiHttpError(response.status, msg, payload);
+  }
+  if (!response.body) return;
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split("\n\n");
+      buffer = frames.pop() ?? "";
+      for (const frame of frames) {
+        const dataLines = frame
+          .split("\n")
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(5).trim());
+        if (dataLines.length === 0) continue;
+        const raw = dataLines.join("\n");
+        if (raw === "[DONE]") return;
+        try {
+          yield JSON.parse(raw) as T;
+        } catch {
+          continue;
+        }
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+export function createPlatformApiClient(fetchFn: typeof fetch = fetch): PlatformApiClient {
+  return {
+    getHealth: async () => {
+      try {
+        return await requestJson<ApiHealthResponse>(fetchFn, "/api/health");
+      } catch {
+        return null;
+      }
+    },
+    getAuthMe: () => requestJson<AuthMeResponse>(fetchFn, "/api/auth/me"),
+    startDemoSession: () => requestJson<AuthMeResponse>(fetchFn, "/api/auth/demo", { method: "POST" }),
+    logout: () => requestJson<void>(fetchFn, "/api/auth/logout", { method: "POST" }),
+    getContextProfile: () => requestJson<ContextProfileResponse>(fetchFn, "/api/context/profile"),
+    syncContext: () => requestJson<ContextProfileResponse>(fetchFn, "/api/context/sync", { method: "POST" }),
+    updateContextProfile: (input) =>
+      requestJson<ContextProfileResponse>(fetchFn, "/api/context/profile", {
+        method: "PATCH",
+        body: JSON.stringify(input),
+      }),
+    revokeContext: () => requestJson<void>(fetchFn, "/api/context/revoke", { method: "DELETE" }),
+    listWorkspaces: async () => {
+      const data = await requestJson<readonly Workspace[] | { readonly workspaces: readonly Workspace[] }>(
+        fetchFn,
+        "/api/workspaces",
+      );
+      if (Array.isArray(data)) return data as readonly Workspace[];
+      return (data as { readonly workspaces: readonly Workspace[] }).workspaces;
+    },
+    createWorkspace: async (input) => {
+      const data = await requestJson<Workspace | { readonly workspace: Workspace }>(
+        fetchFn,
+        "/api/workspaces",
+        { method: "POST", body: JSON.stringify(input) },
+      );
+      return "workspace" in data ? data.workspace : data;
+    },
+    getWorkspace: (id) =>
+      requestJson<WorkspaceDetailResponse>(fetchFn, `/api/workspaces/${encodeURIComponent(id)}`),
+    deleteWorkspace: (id) =>
+      requestJson<void>(fetchFn, `/api/workspaces/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    saveSnapshot: async (id, payload) => {
+      const data = await requestJson<WorkspaceSnapshot | { readonly snapshot: WorkspaceSnapshot }>(
+        fetchFn,
+        `/api/workspaces/${encodeURIComponent(id)}/snapshots`,
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+        },
+      );
+      return "snapshot" in data ? data.snapshot : data;
+    },
+    getLatestSnapshot: async (id) => {
+      try {
+        return await requestJson<WorkspaceSnapshotPayload>(
+          fetchFn,
+          `/api/workspaces/${encodeURIComponent(id)}/snapshots/latest`,
+        );
+      } catch (err) {
+        if (err instanceof ApiHttpError && err.status === 404) return null;
+        throw err;
+      }
+    },
+    streamChat: (workspaceId, body, signal) =>
+      readSseStream<WorkspaceSseEvent>(
+        fetchFn,
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/chat`,
+        { method: "POST", body: JSON.stringify(body), signal },
+      ),
+    streamRepair: (workspaceId, body, signal) =>
+      readSseStream<WorkspaceSseEvent>(
+        fetchFn,
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/repair`,
+        { method: "POST", body: JSON.stringify(body), signal },
+      ),
+    getBillingSummary: () => requestJson<BillingSummaryResponse>(fetchFn, "/api/billing/summary"),
+    createCheckout: (input) =>
+      requestJson<CheckoutResponse>(fetchFn, "/api/billing/checkout", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    createBillingPortal: (returnUrl) =>
+      requestJson<BillingPortalResponse>(fetchFn, "/api/billing/portal", {
+        method: "POST",
+        body: JSON.stringify({ returnUrl }),
+      }),
+    getCloudStatus: () => requestJson<CloudStatusResponse>(fetchFn, "/api/cloud/status"),
+    connectSupabase: async (token, accountLabel) => {
+      const data = await requestJson<
+        CloudConnectionSummary | { readonly connection: CloudConnectionSummary }
+      >(fetchFn, "/api/cloud/supabase/connect", {
+        method: "POST",
+        body: JSON.stringify({ token, accountLabel }),
+      });
+      return "connection" in data ? data.connection : data;
+    },
+    disconnectSupabase: () => requestJson<void>(fetchFn, "/api/cloud/supabase", { method: "DELETE" }),
+    listSupabaseProjects: async () => {
+      const data = await requestJson<
+        readonly DatabaseSummary[] | { readonly projects: readonly DatabaseSummary[] }
+      >(fetchFn, "/api/cloud/supabase/projects");
+      if (Array.isArray(data)) return data as readonly DatabaseSummary[];
+      return (data as { readonly projects: readonly DatabaseSummary[] }).projects;
+    },
+    provisionSupabaseProject: async (opts) => {
+      const data = await requestJson<DatabaseBinding | { readonly binding: DatabaseBinding }>(
+        fetchFn,
+        "/api/cloud/supabase/projects",
+        {
+          method: "POST",
+          body: JSON.stringify(opts),
+        },
+      );
+      return "binding" in data ? data.binding : data;
+    },
+    bindSupabaseProject: async (projectId, workspaceId) => {
+      const data = await requestJson<DatabaseBinding | { readonly binding: DatabaseBinding }>(
+        fetchFn,
+        "/api/cloud/supabase/bind",
+        {
+          method: "POST",
+          body: JSON.stringify({ projectId, workspaceId }),
+        },
+      );
+      return "binding" in data ? data.binding : data;
+    },
+    applySupabaseMigrations: (projectId, migrations) =>
+      requestJson<ApplyMigrationsResult>(fetchFn, "/api/cloud/supabase/migrations/apply", {
+        method: "POST",
+        body: JSON.stringify({ projectId, migrations, confirmed: true }),
+      }),
+    connectVercel: async (token, accountLabel) => {
+      const data = await requestJson<
+        CloudConnectionSummary | { readonly connection: CloudConnectionSummary }
+      >(fetchFn, "/api/cloud/vercel/connect", {
+        method: "POST",
+        body: JSON.stringify({ token, accountLabel }),
+      });
+      return "connection" in data ? data.connection : data;
+    },
+    disconnectVercel: () => requestJson<void>(fetchFn, "/api/cloud/vercel", { method: "DELETE" }),
+    deployVercel: async (input) => {
+      const data = await requestJson<
+        DeployWorkspaceResult & { readonly deployment?: { readonly id: string } }
+      >(fetchFn, "/api/cloud/vercel/deploy", {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+      return {
+        deployId: data.deployment?.id ?? data.deployId,
+        projectId: data.projectId,
+      };
+    },
+    streamVercelDeployment: (deployId, signal) =>
+      readSseStream<DeploymentEvent>(
+        fetchFn,
+        `/api/cloud/vercel/deployments/${encodeURIComponent(deployId)}/events`,
+        { method: "GET", signal },
+      ),
+  };
+}

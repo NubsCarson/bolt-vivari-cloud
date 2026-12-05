@@ -1,0 +1,503 @@
+import {
+  TIER_DEFINITIONS,
+  type AgentByokCredentials,
+  type AgentContextInput,
+  type AgentRuntimeAdapter,
+  type AgentStreamEvent,
+  type AgentUsageMetrics,
+  type ByokProvider,
+  type ExtractContextProfileInput,
+  type ExtractContextProfileResult,
+  type ModelLane,
+  type PlanRepairInput,
+} from "@repo/contracts";
+import {
+  DIRECT_PROVIDER_LANE_MODELS,
+  OPENROUTER_LANE_FALLBACK_MODELS,
+  detectBuildIntent,
+  resolveEffectiveLane,
+} from "./models.ts";
+import {
+  buildChatSystemPrompt,
+  buildContextExtractionPrompt,
+  buildRepairSystemPrompt,
+  createStructuredActionParser,
+  parseContextExtractionJson,
+} from "./protocol.ts";
+import { completeAnthropicJson, streamAnthropic } from "./providers/anthropic.ts";
+import { completeGeminiJson, streamGemini } from "./providers/gemini.ts";
+import { completeOpenAiJson, streamOpenAi } from "./providers/openai.ts";
+import { completeOpenRouterJson, streamOpenRouter } from "./providers/openrouter.ts";
+import {
+  ProviderHttpError,
+  type CloudProviderId,
+  type ProviderCallRequest,
+  type ProviderCompletionResult,
+  type ProviderStreamChunk,
+} from "./providers/types.ts";
+import { composeAbortSignal } from "./sse.ts";
+
+export interface PlatformGatewayConfig {
+  readonly openRouterApiKey?: string;
+  readonly anthropicApiKey?: string;
+  readonly openaiApiKey?: string;
+  readonly geminiApiKey?: string;
+  readonly openRouterBaseUrl?: string;
+  readonly anthropicBaseUrl?: string;
+  readonly openaiBaseUrl?: string;
+  readonly geminiBaseUrl?: string;
+  readonly appReferer?: string;
+  readonly appTitle?: string;
+  readonly laneModels?: Partial<Record<ModelLane, readonly string[]>>;
+  readonly timeoutMs?: number;
+  readonly fetchFn?: typeof fetch;
+}
+
+interface ResolvedProviderTarget {
+  readonly provider: CloudProviderId;
+  readonly apiKey: string;
+  readonly model: string;
+  readonly fallbackModels?: readonly string[];
+  readonly baseUrl?: string;
+}
+
+function resolveModelForProvider(
+  provider: CloudProviderId,
+  lane: ModelLane,
+  overrides?: Partial<Record<ModelLane, readonly string[]>>,
+): { readonly model: string; readonly fallbackModels?: readonly string[] } {
+  if (provider === "openrouter") {
+    const chain = overrides?.[lane] ?? OPENROUTER_LANE_FALLBACK_MODELS[lane];
+    const [primary, ...rest] = chain;
+    return {
+      model: primary ?? OPENROUTER_LANE_FALLBACK_MODELS[lane][0] ?? "anthropic/claude-sonnet-4",
+      ...(rest.length > 0 ? { fallbackModels: rest } : {}),
+    };
+  }
+  return {
+    model: DIRECT_PROVIDER_LANE_MODELS[provider][lane],
+  };
+}
+
+function getBaseUrlForProvider(
+  provider: CloudProviderId,
+  config: PlatformGatewayConfig,
+): string | undefined {
+  if (provider === "openrouter") {
+    return config.openRouterBaseUrl;
+  }
+  if (provider === "anthropic") {
+    return config.anthropicBaseUrl;
+  }
+  if (provider === "openai") {
+    return config.openaiBaseUrl;
+  }
+  return config.geminiBaseUrl;
+}
+
+function buildProviderCandidates(
+  config: PlatformGatewayConfig,
+  lane: ModelLane,
+  byok?: AgentByokCredentials | null,
+): readonly ResolvedProviderTarget[] {
+  if (byok && byok.apiKey.trim().length > 0) {
+    const resolved = resolveModelForProvider(byok.provider, lane, config.laneModels);
+    const baseUrl = getBaseUrlForProvider(byok.provider, config);
+    return [
+      {
+        provider: byok.provider,
+        apiKey: byok.apiKey.trim(),
+        model: resolved.model,
+        ...(resolved.fallbackModels ? { fallbackModels: resolved.fallbackModels } : {}),
+        ...(baseUrl ? { baseUrl } : {}),
+      },
+    ];
+  }
+
+  const ordered: readonly { readonly provider: ByokProvider; readonly key: string | undefined }[] = [
+    { provider: "openrouter", key: config.openRouterApiKey },
+    { provider: "anthropic", key: config.anthropicApiKey },
+    { provider: "openai", key: config.openaiApiKey },
+    { provider: "gemini", key: config.geminiApiKey },
+  ];
+
+  const targets: ResolvedProviderTarget[] = [];
+  for (const entry of ordered) {
+    const trimmed = entry.key?.trim();
+    if (!trimmed) {
+      continue;
+    }
+    const resolved = resolveModelForProvider(entry.provider, lane, config.laneModels);
+    const baseUrl = getBaseUrlForProvider(entry.provider, config);
+    targets.push({
+      provider: entry.provider,
+      apiKey: trimmed,
+      model: resolved.model,
+      ...(resolved.fallbackModels ? { fallbackModels: resolved.fallbackModels } : {}),
+      ...(baseUrl ? { baseUrl } : {}),
+    });
+  }
+  return targets;
+}
+
+function invokeProviderStream(
+  provider: CloudProviderId,
+  request: ProviderCallRequest,
+): AsyncIterable<ProviderStreamChunk> {
+  if (provider === "openrouter") {
+    return streamOpenRouter(request);
+  }
+  if (provider === "anthropic") {
+    return streamAnthropic(request);
+  }
+  if (provider === "openai") {
+    return streamOpenAi(request);
+  }
+  return streamGemini(request);
+}
+
+function invokeProviderJson(
+  provider: CloudProviderId,
+  request: ProviderCallRequest,
+): Promise<ProviderCompletionResult> {
+  if (provider === "openrouter") {
+    return completeOpenRouterJson(request);
+  }
+  if (provider === "anthropic") {
+    return completeAnthropicJson(request);
+  }
+  if (provider === "openai") {
+    return completeOpenAiJson(request);
+  }
+  return completeGeminiJson(request);
+}
+
+export class PlatformGatewayAdapter implements AgentRuntimeAdapter {
+  readonly id = "platform_gateway" as const;
+  private readonly config: PlatformGatewayConfig;
+  private readonly fetchFn: typeof fetch;
+
+  constructor(config: PlatformGatewayConfig) {
+    this.config = config;
+    this.fetchFn = config.fetchFn ?? fetch;
+  }
+
+  async *streamTurn(input: AgentContextInput): AsyncIterable<AgentStreamEvent> {
+    const effectiveLane = resolveEffectiveLane(input.lane, input.tier);
+    const allowByok = TIER_DEFINITIONS[input.tier].allowByok;
+    const activeByok = allowByok && input.byok ? input.byok : null;
+    const candidates = buildProviderCandidates(this.config, effectiveLane, activeByok);
+
+    if (candidates.length === 0) {
+      yield {
+        type: "error",
+        code: "NO_CLOUD_PROVIDER_CONFIGURED",
+        message: "No hosted AI provider API key is configured.",
+        retryable: false,
+      };
+      yield { type: "done", finishReason: "stop" };
+      return;
+    }
+
+    const systemPrompt = buildChatSystemPrompt(input);
+    const signal = composeAbortSignal(input.signal, this.config.timeoutMs ?? 90_000);
+    const fallbackIntent = detectBuildIntent(
+      input.messages,
+      (input.workspaceSummary?.files.length ?? 0) > 0,
+    );
+
+    let lastError: ProviderHttpError | null = null;
+
+    for (let idx = 0; idx < candidates.length; idx += 1) {
+      const target = candidates[idx];
+      if (!target) {
+        continue;
+      }
+      const parser = createStructuredActionParser();
+      let emittedAnyChunk = false;
+      let emittedIntent = false;
+      let emittedUsage: AgentUsageMetrics | null = null;
+      let finishReason: "stop" | "length" | "tool" | "aborted" = "stop";
+
+      try {
+        const callReq: ProviderCallRequest = {
+          apiKey: target.apiKey,
+          model: target.model,
+          ...(target.fallbackModels ? { fallbackModels: target.fallbackModels } : {}),
+          systemPrompt,
+          messages: input.messages,
+          maxOutputTokens: effectiveLane === "fast" ? 2048 : 8192,
+          temperature: effectiveLane === "frontier_code" ? 0.2 : 0.4,
+          ...(this.config.appReferer ? { appReferer: this.config.appReferer } : {}),
+          ...(this.config.appTitle ? { appTitle: this.config.appTitle } : {}),
+          ...(target.baseUrl ? { baseUrl: target.baseUrl } : {}),
+          ...(signal ? { signal } : {}),
+          fetchFn: this.fetchFn,
+        };
+
+        for await (const chunk of invokeProviderStream(target.provider, callReq)) {
+          if (chunk.type === "text") {
+            emittedAnyChunk = true;
+            const parsedEvents = parser.push(chunk.delta);
+            for (const ev of parsedEvents) {
+              if (ev.type === "intent") {
+                emittedIntent = true;
+              } else if (!emittedIntent && (ev.type === "file_op" || ev.type === "shell_op")) {
+                emittedIntent = true;
+                yield {
+                  type: "intent",
+                  mode: "build_app",
+                  reason: "Model emitted application build actions.",
+                };
+              }
+              yield ev;
+            }
+          } else if (chunk.type === "usage") {
+            emittedUsage = chunk.usage;
+          } else if (chunk.type === "done") {
+            finishReason = chunk.finishReason;
+          }
+        }
+
+        const tailEvents = parser.flush();
+        for (const ev of tailEvents) {
+          if (ev.type === "intent") {
+            emittedIntent = true;
+          }
+          yield ev;
+        }
+
+        if (!emittedIntent) {
+          yield {
+            type: "intent",
+            mode: fallbackIntent.mode,
+            reason: fallbackIntent.reason,
+          };
+        }
+
+        if (emittedUsage) {
+          yield { type: "usage", ...emittedUsage };
+        }
+        yield { type: "done", finishReason };
+        return;
+      } catch (err) {
+        if (input.signal?.aborted) {
+          yield { type: "done", finishReason: "aborted" };
+          return;
+        }
+        const httpErr =
+          err instanceof ProviderHttpError
+            ? err
+            : new ProviderHttpError({
+                provider: target.provider,
+                status: 502,
+                code: "PROVIDER_STREAM_FAILURE",
+                message: err instanceof Error ? err.message : "Unknown provider stream failure.",
+                retryable: true,
+              });
+        lastError = httpErr;
+        const canFailover = !emittedAnyChunk && httpErr.retryable && idx + 1 < candidates.length;
+        if (canFailover) {
+          continue;
+        }
+        yield {
+          type: "error",
+          code: httpErr.code,
+          message: httpErr.message,
+          retryable: httpErr.retryable,
+        };
+        yield { type: "done", finishReason: "stop" };
+        return;
+      }
+    }
+
+    if (lastError) {
+      yield {
+        type: "error",
+        code: lastError.code,
+        message: lastError.message,
+        retryable: lastError.retryable,
+      };
+    }
+    yield { type: "done", finishReason: "stop" };
+  }
+
+  async extractContextProfile(
+    input: ExtractContextProfileInput,
+  ): Promise<ExtractContextProfileResult> {
+    const candidates = buildProviderCandidates(this.config, "fast", null);
+    if (candidates.length === 0) {
+      throw new ProviderHttpError({
+        provider: "openrouter",
+        status: 503,
+        code: "NO_CLOUD_PROVIDER_CONFIGURED",
+        message: "No hosted AI provider API key is configured for context extraction.",
+        retryable: false,
+      });
+    }
+
+    const prompt = buildContextExtractionPrompt(input.signals);
+    const signal = composeAbortSignal(input.signal, this.config.timeoutMs ?? 45_000);
+    let lastError: unknown = null;
+
+    for (let idx = 0; idx < candidates.length; idx += 1) {
+      const target = candidates[idx];
+      if (!target) {
+        continue;
+      }
+      try {
+        const result = await invokeProviderJson(target.provider, {
+          apiKey: target.apiKey,
+          model: target.model,
+          ...(target.fallbackModels ? { fallbackModels: target.fallbackModels } : {}),
+          systemPrompt:
+            "You extract privacy-safe structured workflow profiles and app build ideas as strict JSON.",
+          messages: [{ role: "user", content: prompt }],
+          maxOutputTokens: 2048,
+          temperature: 0.2,
+          jsonMode: true,
+          zeroDataRetention: true,
+          ...(this.config.appReferer ? { appReferer: this.config.appReferer } : {}),
+          ...(this.config.appTitle ? { appTitle: this.config.appTitle } : {}),
+          ...(target.baseUrl ? { baseUrl: target.baseUrl } : {}),
+          ...(signal ? { signal } : {}),
+          fetchFn: this.fetchFn,
+        });
+
+        const parsed = parseContextExtractionJson(result.text);
+        return {
+          profile: parsed.profile,
+          suggestions: parsed.suggestions,
+          usage: {
+            provider: result.usage.provider,
+            model: result.usage.model,
+            exactCostMicroUsd: result.usage.exactCostMicroUsd,
+          },
+        };
+      } catch (err) {
+        lastError = err;
+        const retryable = err instanceof ProviderHttpError ? err.retryable : false;
+        if (retryable && idx + 1 < candidates.length) {
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    throw lastError instanceof Error
+      ? lastError
+      : new Error("Failed to extract personal context profile.");
+  }
+
+  async *planRepair(input: PlanRepairInput): AsyncIterable<AgentStreamEvent> {
+    const candidates = buildProviderCandidates(this.config, "frontier_code", null);
+    if (candidates.length === 0) {
+      yield {
+        type: "error",
+        code: "NO_CLOUD_PROVIDER_CONFIGURED",
+        message: "No hosted AI provider API key is configured for auto-repair.",
+        retryable: false,
+      };
+      yield { type: "done", finishReason: "stop" };
+      return;
+    }
+
+    const systemPrompt = buildRepairSystemPrompt(input);
+    const signal = composeAbortSignal(input.signal, this.config.timeoutMs ?? 90_000);
+
+    for (let idx = 0; idx < candidates.length; idx += 1) {
+      const target = candidates[idx];
+      if (!target) {
+        continue;
+      }
+      const parser = createStructuredActionParser();
+      let emittedAnyChunk = false;
+      let emittedRepairPlan = false;
+      let emittedUsage: AgentUsageMetrics | null = null;
+      let finishReason: "stop" | "length" | "tool" | "aborted" = "stop";
+
+      try {
+        for await (const chunk of invokeProviderStream(target.provider, {
+          apiKey: target.apiKey,
+          model: target.model,
+          ...(target.fallbackModels ? { fallbackModels: target.fallbackModels } : {}),
+          systemPrompt,
+          messages: [
+            {
+              role: "user",
+              content: `Fix the error in workspace ${input.workspaceId} (attempt ${String(input.attempt)}).`,
+            },
+          ],
+          maxOutputTokens: 8192,
+          temperature: 0.1,
+          ...(this.config.appReferer ? { appReferer: this.config.appReferer } : {}),
+          ...(this.config.appTitle ? { appTitle: this.config.appTitle } : {}),
+          ...(target.baseUrl ? { baseUrl: target.baseUrl } : {}),
+          ...(signal ? { signal } : {}),
+          fetchFn: this.fetchFn,
+        })) {
+          if (chunk.type === "text") {
+            emittedAnyChunk = true;
+            for (const ev of parser.push(chunk.delta)) {
+              if (ev.type === "repair_plan") {
+                emittedRepairPlan = true;
+              }
+              yield ev;
+            }
+          } else if (chunk.type === "usage") {
+            emittedUsage = chunk.usage;
+          } else if (chunk.type === "done") {
+            finishReason = chunk.finishReason;
+          }
+        }
+
+        for (const ev of parser.flush()) {
+          if (ev.type === "repair_plan") {
+            emittedRepairPlan = true;
+          }
+          yield ev;
+        }
+
+        if (!emittedRepairPlan) {
+          yield {
+            type: "repair_plan",
+            attempt: input.attempt,
+            diagnosis: "Applied targeted code repair for preview/runtime error.",
+            targetFiles: Object.keys(input.relevantFiles),
+          };
+        }
+        if (emittedUsage) {
+          yield { type: "usage", ...emittedUsage };
+        }
+        yield { type: "done", finishReason };
+        return;
+      } catch (err) {
+        if (input.signal?.aborted) {
+          yield { type: "done", finishReason: "aborted" };
+          return;
+        }
+        const httpErr =
+          err instanceof ProviderHttpError
+            ? err
+            : new ProviderHttpError({
+                provider: target.provider,
+                status: 502,
+                code: "REPAIR_STREAM_FAILURE",
+                message: err instanceof Error ? err.message : "Auto-repair stream failed.",
+                retryable: true,
+              });
+        if (!emittedAnyChunk && httpErr.retryable && idx + 1 < candidates.length) {
+          continue;
+        }
+        yield {
+          type: "error",
+          code: httpErr.code,
+          message: httpErr.message,
+          retryable: httpErr.retryable,
+        };
+        yield { type: "done", finishReason: "stop" };
+        return;
+      }
+    }
+  }
+}

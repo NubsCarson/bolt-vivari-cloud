@@ -1,10 +1,11 @@
-import { createReadStream } from "node:fs";
+import { copyFileSync, createReadStream, existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import vibelang from "vibelang-vite";
 import { vibestackVite } from "vibestack/vite";
-import { defineConfig, type Plugin, type ViteDevServer } from "vite";
+import { defineConfig, type Plugin, type PreviewServer, type ViteDevServer } from "vite";
 
 const PREVIEW_BRIDGE_PATHS = new Set([
   "/sw.js",
@@ -21,40 +22,145 @@ function isPreviewHost(hostHeader: string | undefined): boolean {
   );
 }
 
+function contentTypeForFile(filename: string): string {
+  if (filename.endsWith(".js") || filename.endsWith(".mjs")) {
+    return "text/javascript; charset=utf-8";
+  }
+  if (filename.endsWith(".wasm")) {
+    return "application/wasm";
+  }
+  if (filename.endsWith(".json")) {
+    return "application/json; charset=utf-8";
+  }
+  if (filename.endsWith(".html")) {
+    return "text/html; charset=utf-8";
+  }
+  return "application/octet-stream";
+}
+
+function serveCachedVivariFile(
+  req: IncomingMessage,
+  res: ServerResponse,
+  next: () => void,
+): void {
+  const method = (req.method ?? "GET").toUpperCase();
+  if (method !== "GET" && method !== "HEAD") {
+    next();
+    return;
+  }
+  const pathname = req.url?.split("?")[0] ?? "";
+  let cacheDir: string | null = null;
+  let relativeName = "";
+  if (pathname.startsWith("/assets/")) {
+    cacheDir = path.resolve(import.meta.dirname, ".cache/vivari-assets");
+    relativeName = pathname.slice("/assets/".length);
+  } else if (pathname.startsWith("/vendor/")) {
+    cacheDir = path.resolve(import.meta.dirname, ".cache/vivari-vendor");
+    relativeName = pathname.slice("/vendor/".length);
+  }
+  if (!cacheDir || !relativeName || path.basename(relativeName) !== relativeName) {
+    next();
+    return;
+  }
+  const candidate = path.join(cacheDir, relativeName);
+  if (!existsSync(candidate) || !statSync(candidate).isFile()) {
+    next();
+    return;
+  }
+  res.setHeader("Content-Type", contentTypeForFile(relativeName));
+  res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+  res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
+  res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+  if (method === "HEAD") {
+    res.end();
+    return;
+  }
+  const stream = createReadStream(candidate);
+  stream.on("error", () => {
+    res.statusCode = 500;
+    res.end();
+  });
+  stream.pipe(res);
+}
+
+function copyVivariCacheDir(sourceDir: string, targetDir: string): void {
+  if (!existsSync(sourceDir)) {
+    return;
+  }
+  mkdirSync(targetDir, { recursive: true });
+  for (const entry of readdirSync(sourceDir, { withFileTypes: true })) {
+    if (!entry.isFile() || entry.name.startsWith(".")) {
+      continue;
+    }
+    const target = path.join(targetDir, entry.name);
+    if (!existsSync(target)) {
+      copyFileSync(path.join(sourceDir, entry.name), target);
+    }
+  }
+}
+
 function localVivariPreview(): Plugin {
+  const attachPreviewMiddleware = (server: ViteDevServer | PreviewServer) => {
+    server.middlewares.use((req, res, next) => {
+      if (!isPreviewHost(req.headers.host)) {
+        next();
+        return;
+      }
+      const pathname = req.url?.split("?")[0] ?? "";
+      if (!PREVIEW_BRIDGE_PATHS.has(pathname)) {
+        res.statusCode = 404;
+        res.end("Vivari preview service worker did not handle the request.");
+        return;
+      }
+      const isScript = pathname === "/sw.js";
+      res.setHeader("Content-Type", isScript ? "text/javascript" : "text/html; charset=utf-8");
+      res.setHeader("Cross-Origin-Embedder-Policy", "credentialless");
+      res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+      res.setHeader("Service-Worker-Allowed", "/");
+      const cacheFile = path.resolve(import.meta.dirname, ".cache/vivari-preview", pathname.slice(1));
+      const stream = createReadStream(cacheFile);
+      stream.on("error", (error) => {
+        res.statusCode = 503;
+        res.end(error.message);
+      });
+      stream.pipe(res);
+    });
+  };
   return {
     name: "local-vivari-preview",
+    configureServer: attachPreviewMiddleware,
+    configurePreviewServer: attachPreviewMiddleware,
+  };
+}
+
+function localVivariAssets(): Plugin {
+  let outDir = path.resolve(import.meta.dirname, "dist");
+  return {
+    name: "local-vivari-assets",
+    configResolved(resolved) {
+      outDir = path.resolve(resolved.root, resolved.build.outDir);
+    },
     configureServer(server: ViteDevServer) {
-      server.middlewares.use((req, res, next) => {
-        if (!isPreviewHost(req.headers.host)) {
-          next();
-          return;
-        }
-        const pathname = req.url?.split("?")[0] ?? "";
-        if (!PREVIEW_BRIDGE_PATHS.has(pathname)) {
-          res.statusCode = 404;
-          res.end("Vivari preview service worker did not handle the request.");
-          return;
-        }
-        const isScript = pathname === "/sw.js";
-        res.setHeader("Content-Type", isScript ? "text/javascript" : "text/html; charset=utf-8");
-        res.setHeader("Cross-Origin-Embedder-Policy", "credentialless");
-        res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
-        res.setHeader("Service-Worker-Allowed", "/");
-        const cacheFile = path.resolve(import.meta.dirname, ".cache/vivari-preview", pathname.slice(1));
-        const stream = createReadStream(cacheFile);
-        stream.on("error", (error) => {
-          res.statusCode = 503;
-          res.end(error.message);
-        });
-        stream.pipe(res);
-      });
+      server.middlewares.use(serveCachedVivariFile);
+    },
+    configurePreviewServer(server: PreviewServer) {
+      server.middlewares.use(serveCachedVivariFile);
+    },
+    closeBundle() {
+      copyVivariCacheDir(
+        path.resolve(import.meta.dirname, ".cache/vivari-assets"),
+        path.join(outDir, "assets"),
+      );
+      copyVivariCacheDir(
+        path.resolve(import.meta.dirname, ".cache/vivari-vendor"),
+        path.join(outDir, "vendor"),
+      );
     },
   };
 }
 
 export default defineConfig({
-  plugins: [localVivariPreview(), vibelang(), react(), tailwindcss(), ...vibestackVite()],
+  plugins: [localVivariPreview(), localVivariAssets(), vibelang(), react(), tailwindcss(), ...vibestackVite()],
   optimizeDeps: {
     exclude: ["@vivari/core"],
   },

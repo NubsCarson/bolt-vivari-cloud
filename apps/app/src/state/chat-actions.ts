@@ -1,0 +1,393 @@
+import type {
+  BuildSuggestion,
+  ChatFileAction,
+  ChatMessage,
+  ChatShellAction,
+  ModelLane,
+  Workspace,
+} from "@repo/contracts";
+import { ApiHttpError, type PlatformApiClient, isQuotaExceededPayload } from "../api/client.ts";
+import { buildLocalFileTree } from "../vivari/bridge.ts";
+import { DEFAULT_REPAIR, type StoreKernel } from "./types.ts";
+
+const DEV_SERVER_CMD =
+  /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|preview)\b|\b(?:vite|next\s+dev|astro\s+dev|nuxt\s+dev)\b/i;
+
+function isDevServerCommand(command: string): boolean {
+  return DEV_SERVER_CMD.test(command.trim());
+}
+
+async function ensureWorkspaceForPrompt(
+  api: PlatformApiClient,
+  kernel: StoreKernel,
+  prompt: string,
+  forceStudio: boolean,
+): Promise<Workspace> {
+  const current = kernel.getState();
+  if (current.activeWorkspace && current.route.kind === "studio") {
+    return current.activeWorkspace;
+  }
+  const workspace = await api.createWorkspace({
+    title: prompt.slice(0, 60),
+    mode: forceStudio ? "studio" : "chat",
+    seedPrompt: prompt,
+  });
+  kernel.setState({
+    workspaces: [workspace, ...current.workspaces.filter((w) => w.id !== workspace.id)],
+    activeWorkspace: workspace,
+    messages: [],
+  });
+  if (forceStudio) {
+    kernel.transitionToStudio(workspace.id, "STUDIO_BOOTING");
+    await kernel.ensureStudioController();
+  }
+  return workspace;
+}
+
+async function runAutoRepair(
+  api: PlatformApiClient,
+  kernel: StoreKernel,
+  errorTrace: string,
+  explicitAttempt?: number,
+): Promise<void> {
+  const current = kernel.getState();
+  const workspace = current.activeWorkspace;
+  if (!workspace) return;
+  const attempt = explicitAttempt ?? current.autoRepair.attempt + 1;
+  if (attempt > current.autoRepair.maxAttempts) {
+    kernel.setState({
+      viewState: "STUDIO_ERROR_MANUAL",
+      autoRepair: { ...current.autoRepair, active: false, manualError: errorTrace },
+    });
+    return;
+  }
+
+  kernel.setState({
+    viewState: "AUTO_REPAIRING",
+    autoRepair: {
+      active: true,
+      attempt,
+      maxAttempts: 3,
+      diagnosis: "Inspecting runtime trace and preparing targeted patch...",
+      manualError: null,
+    },
+    announcement: `Auto-repair attempt ${attempt} of 3 started.`,
+  });
+
+  try {
+    const controller = await kernel.ensureStudioController();
+    controller.setRepairAttempt(attempt);
+    const snapshotPayload = await controller.exportSnapshot();
+    let diagnosis = "";
+
+    for await (const event of api.streamRepair(workspace.id, {
+      errorTrace,
+      relevantFiles: snapshotPayload.files,
+      attempt,
+      previewUrl: kernel.getState().activePreviewUrl ?? undefined,
+    })) {
+      if (event.type === "repair_plan") {
+        diagnosis = event.diagnosis;
+        kernel.setState({
+          autoRepair: { ...kernel.getState().autoRepair, diagnosis: event.diagnosis },
+        });
+      } else if (event.type === "file_op") {
+        await controller.applyFileOps([{ op: event.op, path: event.path, content: event.content }]);
+      } else if (event.type === "credits_updated") {
+        const snap = kernel.getState();
+        kernel.setState({
+          auth: { ...snap.auth, billing: event.summary },
+          billing: snap.billing ? { ...snap.billing, summary: event.summary } : null,
+        });
+      }
+    }
+
+    const nextSnapshot = await controller.exportSnapshot();
+    const check = await controller.checkPreview();
+    if (check.passed) {
+      controller.setRepairAttempt(0);
+      kernel.setState({
+        files: nextSnapshot.files,
+        fileTree: buildLocalFileTree(nextSnapshot.files),
+        viewState: "STUDIO_READY",
+        autoRepair: {
+          active: false,
+          attempt: 0,
+          maxAttempts: 3,
+          diagnosis: diagnosis || "Preview verified healthy after repair.",
+          manualError: null,
+        },
+        announcement: "Auto-repair succeeded and recovered live preview.",
+      });
+    } else {
+      kernel.setState({
+        files: nextSnapshot.files,
+        fileTree: buildLocalFileTree(nextSnapshot.files),
+        viewState: "STUDIO_ERROR_MANUAL",
+        autoRepair: {
+          active: false,
+          attempt,
+          maxAttempts: 3,
+          diagnosis,
+          manualError: check.errors.join("\n") || errorTrace,
+        },
+      });
+    }
+  } catch (err) {
+    kernel.setState({
+      viewState: "STUDIO_ERROR_MANUAL",
+      autoRepair: {
+        active: false,
+        attempt,
+        maxAttempts: 3,
+        diagnosis: null,
+        manualError: err instanceof Error ? err.message : errorTrace,
+      },
+    });
+  }
+}
+
+async function runPromptTurn(
+  api: PlatformApiClient,
+  kernel: StoreKernel,
+  rawPrompt: string,
+  forceStudio: boolean,
+  setAbort: (abort: AbortController | null) => void,
+): Promise<void> {
+  const prompt = rawPrompt.trim();
+  if (!prompt || kernel.getState().busyChat) return;
+
+  try {
+    if (!kernel.getState().auth.authenticated) {
+      await kernel.startDemoMode();
+    }
+    if (!kernel.getState().auth.authenticated) {
+      return;
+    }
+
+    const workspace = await ensureWorkspaceForPrompt(api, kernel, prompt, forceStudio);
+    const userMessage: ChatMessage = {
+      id: `local-user-${Date.now()}`,
+      workspaceId: workspace.id,
+      role: "user",
+      content: { text: prompt },
+      modelId: null,
+      lane: null,
+      inputTokens: 0,
+      outputTokens: 0,
+      costMicroUsd: 0,
+      creditsCharged: 0,
+      createdAt: Date.now(),
+    };
+
+    const abort = new AbortController();
+    setAbort(abort);
+    let draftText = "";
+    const fileOps: ChatFileAction[] = [];
+    const shellOps: ChatShellAction[] = [];
+    let usedModel: string | null = null;
+    let creditsCharged = 0;
+    const selectedLane = kernel.getState().selectedLane;
+    const usedLane: ModelLane | null = selectedLane === "auto" ? null : selectedLane;
+
+    kernel.setState({
+      busyChat: true,
+      urgentAlert: null,
+      quotaBlocked: null,
+      messages: [...kernel.getState().messages, userMessage],
+      streamingDraft: { text: "", fileOps: [], shellOps: [], modelId: null, lane: usedLane },
+      viewState: kernel.getState().route.kind === "studio" ? "STUDIO_BUILDING" : kernel.getState().viewState,
+      announcement: "Generating response.",
+    });
+
+    const resolvedLane: ModelLane | undefined =
+      selectedLane === "auto" ? (forceStudio ? "frontier_code" : undefined) : selectedLane;
+
+    for await (const event of api.streamChat(
+      workspace.id,
+      {
+        prompt,
+        lane: resolvedLane,
+        mode: kernel.getState().route.kind === "studio" || forceStudio ? "studio" : "chat",
+        workspaceSummary: {
+          files: Object.keys(kernel.getState().files),
+          supabaseBound: kernel.getState().cloud.activeDbBinding !== null,
+        },
+      },
+      abort.signal,
+    )) {
+      if (event.type === "token") {
+        draftText += event.delta;
+        kernel.setState({
+          streamingDraft: { text: draftText, fileOps: [...fileOps], shellOps: [...shellOps], modelId: usedModel, lane: usedLane },
+        });
+      } else if (event.type === "intent_upgrade" && event.mode === "build_app") {
+        if (kernel.getState().route.kind !== "studio") {
+          kernel.transitionToStudio(workspace.id, "STUDIO_BUILDING");
+          await kernel.ensureStudioController();
+        }
+      } else if (event.type === "file_op") {
+        if (kernel.getState().route.kind !== "studio") {
+          kernel.transitionToStudio(workspace.id, "STUDIO_BUILDING");
+        }
+        const op: ChatFileAction = { op: event.op, path: event.path, content: event.content };
+        fileOps.push(op);
+        const controller = await kernel.ensureStudioController();
+        await controller.applyFileOps([op]);
+        const nextSnap = await controller.exportSnapshot();
+        kernel.setState({
+          files: nextSnap.files,
+          fileTree: buildLocalFileTree(nextSnap.files),
+          selectedFilePath: op.op === "delete" ? kernel.getState().selectedFilePath : op.path,
+          streamingDraft: { text: draftText, fileOps: [...fileOps], shellOps: [...shellOps], modelId: usedModel, lane: usedLane },
+        });
+      } else if (event.type === "shell_op") {
+        const shell: ChatShellAction = { command: event.command, cwd: event.cwd };
+        shellOps.push(shell);
+        const controller = await kernel.ensureStudioController();
+        const isDevServer = isDevServerCommand(event.command);
+        await controller.runShell(event.command, {
+          cwd: event.cwd,
+          waitForServerReady: isDevServer,
+          signal: abort.signal,
+        });
+        kernel.setState({
+          streamingDraft: { text: draftText, fileOps: [...fileOps], shellOps: [...shellOps], modelId: usedModel, lane: usedLane },
+        });
+      } else if (event.type === "usage") {
+        usedModel = event.model;
+      } else if (event.type === "credits_updated") {
+        creditsCharged = event.creditsCharged;
+        const snap = kernel.getState();
+        kernel.setState({
+          auth: { ...snap.auth, billing: event.summary },
+          billing: snap.billing ? { ...snap.billing, summary: event.summary } : null,
+        });
+      } else if (event.type === "error") {
+        kernel.setState({ urgentAlert: event.message });
+      }
+    }
+
+    const assistantMessage: ChatMessage = {
+      id: `local-assistant-${Date.now()}`,
+      workspaceId: workspace.id,
+      role: "assistant",
+      content: {
+        text: draftText,
+        fileOps: fileOps.length > 0 ? fileOps : undefined,
+        shellOps: shellOps.length > 0 ? shellOps : undefined,
+      },
+      modelId: usedModel,
+      lane: usedLane,
+      inputTokens: 0,
+      outputTokens: 0,
+      costMicroUsd: 0,
+      creditsCharged,
+      createdAt: Date.now(),
+    };
+
+    kernel.setState({
+      busyChat: false,
+      streamingDraft: null,
+      messages: [...kernel.getState().messages, assistantMessage],
+      viewState: kernel.getState().route.kind === "studio" ? "STUDIO_READY" : kernel.getState().viewState,
+      announcement:
+        fileOps.length > 0 ? `Updated ${fileOps.length} files and preview is ready.` : "Response completed.",
+    });
+
+    const controller = kernel.getStudioController();
+    if (fileOps.length > 0 && controller) {
+      const snapshotPayload = await controller.exportSnapshot();
+      void api.saveSnapshot(workspace.id, snapshotPayload).catch(() => undefined);
+      const check = await controller.checkPreview();
+      if (!check.passed && check.errors.length > 0) {
+        void runAutoRepair(api, kernel, check.errors.join("\n"), 1);
+      }
+    }
+  } catch (err) {
+    if (err instanceof ApiHttpError && err.status === 402 && isQuotaExceededPayload(err.payload)) {
+      kernel.setState({
+        busyChat: false,
+        streamingDraft: null,
+        quotaBlocked: err.payload,
+        openModal: "billing",
+        urgentAlert: err.payload.message,
+        viewState: kernel.getState().route.kind === "studio" ? "STUDIO_READY" : kernel.getState().viewState,
+      });
+      return;
+    }
+    kernel.setState({
+      busyChat: false,
+      streamingDraft: null,
+      urgentAlert: err instanceof Error ? err.message : "Streaming request failed.",
+      viewState: kernel.getState().route.kind === "studio" ? "STUDIO_READY" : kernel.getState().viewState,
+    });
+  } finally {
+    setAbort(null);
+  }
+}
+
+export function createChatAndRepairActions(api: PlatformApiClient, kernel: StoreKernel) {
+  let activeAbort: AbortController | null = null;
+  const setAbort = (next: AbortController | null) => {
+    activeAbort = next;
+  };
+
+  const triggerRepair = (errorTrace: string, explicitAttempt?: number) =>
+    runAutoRepair(api, kernel, errorTrace, explicitAttempt);
+
+  const sendPrompt = (rawPrompt: string, forceStudio = false) =>
+    runPromptTurn(api, kernel, rawPrompt, forceStudio, setAbort);
+
+  const launchSuggestion = async (suggestion: BuildSuggestion): Promise<void> => {
+    try {
+      if (!kernel.getState().auth.authenticated) {
+        await kernel.startDemoMode();
+      }
+      if (!kernel.getState().auth.authenticated) return;
+      const workspace = await api.createWorkspace({
+        title: suggestion.title,
+        mode: "studio",
+        suggestionId: suggestion.id,
+        seedPrompt: suggestion.seedPrompt,
+      });
+      const current = kernel.getState();
+      kernel.setState({
+        workspaces: [workspace, ...current.workspaces.filter((w) => w.id !== workspace.id)],
+        activeWorkspace: workspace,
+        messages: [],
+        activeTab: "preview",
+        autoRepair: DEFAULT_REPAIR,
+      });
+      kernel.transitionToStudio(workspace.id, "STUDIO_BOOTING");
+      await kernel.ensureStudioController();
+      await sendPrompt(suggestion.seedPrompt, true);
+    } catch (err) {
+      kernel.setState({
+        urgentAlert: err instanceof Error ? err.message : "Failed to launch suggested build.",
+      });
+    }
+  };
+
+  const stopStreaming = () => {
+    activeAbort?.abort();
+    activeAbort = null;
+    kernel.setState({ busyChat: false, streamingDraft: null, announcement: "Generation stopped." });
+  };
+
+  const reportPreviewCrash = (message: string) => {
+    const current = kernel.getState();
+    if (current.autoRepair.active) return;
+    const nextAttempt = current.autoRepair.attempt + 1;
+    if (nextAttempt <= current.autoRepair.maxAttempts) {
+      void triggerRepair(message, nextAttempt);
+    } else {
+      kernel.setState({
+        viewState: "STUDIO_ERROR_MANUAL",
+        autoRepair: { ...current.autoRepair, active: false, manualError: message },
+      });
+    }
+  };
+
+  return { sendPrompt, launchSuggestion, stopStreaming, triggerRepair, reportPreviewCrash };
+}
