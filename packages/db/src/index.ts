@@ -1,4 +1,11 @@
 export { createFieldCipher, type FieldCipher } from "./cipher.ts";
+export {
+  createDurableObjectSqlDbStore,
+  type DurableObjectSqlCursorLike,
+  type DurableObjectSqlOptions,
+  type DurableObjectSqlStorageLike,
+  type DurableObjectStorageLike,
+} from "./durable-object.ts";
 export { createDbRepositories, type DbRepositories } from "./repositories.ts";
 export {
   applyAsyncSchema,

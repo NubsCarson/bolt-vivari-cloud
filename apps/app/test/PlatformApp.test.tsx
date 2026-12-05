@@ -6,6 +6,7 @@ import type {
   AuthMeResponse,
   BillingSummaryResponse,
   BuildSuggestion,
+  ByokProvider,
   ContextProfileResponse,
   CreditSummary,
   QuotaExceededPayload,
@@ -13,7 +14,13 @@ import type {
   WorkspaceSseEvent,
 } from "@repo/contracts";
 import { TIER_DEFINITIONS, TOP_UP_PACKS } from "@repo/contracts";
-import { ApiHttpError, createPlatformApiClient, type PlatformApiClient } from "../src/api/client.ts";
+import {
+  ApiHttpError,
+  type ByokProviderStatus,
+  createPlatformApiClient,
+  type PlatformApiClient,
+} from "../src/api/client.ts";
+import { ChatMarkdown } from "../src/components/ChatMarkdown.tsx";
 import { PlatformApp } from "../src/PlatformApp.tsx";
 import { createPlatformStore } from "../src/state/platform-store.ts";
 import { createTestStudioController } from "../src/vivari/bridge.ts";
@@ -165,6 +172,12 @@ function makeMockApi(options?: { readonly failChatWith402?: boolean }): Platform
   let contextConnected = false;
   let suggestions = makeInitialSuggestions();
   const workspaces: Workspace[] = [];
+  let byokProviders: ByokProviderStatus[] = [
+    { provider: "openrouter", connected: false, accountLabel: null, updatedAt: null },
+    { provider: "anthropic", connected: false, accountLabel: null, updatedAt: null },
+    { provider: "openai", connected: false, accountLabel: null, updatedAt: null },
+    { provider: "gemini", connected: false, accountLabel: null, updatedAt: null },
+  ];
 
   const getAuth = (): AuthMeResponse =>
     authenticated
@@ -195,7 +208,19 @@ function makeMockApi(options?: { readonly failChatWith402?: boolean }): Platform
         };
 
   return {
-    getHealth: () => Promise.resolve({ ok: true, demoMode: true, providers: { googleOAuth: false } }),
+    getHealth: () =>
+      Promise.resolve({
+        ok: true,
+        demoMode: true,
+        providers: {
+          openrouter: true,
+          anthropic: false,
+          openai: false,
+          gemini: false,
+          googleOAuth: false,
+          stripeLive: false,
+        },
+      }),
     getAuthMe: () => Promise.resolve(getAuth()),
     startDemoSession: () => {
       authenticated = true;
@@ -337,6 +362,29 @@ function makeMockApi(options?: { readonly failChatWith402?: boolean }): Platform
     createBillingPortal: () =>
       Promise.resolve({ mode: "demo_sandbox", message: "Demo billing portal active inline." }),
     getCloudStatus: () => Promise.resolve({ connections: [], demoMode: true }),
+    getByokStatus: () =>
+      Promise.resolve({ providers: [...byokProviders], byokAllowed: true, tier }),
+    saveByokKey: (provider: ByokProvider, _apiKey: string, label?: string) => {
+      byokProviders = byokProviders.map((entry) =>
+        entry.provider === provider
+          ? {
+              provider,
+              connected: true,
+              accountLabel: label ?? `${provider}-****`,
+              updatedAt: Date.now(),
+            }
+          : entry,
+      );
+      return Promise.resolve({ providers: [...byokProviders], byokAllowed: true, tier });
+    },
+    deleteByokKey: (provider: ByokProvider) => {
+      byokProviders = byokProviders.map((entry) =>
+        entry.provider === provider
+          ? { provider, connected: false, accountLabel: null, updatedAt: null }
+          : entry,
+      );
+      return Promise.resolve({ providers: [...byokProviders], byokAllowed: true, tier });
+    },
     connectSupabase: () =>
       Promise.resolve({
         id: "conn-sb",
@@ -568,5 +616,91 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
       env: {},
     });
     expect(deployed.deployId).toBe("dep-db-1");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("renders safe Markdown in assistant chat and strips unsafe javascript links", async () => {
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    mounted.push({ container, root });
+
+    const sample = [
+      "## Built **Friday Retainer Cockpit**",
+      "Updated `src/App.tsx` with *live* totals and [Docs](https://example.com) plus [Bad](javascript:alert(1)).",
+      "- Filter invoices by status",
+      "- Export CSV summary",
+      "```tsx",
+      "export const ready = true;",
+      "```",
+    ].join("\n");
+
+    await act(() => {
+      root.render(<ChatMarkdown content={sample} />);
+      return Promise.resolve();
+    });
+
+    expect(container.querySelector("strong")?.textContent).toBe("Friday Retainer Cockpit");
+    expect(container.querySelector("em")?.textContent).toBe("live");
+    expect(container.querySelector("code")?.textContent).toBe("src/App.tsx");
+    expect(container.textContent).not.toContain("**Friday");
+    const links = [...container.querySelectorAll("a")];
+    expect(links).toHaveLength(1);
+    expect(links[0]?.getAttribute("href")).toBe("https://example.com/");
+    expect(container.querySelector('button[aria-label="Copy tsx code block"]')).not.toBeNull();
+  });
+
+  // spec/billingQuota.md, "Story: Meter credits safely without overspend"
+  it("loads /api/health provider readiness and connects/disconnects encrypted BYOK keys", async () => {
+    const api = makeMockApi();
+    const { store, container, root } = mountApp(api);
+
+    await act(async () => {
+      await store.hydrate();
+      await store.startDemoMode();
+      root.render(<PlatformApp store={store} />);
+    });
+
+    await act(async () => {
+      store.openModal("billing");
+      await store.refreshByok();
+      await store.saveByokKey("openrouter", "sk-or-v1-testkey1234", "or-****1234");
+    });
+
+    expect(store.getSnapshot().health?.providers?.openrouter).toBe(true);
+    const openrouter = store.getSnapshot().byok.providers.find((p) => p.provider === "openrouter");
+    expect(openrouter?.connected).toBe(true);
+    expect(openrouter?.accountLabel).toBe("or-****1234");
+    expect(store.getSnapshot().byok.preferredProvider).toBe("openrouter");
+    expect(container.textContent).toContain("Models & BYOK");
+
+    await act(async () => {
+      await store.deleteByokKey("openrouter");
+    });
+    expect(store.getSnapshot().byok.providers.find((p) => p.provider === "openrouter")?.connected).toBe(false);
+    expect(store.getSnapshot().byok.preferredProvider).toBeNull();
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("launches a Next.js App Router Full-Stack studio directly from the home quick-build chip", async () => {
+    const api = makeMockApi();
+    const { store, container, root } = mountApp(api);
+
+    await act(async () => {
+      await store.hydrate();
+      root.render(<PlatformApp store={store} />);
+    });
+
+    const nextChip = [...container.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("Next.js App Router Full-Stack"),
+    );
+    expect(nextChip).toBeDefined();
+
+    await act(async () => {
+      nextChip?.click();
+      await Promise.resolve();
+    });
+
+    expect(store.getSnapshot().route.kind).toBe("studio");
+    expect(store.getSnapshot().activeWorkspace?.title).toContain("Next.js App Router");
   });
 });

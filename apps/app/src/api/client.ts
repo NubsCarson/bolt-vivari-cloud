@@ -3,6 +3,7 @@ import type {
   AuthMeResponse,
   BillingPortalResponse,
   BillingSummaryResponse,
+  ByokProvider,
   ChatTurnRequest,
   CheckoutRequest,
   CheckoutResponse,
@@ -34,9 +35,26 @@ export interface ApiHealthResponse {
   readonly ok: boolean;
   readonly demoMode?: boolean;
   readonly providers?: {
+    readonly openrouter?: boolean;
+    readonly anthropic?: boolean;
+    readonly openai?: boolean;
+    readonly gemini?: boolean;
     readonly googleOAuth?: boolean;
     readonly stripeLive?: boolean;
   };
+}
+
+export interface ByokProviderStatus {
+  readonly provider: ByokProvider;
+  readonly connected: boolean;
+  readonly accountLabel: string | null;
+  readonly updatedAt: number | null;
+}
+
+export interface ByokStatusResponse {
+  readonly providers: readonly ByokProviderStatus[];
+  readonly byokAllowed: boolean;
+  readonly tier?: string;
 }
 
 export class ApiHttpError extends Error {
@@ -85,6 +103,9 @@ export interface PlatformApiClient {
   createCheckout(input: CheckoutRequest): Promise<CheckoutResponse>;
   createBillingPortal(returnUrl: string): Promise<BillingPortalResponse>;
   getCloudStatus(): Promise<CloudStatusResponse>;
+  getByokStatus(): Promise<ByokStatusResponse>;
+  saveByokKey(provider: ByokProvider, apiKey: string, label?: string): Promise<ByokStatusResponse>;
+  deleteByokKey(provider: ByokProvider): Promise<ByokStatusResponse>;
   connectSupabase(token: string, accountLabel?: string): Promise<CloudConnectionSummary>;
   disconnectSupabase(): Promise<void>;
   listSupabaseProjects(): Promise<readonly DatabaseSummary[]>;
@@ -285,6 +306,16 @@ export function createPlatformApiClient(fetchFn: typeof fetch = fetch): Platform
         body: JSON.stringify({ returnUrl }),
       }),
     getCloudStatus: () => requestJson<CloudStatusResponse>(fetchFn, "/api/cloud/status"),
+    getByokStatus: () => requestJson<ByokStatusResponse>(fetchFn, "/api/cloud/byok"),
+    saveByokKey: (provider, apiKey, label) =>
+      requestJson<ByokStatusResponse>(fetchFn, "/api/cloud/byok", {
+        method: "POST",
+        body: JSON.stringify({ provider, apiKey, ...(label ? { label } : {}) }),
+      }),
+    deleteByokKey: (provider) =>
+      requestJson<ByokStatusResponse>(fetchFn, `/api/cloud/byok/${encodeURIComponent(provider)}`, {
+        method: "DELETE",
+      }),
     connectSupabase: async (token, accountLabel) => {
       const data = await requestJson<
         CloudConnectionSummary | { readonly connection: CloudConnectionSummary }

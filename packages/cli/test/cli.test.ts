@@ -305,6 +305,24 @@ describe("project CLI", () => {
               "sync-public": { kind: "boolean", description: "Also mirror worker assets and vendor pack into public/assets and public/vendor" },
             },
           },
+          {
+            name: "doctor-cloud",
+            summary: "Check Vivari assets, Bug A shim, cloud env readiness, and Cloudflare/Alchemy status without printing secrets",
+            usage: "pnpm cli doctor-cloud [--app <path>] [--env-file <path>] [--strict] [--json]",
+            flags: {
+              app: { kind: "string", short: "a", description: "App package directory to inspect (defaults to apps/app)" },
+              "env-file": { kind: "string", description: "Explicit env file to inspect instead of .env/.env.local/.dev.vars + process.env" },
+              strict: { kind: "boolean", description: "Exit non-zero unless all production cloud credentials are configured" },
+            },
+          },
+          {
+            name: "verify-vivari",
+            summary: "Run live Chromium Playwright E2E proofs for Bug A (Next.js App Router JSON) and Bug B (blank iframe crash recovery)",
+            usage: "pnpm cli verify-vivari [--only <bug-a|bug-b>] [--json]",
+            flags: {
+              only: { kind: "string", description: "Run a single proof (bug-a or bug-b)" },
+            },
+          },
         ],
       },
     });
@@ -918,6 +936,84 @@ describe("project CLI", () => {
       const workerSource = fs.readFileSync(workerFile, "utf8");
       expect(workerSource).toContain("bolt.vivari.requestBodyShimInstalled");
       expect(workerSource).toContain("class __VivariRequest extends __VVNativeReq");
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
+  test("doctor-cloud reports Vivari readiness and cloud env booleans without leaking values", async () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "doctor-cloud-test-"));
+    try {
+      const envFile = path.join(scratch, "prod.env");
+      const fakeMaster = "synthetic-master-encryption-value-32chars-minimum";
+      const fakeOpenRouter = "sk-or-v1-synthetic-demo-value-never-print";
+      fs.writeFileSync(
+        envFile,
+        [
+          `MASTER_ENCRYPTION_KEY=${fakeMaster}`,
+          `OPENROUTER_API_KEY=${fakeOpenRouter}`,
+          "GOOGLE_CLIENT_ID=synthetic-client-id",
+          "GOOGLE_CLIENT_SECRET=synthetic-client-credential",
+          "STRIPE_SECRET_KEY=sk_test_synthetic",
+          "STRIPE_WEBHOOK_SECRET=whsec_synthetic",
+          "STRIPE_PRICE_PRO_MONTHLY=price_pro",
+          "STRIPE_PRICE_SCALE_MONTHLY=price_scale",
+          "STRIPE_PRICE_TOPUP_1000=price_topup_1000",
+          "STRIPE_PRICE_TOPUP_5000=price_topup_5000",
+          "CLOUDFLARE_API_TOKEN=cf_synthetic",
+        ].join("\n"),
+      );
+
+      const recorded = createRecorder();
+      const exitCode = await runCli({
+        argv: ["doctor-cloud", "--env-file", envFile, "--json"],
+        commands,
+        rootDir: templateRoot,
+        cwd: templateRoot,
+        io: recorded.io,
+      });
+      expect(exitCode).toBe(0);
+      const rawOut = recorded.out();
+      expect(rawOut).not.toContain(fakeMaster);
+      expect(rawOut).not.toContain(fakeOpenRouter);
+      expect(rawOut).not.toContain("sk_test_synthetic");
+
+      const report = parseJson(rawOut) as {
+        readonly ok: boolean;
+        readonly command: string;
+        readonly data: {
+          readonly demoReady: boolean;
+          readonly vivari: { readonly bugAShimIntact: boolean; readonly previewBridgeReady: boolean };
+          readonly env: {
+            readonly masterEncryptionKeyStrong: boolean;
+            readonly googleOAuth: { readonly ready: boolean };
+            readonly cloudAiGateway: { readonly openrouter: boolean; readonly anyConfigured: boolean };
+            readonly stripe: { readonly liveReady: boolean };
+          };
+        };
+      };
+      expect(report.ok).toBe(true);
+      expect(report.command).toBe("doctor-cloud");
+      expect(report.data.demoReady).toBe(true);
+      expect(report.data.vivari.previewBridgeReady).toBe(true);
+      expect(report.data.vivari.bugAShimIntact).toBe(true);
+      expect(report.data.env.masterEncryptionKeyStrong).toBe(true);
+      expect(report.data.env.googleOAuth.ready).toBe(true);
+      expect(report.data.env.cloudAiGateway.openrouter).toBe(true);
+      expect(report.data.env.stripe.liveReady).toBe(true);
+
+      const emptyEnvFile = path.join(scratch, "empty.env");
+      fs.writeFileSync(emptyEnvFile, "\n");
+      const strictRun = createRecorder();
+      const strictCode = await runCli({
+        argv: ["doctor-cloud", "--env-file", emptyEnvFile, "--strict", "--json"],
+        commands,
+        rootDir: templateRoot,
+        cwd: templateRoot,
+        io: strictRun.io,
+      });
+      expect(strictCode).toBe(1);
+      expect(parseJson(strictRun.out())).toMatchObject({ ok: false, command: "doctor-cloud" });
     } finally {
       fs.rmSync(scratch, { recursive: true, force: true });
     }

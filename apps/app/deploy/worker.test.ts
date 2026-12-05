@@ -1,3 +1,4 @@
+import http from "node:http";
 import path from "node:path";
 import type { Providers } from "@alchemy.run/cloudflare/Providers";
 import * as Workers from "@alchemy.run/cloudflare/Workers";
@@ -8,11 +9,12 @@ import { expect } from "vitest";
 import { hashAssetDirectory, resolveStage, verifyDeploymentEndpoints, workerOnlyProviders } from "vibestack/alchemy";
 
 const distDir = path.resolve(import.meta.dirname, "../dist");
+const workerEntry = path.resolve(import.meta.dirname, "../../api/src/worker.ts");
 const stage = resolveStage({ mode: "test", cwd: path.resolve(import.meta.dirname, "..") }).stage;
 const providers = await workerOnlyProviders<Providers>({ from: import.meta.url });
 
 const AppStack = Alchemy.Stack(
-  "TemplateAppWorkerdTest",
+  "BoltVivariCloudWorkerdTest",
   {
     providers,
     state: Alchemy.localState(),
@@ -20,10 +22,22 @@ const AppStack = Alchemy.Stack(
   Effect.gen(function* () {
     const assets = hashAssetDirectory(distDir);
     const worker = yield* Workers.Worker("App", {
+      main: workerEntry,
+      compatibility: {
+        date: "2026-08-01",
+        flags: ["nodejs_compat"],
+      },
       assets: {
         directory: assets.directory,
         hash: assets.hash,
         notFoundHandling: "single-page-application",
+        runWorkerFirst: true,
+      },
+      env: {
+        BOLT_STATE: Workers.DurableObject("BoltCloudStateDO", {
+          className: "BoltCloudStateDO",
+          storage: "sqlite",
+        }),
       },
       workersDev: true,
     });
@@ -41,30 +55,157 @@ const { test, beforeAll, afterAll, deploy, destroy } = Test.make({
 const stack = beforeAll(deploy(AppStack));
 afterAll(destroy(AppStack));
 
-test("serves built SPA and falls back to index.html inside local workerd", Effect.gen(function* () {
-  const outputs = yield* stack;
-  expect(outputs?.url).toMatch(/^http:\/\/(?:localhost|127\.0\.0\.1):/);
-  const url = outputs?.url;
-  if (!url) throw new Error("Missing local workerd URL");
-  const receipt = yield* Effect.promise(() =>
-    verifyDeploymentEndpoints(
-      url,
-      [
+function httpRequestWithHost(
+  baseUrl: string,
+  reqPath: string,
+  hostHeader: string,
+): Promise<{
+  readonly status: number;
+  readonly headers: http.IncomingHttpHeaders;
+  readonly body: string;
+}> {
+  const parsed = new URL(baseUrl);
+  return new Promise((resolve, reject) => {
+    http
+      .get(
         {
-          path: "/",
-          expectedStatus: 200,
-          expectedHeaders: {
-            "x-content-type-options": "nosniff",
-            "x-frame-options": "DENY",
-            "cache-control": "must-revalidate",
-          },
-          bodyIncludes: ['id="root"'],
+          hostname: parsed.hostname,
+          port: Number(parsed.port || 80),
+          path: reqPath,
+          headers: { host: hostHeader },
         },
-        { path: "/deep-link/greeting", expectedStatus: 200, bodyIncludes: ['id="root"'] },
-      ],
-      { assetHash: outputs.assetHash },
-    ),
-  );
-  expect(receipt.ok).toBe(true);
-  expect(receipt.probes).toHaveLength(2);
-}));
+        (res) => {
+          let body = "";
+          res.on("data", (chunk) => {
+            body += String(chunk);
+          });
+          res.on("end", () => {
+            resolve({
+              status: res.statusCode ?? 0,
+              headers: res.headers,
+              body,
+            });
+          });
+        },
+      )
+      .on("error", reject);
+  });
+}
+
+test(
+  "serves built SPA, Vivari assets, COOP/COEP headers, preview bridge, and live Durable Object SQLite API inside local workerd",
+  Effect.gen(function* () {
+    const outputs = yield* stack;
+    expect(outputs?.url).toMatch(/^http:\/\/(?:localhost|127\.0\.0\.1):/);
+    const url = outputs?.url;
+    if (!url) throw new Error("Missing local workerd URL");
+    const base = url.replace(/\/$/, "");
+
+    const receipt = yield* Effect.promise(() =>
+      verifyDeploymentEndpoints(
+        url,
+        [
+          {
+            path: "/",
+            expectedStatus: 200,
+            expectedHeaders: {
+              "x-content-type-options": "nosniff",
+              "x-frame-options": "DENY",
+              "cross-origin-opener-policy": "same-origin",
+              "cross-origin-embedder-policy": "require-corp",
+              "cache-control": "must-revalidate",
+            },
+            bodyIncludes: ['id="root"'],
+          },
+          {
+            path: "/w/workspace-deep-link",
+            expectedStatus: 200,
+            expectedHeaders: {
+              "cross-origin-opener-policy": "same-origin",
+              "cross-origin-embedder-policy": "require-corp",
+            },
+            bodyIncludes: ['id="root"'],
+          },
+        ],
+        { assetHash: outputs.assetHash },
+      ),
+    );
+    expect(receipt.ok).toBe(true);
+    expect(receipt.probes).toHaveLength(2);
+
+    const vivariWorkerRes = yield* Effect.promise(() =>
+      fetch(`${base}/assets/process-worker-BmvL8ir5.js`, { method: "HEAD" }),
+    );
+    expect(vivariWorkerRes.status).toBe(200);
+    expect(vivariWorkerRes.headers.get("cross-origin-resource-policy")).toBe("same-origin");
+
+    const vendorPackRes = yield* Effect.promise(() =>
+      fetch(`${base}/vendor/npm-pack.bin`, { method: "HEAD" }),
+    );
+    expect(vendorPackRes.status).toBe(200);
+    expect(vendorPackRes.headers.get("cross-origin-resource-policy")).toBe("same-origin");
+
+    const healthRes = yield* Effect.promise(() => fetch(`${base}/api/health`));
+    expect(healthRes.status).toBe(200);
+    const health = (yield* Effect.promise(() => healthRes.json())) as {
+      readonly ok: boolean;
+      readonly service: string;
+      readonly demoMode: boolean;
+    };
+    expect(health.ok).toBe(true);
+    expect(health.service).toBe("bolt-vivari-cloud-api");
+    expect(health.demoMode).toBe(true);
+
+    const demoRes = yield* Effect.promise(() =>
+      fetch(`${base}/api/auth/demo`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "sec-fetch-site": "same-origin",
+        },
+        body: JSON.stringify({ tier: "free" }),
+      }),
+    );
+    expect(demoRes.status).toBe(200);
+    const rawCookie = demoRes.headers.get("set-cookie") ?? "";
+    const sessionCookie = rawCookie.split(";")[0] ?? "";
+    expect(sessionCookie).toContain("bolt_session=");
+    const demoBody = (yield* Effect.promise(() => demoRes.json())) as {
+      readonly authenticated: boolean;
+      readonly isDemo: boolean;
+      readonly user: { readonly email: string } | null;
+      readonly billing: { readonly monthlyRemaining: number } | null;
+    };
+    expect(demoBody.authenticated).toBe(true);
+    expect(demoBody.isDemo).toBe(true);
+    expect(demoBody.user?.email).toBe("maya.lin@northstarstudio.demo");
+    expect(demoBody.billing?.monthlyRemaining).toBe(150);
+
+    const meRes = yield* Effect.promise(() =>
+      fetch(`${base}/api/auth/me`, {
+        headers: { cookie: sessionCookie },
+      }),
+    );
+    expect(meRes.status).toBe(200);
+    const meBody = (yield* Effect.promise(() => meRes.json())) as {
+      readonly authenticated: boolean;
+      readonly user: { readonly email: string } | null;
+    };
+    expect(meBody.authenticated).toBe(true);
+    expect(meBody.user?.email).toBe("maya.lin@northstarstudio.demo");
+
+    const previewBridge = yield* Effect.promise(() =>
+      httpRequestWithHost(url, "/__vv-bridge.html", "ws1.preview.bolt-vivari.test"),
+    );
+    expect(previewBridge.status).toBe(200);
+    expect(previewBridge.headers["cross-origin-embedder-policy"]).toBe("credentialless");
+    expect(previewBridge.headers["cross-origin-resource-policy"]).toBe("cross-origin");
+    expect(previewBridge.headers["service-worker-allowed"]).toBe("/");
+    expect(previewBridge.headers["x-frame-options"]).toBeUndefined();
+
+    const previewApiBlocked = yield* Effect.promise(() =>
+      httpRequestWithHost(url, "/api/health", "ws1.preview.bolt-vivari.test"),
+    );
+    expect(previewApiBlocked.status).toBe(404);
+  }),
+);

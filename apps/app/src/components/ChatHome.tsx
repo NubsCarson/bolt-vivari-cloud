@@ -1,6 +1,8 @@
 import {
   ArrowRight,
   Calendar,
+  Layers,
+  LayoutDashboard,
   Mail,
   RefreshCw,
   ShieldCheck,
@@ -15,6 +17,35 @@ export interface ChatHomeProps {
   readonly snapshot: PlatformSnapshot;
   readonly store: PlatformStore;
 }
+
+const QUICK_BUILD_STARTERS: ReadonlyArray<{
+  readonly id: string;
+  readonly label: string;
+  readonly prompt: string;
+  readonly icon: "layers" | "dashboard" | "sparkles";
+}> = [
+  {
+    id: "nextjs-fullstack",
+    label: "Next.js App Router Full-Stack",
+    prompt:
+      "Build a full-stack Next.js App Router workspace app with API route handlers (POST/PATCH JSON), live status filters, and clean responsive design.",
+    icon: "layers",
+  },
+  {
+    id: "saas-dashboard",
+    label: "Interactive SaaS Dashboard",
+    prompt:
+      "Build an interactive SaaS revenue and customer health dashboard with KPI cards, filterable table, and CSV export.",
+    icon: "dashboard",
+  },
+  {
+    id: "waitlist-pricing",
+    label: "Launch Pricing & Waitlist",
+    prompt:
+      "Build a crisp SaaS landing page with interactive monthly/annual pricing tiers and a validated early-access waitlist form.",
+    icon: "sparkles",
+  },
+];
 
 export function ChatHome({ snapshot, store }: ChatHomeProps) {
   const { auth, context, busyContext, busyAuth, busyChat, selectedLane } = snapshot;
@@ -42,7 +73,7 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
         </p>
       </section>
 
-      <section className="mx-auto w-full max-w-2xl">
+      <section className="mx-auto flex w-full max-w-2xl flex-col gap-3">
         <PromptComposer
           lane={selectedLane}
           tier={tier}
@@ -52,6 +83,30 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
           onSubmit={(prompt) => void store.sendPrompt(prompt, false)}
           onStop={() => store.stopStreaming()}
         />
+        <div
+          aria-label="Quick start templates"
+          className="flex flex-wrap items-center justify-center gap-2"
+        >
+          {QUICK_BUILD_STARTERS.map((starter) => (
+            <Button
+              key={starter.id}
+              variant="outline"
+              size="sm"
+              disabled={busyChat}
+              onClick={() => void store.sendPrompt(starter.prompt, true)}
+              className="h-7 rounded-full border-border bg-card px-3 text-xs font-normal text-muted-foreground hover:text-foreground"
+            >
+              {starter.icon === "layers" ? (
+                <Layers className="size-3 text-primary" aria-hidden="true" />
+              ) : starter.icon === "dashboard" ? (
+                <LayoutDashboard className="size-3 text-primary" aria-hidden="true" />
+              ) : (
+                <Sparkles className="size-3 text-primary" aria-hidden="true" />
+              )}
+              <span>{starter.label}</span>
+            </Button>
+          ))}
+        </div>
       </section>
 
       {!auth.authenticated && (

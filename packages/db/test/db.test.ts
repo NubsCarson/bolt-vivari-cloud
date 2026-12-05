@@ -1,11 +1,15 @@
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { describe, expect, test } from "vitest";
 import {
   applyAsyncSchema,
   createD1DbStore,
   createDbRepositories,
+  createDurableObjectSqlDbStore,
   createFieldCipher,
   createNodeSqliteDbStore,
   type D1DatabaseLike,
+  type DurableObjectSqlCursorLike,
+  type DurableObjectStorageLike,
   type SqlParam,
 } from "../src/index.ts";
 
@@ -205,5 +209,71 @@ describe("@repo/db", () => {
     expect(row?.count).toBe(1);
     const res = await d1Store.execute("DELETE FROM sessions", []);
     expect(res.changes).toBe(1);
+  });
+
+  test("wraps Cloudflare Durable Object SqlStorage synchronously with repositories and transactionSync rollback", () => {
+    const raw = new DatabaseSync(":memory:");
+    raw.exec("PRAGMA foreign_keys = ON;");
+    let spDepth = 0;
+    const fakeDoStorage: DurableObjectStorageLike = {
+      sql: {
+        exec<Row extends Record<string, unknown> = Record<string, unknown>>(
+          query: string,
+          ...bindings: readonly unknown[]
+        ): DurableObjectSqlCursorLike<Row> {
+          const params = bindings as SQLInputValue[];
+          const trimmed = query.trim().toUpperCase();
+          if (trimmed.startsWith("SELECT") || trimmed.startsWith("PRAGMA")) {
+            const rows = raw.prepare(query).all(...params) as Row[];
+            return { toArray: () => rows, rowsWritten: 0, rowsRead: rows.length };
+          }
+          const res = raw.prepare(query).run(...params);
+          return { toArray: () => [], rowsWritten: Number(res.changes), rowsRead: 0 };
+        },
+      },
+      transactionSync<T>(closure: () => T): T {
+        const sp = `do_sp_${String(spDepth++)}`;
+        raw.exec(`SAVEPOINT ${sp}`);
+        try {
+          const out = closure();
+          raw.exec(`RELEASE SAVEPOINT ${sp}`);
+          return out;
+        } catch (err) {
+          raw.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
+          raw.exec(`RELEASE SAVEPOINT ${sp}`);
+          throw err;
+        }
+      },
+    };
+
+    try {
+      const doDb = createDurableObjectSqlDbStore(fakeDoStorage);
+      const repos = createDbRepositories(doDb);
+      const user = repos.users.upsertDemoUser({
+        email: "do-user@example.com",
+        name: "DO User",
+        avatarUrl: null,
+      });
+      const ws = repos.workspaces.create({ userId: user.id, title: "Edge Studio" });
+      const snap = repos.snapshots.save(ws.id, user.id, { "index.html": "<h1>Edge</h1>" });
+      expect(snap?.fileCount).toBe(1);
+      expect(repos.snapshots.getFilesBySnapshotId(snap ? snap.id : "")).toEqual({
+        "index.html": "<h1>Edge</h1>",
+      });
+
+      expect(() =>
+        doDb.transaction(() => {
+          repos.workspaces.create({ userId: user.id, title: "Should Rollback" });
+          throw new Error("tx-fail");
+        }),
+      ).toThrow("tx-fail");
+      expect(repos.workspaces.listByUserId(user.id)).toHaveLength(1);
+
+      const rawSqlOnly = createDurableObjectSqlDbStore(fakeDoStorage.sql, { applyMigrations: false });
+      expect(rawSqlOnly.queryOne<{ readonly total: number }>("SELECT COUNT(*) AS total FROM workspaces")?.total).toBe(1);
+      expect(rawSqlOnly.execute("DELETE FROM workspaces WHERE id = ?", [ws.id]).changes).toBe(1);
+    } finally {
+      raw.close();
+    }
   });
 });

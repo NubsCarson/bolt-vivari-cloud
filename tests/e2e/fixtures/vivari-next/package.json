@@ -1,0 +1,16 @@
+{
+  "name": "release-desk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "postinstall": "node scripts/seed-swc.mjs",
+    "dev": "next dev --webpack -p 3000 -H 127.0.0.1"
+  },
+  "dependencies": {
+    "@next/swc-wasm-nodejs": "16.2.12",
+    "next": "16.2.12",
+    "react": "19.2.0",
+    "react-dom": "19.2.0"
+  }
+}

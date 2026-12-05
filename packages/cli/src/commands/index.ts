@@ -96,4 +96,46 @@ const prepareVivariCommand = defineLazyCommand({
   load: async () => (await import("./prepare-vivari.ts")).runPrepareVivari,
 });
 
-export const commands: readonly RegisteredCommand[] = [statusCommand, deployCommand, deviceCommand, prepareVivariCommand];
+const doctorCloudCommand = defineLazyCommand({
+  name: "doctor-cloud",
+  summary: "Check Vivari assets, Bug A shim, cloud env readiness, and Cloudflare/Alchemy status without printing secrets",
+  usage: "pnpm cli doctor-cloud [--app <path>] [--env-file <path>] [--strict] [--json]",
+  flags: {
+    app: {
+      kind: "string",
+      short: "a",
+      description: "App package directory to inspect (defaults to apps/app)",
+    },
+    "env-file": {
+      kind: "string",
+      description: "Explicit env file to inspect instead of .env/.env.local/.dev.vars + process.env",
+    },
+    strict: {
+      kind: "boolean",
+      description: "Exit non-zero unless all production cloud credentials are configured",
+    },
+  },
+  load: async () => (await import("./doctor-cloud.ts")).runDoctorCloud,
+});
+
+const verifyVivariCommand = defineLazyCommand({
+  name: "verify-vivari",
+  summary: "Run live Chromium Playwright E2E proofs for Bug A (Next.js App Router JSON) and Bug B (blank iframe crash recovery)",
+  usage: "pnpm cli verify-vivari [--only <bug-a|bug-b>] [--json]",
+  flags: {
+    only: {
+      kind: "string",
+      description: "Run a single proof (bug-a or bug-b)",
+    },
+  },
+  load: async () => (await import("./verify-vivari.ts")).runVerifyVivari,
+});
+
+export const commands: readonly RegisteredCommand[] = [
+  statusCommand,
+  deployCommand,
+  deviceCommand,
+  prepareVivariCommand,
+  doctorCloudCommand,
+  verifyVivariCommand,
+];

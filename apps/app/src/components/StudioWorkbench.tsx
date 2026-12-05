@@ -33,6 +33,7 @@ import type {
   PreviewViewport,
   StudioTab,
 } from "../state/platform-store.ts";
+import { ChatMarkdown } from "./ChatMarkdown.tsx";
 import { CloudPanel } from "./CloudPanel.tsx";
 import { PromptComposer } from "./PromptComposer.tsx";
 import { StudioCodeView } from "./StudioCodeView.tsx";
@@ -91,9 +92,19 @@ function StudioChatRail({
             {activeWorkspace?.title ?? "Builder Studio"}
           </h1>
         </div>
-        <Badge variant={runtimeStatus === "ready" ? "ok" : runtimeStatus === "error" ? "destructive" : "info"}>
-          {runtimeStatus === "ready" ? "Live" : runtimeStatus}
-        </Badge>
+        <div className="flex items-center gap-1.5">
+          {autoRepair.active && (
+            <Badge variant="warn">
+              <Wrench className="size-3" aria-hidden="true" />
+              <span>
+                Repair {autoRepair.attempt}/{autoRepair.maxAttempts}
+              </span>
+            </Badge>
+          )}
+          <Badge variant={runtimeStatus === "ready" ? "ok" : runtimeStatus === "error" ? "destructive" : "info"}>
+            {runtimeStatus === "ready" ? "Live" : runtimeStatus}
+          </Badge>
+        </div>
       </div>
 
       {autoRepair.active && (
@@ -144,7 +155,11 @@ function StudioChatRail({
                   : "mr-2 flex flex-col gap-2 rounded-xl border border-border bg-card px-3.5 py-2.5 text-sm text-foreground"
               }
             >
-              <p className="leading-relaxed whitespace-pre-wrap">{msg.content.text}</p>
+              {msg.role === "assistant" ? (
+                <ChatMarkdown content={msg.content.text} />
+              ) : (
+                <p className="leading-relaxed whitespace-pre-wrap">{msg.content.text}</p>
+              )}
               {msg.content.fileOps && msg.content.fileOps.length > 0 && (
                 <div className="flex flex-wrap gap-1.5 pt-1">
                   {msg.content.fileOps.map((op) => (
@@ -187,11 +202,9 @@ function StudioChatRail({
             <article className="mr-2 flex flex-col gap-2 rounded-xl border border-primary/30 bg-card px-3.5 py-2.5 text-sm text-foreground">
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <Spinner size="sm" aria-hidden />
-                <span>Streaming changes into Vivari...</span>
+                <span className="motion-safe:animate-pulse">Streaming changes into Vivari...</span>
               </div>
-              {streamingDraft.text && (
-                <p className="leading-relaxed whitespace-pre-wrap">{streamingDraft.text}</p>
-              )}
+              {streamingDraft.text && <ChatMarkdown content={streamingDraft.text} />}
               {streamingDraft.fileOps.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
                   {streamingDraft.fileOps.map((op) => (

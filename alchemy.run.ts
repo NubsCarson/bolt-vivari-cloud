@@ -6,6 +6,7 @@ import * as Alchemy from "alchemy";
 import type { State } from "alchemy/State/State";
 import * as Effect from "effect/Effect";
 import {
+  type HashedAssetDirectory,
   assertStageGuard,
   hashAssetDirectory,
   resolveAlchemyStateLayer,
@@ -13,9 +14,68 @@ import {
   verifyDeploymentEndpoints,
   workerOnlyProviders,
 } from "vibestack/alchemy";
+import type { BoltCloudStateDO } from "./apps/api/src/worker.ts";
 
 const appDir = path.resolve(import.meta.dirname, "apps/app");
 const distDir = path.join(appDir, "dist");
+const workerEntry = path.resolve(import.meta.dirname, "apps/api/src/worker.ts");
+
+const FORWARDED_ENV_KEYS = [
+  "APP_BASE_URL",
+  "MASTER_ENCRYPTION_KEY",
+  "GOOGLE_CLIENT_ID",
+  "GOOGLE_CLIENT_SECRET",
+  "GOOGLE_REDIRECT_URI",
+  "OPENROUTER_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "OPENAI_API_KEY",
+  "GEMINI_API_KEY",
+  "STRIPE_SECRET_KEY",
+  "STRIPE_WEBHOOK_SECRET",
+  "STRIPE_PRICE_PRO_MONTHLY",
+  "STRIPE_PRICE_SCALE_MONTHLY",
+  "STRIPE_PRICE_TOPUP_1000",
+  "STRIPE_PRICE_TOPUP_5000",
+] as const;
+
+function forwardedWorkerEnv(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of FORWARDED_ENV_KEYS) {
+    const value = process.env[key];
+    if (typeof value === "string" && value.trim().length > 0) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+export function makeBoltCloudWorker(
+  assets: HashedAssetDirectory,
+  customDomain?: string,
+) {
+  return Workers.Worker("App", {
+    main: workerEntry,
+    compatibility: {
+      date: "2026-08-01",
+      flags: ["nodejs_compat"],
+    },
+    assets: {
+      directory: assets.directory,
+      hash: assets.hash,
+      notFoundHandling: "single-page-application",
+      runWorkerFirst: true,
+    },
+    env: {
+      BOLT_STATE: Workers.DurableObject<BoltCloudStateDO>("BoltCloudStateDO", {
+        className: "BoltCloudStateDO",
+        storage: "sqlite",
+      }),
+      ...forwardedWorkerEnv(),
+    },
+    workersDev: true,
+    ...(customDomain ? { domain: customDomain } : {}),
+  });
+}
 
 const VerifyApp = Alchemy.Action(
   "VerifyApp",
@@ -24,7 +84,24 @@ const VerifyApp = Alchemy.Action(
       if (!input.url) throw new Error("Deployed worker did not return a URL");
       return verifyDeploymentEndpoints(
         input.url,
-        [{ path: "/", expectedStatus: 200, bodyIncludes: ['id="root"'] }],
+        [
+          {
+            path: "/",
+            expectedStatus: 200,
+            expectedHeaders: {
+              "x-content-type-options": "nosniff",
+              "x-frame-options": "DENY",
+              "cross-origin-opener-policy": "same-origin",
+              "cross-origin-embedder-policy": "require-corp",
+            },
+            bodyIncludes: ['id="root"'],
+          },
+          {
+            path: "/api/health",
+            expectedStatus: 200,
+            bodyIncludes: ['"ok":true', '"bolt-vivari-cloud-api"'],
+          },
+        ],
         { assetHash: input.assetHash },
       );
     }),
@@ -41,7 +118,7 @@ const state = await resolveAlchemyStateLayer<State>({
 });
 
 export default Alchemy.Stack(
-  "VibestackApp",
+  "BoltVivariCloud",
   {
     providers,
     state,
@@ -56,19 +133,15 @@ export default Alchemy.Stack(
       productionDomains: process.env.APP_DOMAIN ? [process.env.APP_DOMAIN] : [],
     });
 
-    const usePrebuilt = !ctx.dev && fs.existsSync(path.join(distDir, "index.html"));
-
-    if (usePrebuilt) {
+    const hasPrebuilt = fs.existsSync(path.join(distDir, "index.html"));
+    if (hasPrebuilt) {
       const assets = hashAssetDirectory(distDir);
-      const app = yield* Workers.Worker("App", {
-        assets: {
-          directory: assets.directory,
-          hash: assets.hash,
-          notFoundHandling: "single-page-application",
-        },
-        workersDev: true,
-        ...(customDomain ? { domain: customDomain } : {}),
-      }).pipe(Alchemy.AdoptPolicy.adopt(true));
+      const app = yield* makeBoltCloudWorker(assets, customDomain).pipe(
+        Alchemy.AdoptPolicy.adopt(true),
+      );
+      if (ctx.dev) {
+        return { url: app.url, stage: stageTarget.stage, assetHash: assets.hash };
+      }
       const receipt = yield* VerifyApp({ url: app.url, assetHash: assets.hash });
       return { url: app.url, stage: stageTarget.stage, assetHash: assets.hash, receipt };
     }

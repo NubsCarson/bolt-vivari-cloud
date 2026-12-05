@@ -1,4 +1,5 @@
 import type {
+  ByokProvider,
   DatabaseSummary,
   SqlMigrationInput,
   SubscriptionTier,
@@ -294,9 +295,86 @@ function createCloudActions(api: PlatformApiClient, kernel: StoreKernel) {
   };
 }
 
+function createByokActions(api: PlatformApiClient, kernel: StoreKernel) {
+  const refreshByok = async (): Promise<void> => {
+    const [healthResult, byokResult] = await Promise.allSettled([
+      api.getHealth(),
+      kernel.getState().auth.authenticated ? api.getByokStatus() : Promise.resolve(null),
+    ]);
+    const health = healthResult.status === "fulfilled" ? healthResult.value : kernel.getState().health;
+    const byokData = byokResult.status === "fulfilled" ? byokResult.value : null;
+    const curByok = kernel.getState().byok;
+    kernel.setState({
+      health,
+      byok: byokData
+        ? {
+            ...curByok,
+            providers: byokData.providers,
+            byokAllowed: byokData.byokAllowed,
+            busy: false,
+          }
+        : { ...curByok, busy: false },
+    });
+  };
+
+  const saveByokKey = async (provider: ByokProvider, apiKey: string, label?: string): Promise<void> => {
+    kernel.setState({ byok: { ...kernel.getState().byok, busy: true }, urgentAlert: null });
+    try {
+      const updated = await api.saveByokKey(provider, apiKey, label);
+      kernel.setState({
+        byok: {
+          ...kernel.getState().byok,
+          providers: updated.providers,
+          byokAllowed: updated.byokAllowed,
+          preferredProvider: provider,
+          busy: false,
+        },
+        announcement: `Encrypted ${provider} key saved.`,
+      });
+    } catch (err) {
+      kernel.setState({
+        byok: { ...kernel.getState().byok, busy: false },
+        urgentAlert: err instanceof Error ? err.message : "Failed to save provider key.",
+      });
+    }
+  };
+
+  const deleteByokKey = async (provider: ByokProvider): Promise<void> => {
+    kernel.setState({ byok: { ...kernel.getState().byok, busy: true }, urgentAlert: null });
+    try {
+      const updated = await api.deleteByokKey(provider);
+      const curPreferred = kernel.getState().byok.preferredProvider;
+      kernel.setState({
+        byok: {
+          ...kernel.getState().byok,
+          providers: updated.providers,
+          byokAllowed: updated.byokAllowed,
+          preferredProvider: curPreferred === provider ? null : curPreferred,
+          busy: false,
+        },
+        announcement: `Removed ${provider} provider key.`,
+      });
+    } catch (err) {
+      kernel.setState({
+        byok: { ...kernel.getState().byok, busy: false },
+        urgentAlert: err instanceof Error ? err.message : "Failed to remove provider key.",
+      });
+    }
+  };
+
+  const setPreferredByokProvider = (provider: ByokProvider | null) => {
+    kernel.setState({
+      byok: { ...kernel.getState().byok, preferredProvider: provider },
+    });
+  };
+
+  return { refreshByok, saveByokKey, deleteByokKey, setPreferredByokProvider };
+}
+
 export function createCloudAndBillingActions(api: PlatformApiClient, kernel: StoreKernel) {
   return {
     ...createBillingActions(api, kernel),
     ...createCloudActions(api, kernel),
+    ...createByokActions(api, kernel),
   };
 }

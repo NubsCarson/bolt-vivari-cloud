@@ -14,6 +14,7 @@ import { createChatAndRepairActions } from "./chat-actions.ts";
 import { createCloudAndBillingActions } from "./cloud-billing-actions.ts";
 import {
   DEFAULT_AUTH,
+  DEFAULT_BYOK,
   DEFAULT_CLOUD,
   DEFAULT_CONTEXT,
   DEFAULT_REPAIR,
@@ -25,6 +26,7 @@ import {
 
 export type {
   AutoRepairState,
+  ByokState,
   CloudDeployState,
   LaneSelection,
   ModalKind,
@@ -137,6 +139,8 @@ function createInitialSnapshot(): PlatformSnapshot {
     autoRepair: DEFAULT_REPAIR,
     billing: null,
     quotaBlocked: null,
+    health: null,
+    byok: DEFAULT_BYOK,
     cloud: DEFAULT_CLOUD,
     openModal: null,
     theme: initialTheme,
@@ -238,22 +242,27 @@ async function fetchAuthenticatedData(
   getState: () => PlatformSnapshot,
   setState: (patch: Partial<PlatformSnapshot>) => void,
 ): Promise<void> {
-  const [contextResult, workspacesResult, billingResult, cloudResult] = await Promise.allSettled([
+  const [contextResult, workspacesResult, billingResult, cloudResult, byokResult] = await Promise.allSettled([
     api.getContextProfile(),
     api.listWorkspaces(),
     api.getBillingSummary(),
     api.getCloudStatus(),
+    api.getByokStatus(),
   ]);
   const cur = getState();
   const nextContext = contextResult.status === "fulfilled" ? contextResult.value : DEFAULT_CONTEXT;
   const nextWorkspaces = workspacesResult.status === "fulfilled" ? workspacesResult.value : [];
   const nextBilling = billingResult.status === "fulfilled" ? billingResult.value : null;
   const nextCloudStatus = cloudResult.status === "fulfilled" ? cloudResult.value : null;
+  const nextByok = byokResult.status === "fulfilled" ? byokResult.value : null;
   setState({
     context: nextContext,
     workspaces: nextWorkspaces,
     billing: nextBilling,
     auth: nextBilling ? { ...cur.auth, billing: nextBilling.summary } : cur.auth,
+    byok: nextByok
+      ? { ...cur.byok, providers: nextByok.providers, byokAllowed: nextByok.byokAllowed }
+      : cur.byok,
     cloud: nextCloudStatus
       ? { ...cur.cloud, connections: nextCloudStatus.connections, demoMode: nextCloudStatus.demoMode }
       : cur.cloud,
@@ -314,6 +323,37 @@ async function writeFileSafely(
   }
 }
 
+function syncControllerSnapshot(
+  controller: VivariStudioController,
+  getState: () => PlatformSnapshot,
+  setState: (patch: Partial<PlatformSnapshot>) => void,
+  onPreviewCrash: (message: string) => void,
+): void {
+  const state = getState();
+  const snap = controller.getSnapshot();
+  const selectedFilePath =
+    state.selectedFilePath && snap.files[state.selectedFilePath] !== undefined
+      ? state.selectedFilePath
+      : snap.activeFilePath ?? Object.keys(snap.files)[0] ?? null;
+  const previewCrashed = snap.activePreview?.crashed && snap.activePreview.lastError;
+  setState({
+    files: snap.files,
+    fileTree: snap.fileTree,
+    selectedFilePath,
+    terminal: snap.terminalChunks,
+    previewState: snap.activePreview,
+    activePreviewUrl: snap.activePreviewUrl,
+    runtimeStatus: snap.status,
+    viewState:
+      state.route.kind === "studio" && snap.status === "ready" && state.viewState === "STUDIO_BOOTING"
+        ? "STUDIO_READY"
+        : state.viewState,
+  });
+  if (previewCrashed && !state.autoRepair.active && state.autoRepair.manualError !== snap.activePreview.lastError) {
+    onPreviewCrash(snap.activePreview.lastError ?? "Preview crashed");
+  }
+}
+
 export function createPlatformStore(
   api: PlatformApiClient = createPlatformApiClient(),
   options?: { readonly autoHydrate?: boolean; readonly controllerFactory?: () => VivariStudioController },
@@ -331,30 +371,8 @@ export function createPlatformStore(
     for (const listener of listeners) listener();
   };
 
-  const syncFromController = (controller: VivariStudioController) => {
-    const snap = controller.getSnapshot();
-    const selectedFilePath =
-      state.selectedFilePath && snap.files[state.selectedFilePath] !== undefined
-        ? state.selectedFilePath
-        : snap.activeFilePath ?? Object.keys(snap.files)[0] ?? null;
-    const previewCrashed = snap.activePreview?.crashed && snap.activePreview.lastError;
-    setState({
-      files: snap.files,
-      fileTree: snap.fileTree,
-      selectedFilePath,
-      terminal: snap.terminalChunks,
-      previewState: snap.activePreview,
-      activePreviewUrl: snap.activePreviewUrl,
-      runtimeStatus: snap.status,
-      viewState:
-        state.route.kind === "studio" && snap.status === "ready" && state.viewState === "STUDIO_BOOTING"
-          ? "STUDIO_READY"
-          : state.viewState,
-    });
-    if (previewCrashed && !state.autoRepair.active && state.autoRepair.manualError !== snap.activePreview.lastError) {
-      chatActions.reportPreviewCrash(snap.activePreview.lastError ?? "Preview crashed");
-    }
-  };
+  const syncFromController = (controller: VivariStudioController) =>
+    syncControllerSnapshot(controller, () => state, setState, chatActions.reportPreviewCrash);
 
   const ensureStudioController = async (): Promise<VivariStudioController> => {
     if (studioController) return studioController;
@@ -452,8 +470,13 @@ export function createPlatformStore(
 
   const hydrate = async (): Promise<void> => {
     try {
-      const auth = await api.getAuthMe();
-      setState({ auth, initialized: true, viewState: auth.authenticated ? "CHAT_HOME" : "ANON_HOME" });
+      const [auth, health] = await Promise.all([api.getAuthMe(), api.getHealth()]);
+      setState({
+        auth,
+        health,
+        initialized: true,
+        viewState: auth.authenticated ? "CHAT_HOME" : "ANON_HOME",
+      });
       if (auth.authenticated) {
         await fetchAuthenticatedData(api, () => state, setState);
         if (state.route.kind === "studio") await openWorkspace(state.route.workspaceId);
@@ -532,7 +555,10 @@ export function createPlatformStore(
     },
     openModal: (modal) => {
       setState({ openModal: modal });
-      if (modal === "billing") void cloudBillingActions.refreshBilling();
+      if (modal === "billing") {
+        void cloudBillingActions.refreshBilling();
+        void cloudBillingActions.refreshByok();
+      }
       if (modal === "cloud") void cloudBillingActions.refreshCloud();
     },
     clearAlert: () => setState({ urgentAlert: null, quotaBlocked: null }),

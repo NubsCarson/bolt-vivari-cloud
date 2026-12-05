@@ -8,9 +8,9 @@ Start from a calm, ChatGPT-simple home screen, sign in with Google SSO (or launc
 
 - **`spec/`** — Formally verified Quint state machines & Dafny proofs (`billingQuota.md`, `contextConsent.md`, `studioSession.md`, `app/`).
 - **`apps/app` (`@repo/app`)** — React 19 + Vite 8 + Tailwind v4 SPA (`@repo/design-system`, `@repo/ui`, COOP/COEP + isolated Vivari preview bridge).
-- **`apps/api` (`@repo/api`)** — Fetch/Worker-compatible HTTP & SSE server (`127.0.0.1:4325` locally), wiring Google SSO/Demo Auth, Fetch Metadata middleware, Context Intelligence, Frontier AI Gateway, Stripe Billing, Workspaces/Snapshots, and Supabase/Vercel Cloud routes.
+- **`apps/api` (`@repo/api`)** — Fetch/Worker-compatible HTTP & SSE server (`127.0.0.1:4325` locally via `src/main.ts`; Cloudflare Worker + SQLite Durable Object `BoltCloudStateDO` in production via `src/worker.ts`), wiring Google SSO/Demo Auth, Fetch Metadata middleware, Context Intelligence, Frontier AI Gateway, Stripe Billing, Workspaces/Snapshots, and Supabase/Vercel Cloud routes.
 - **`packages/contracts` (`@repo/contracts`)** — Shared DTOs plus Day-1 pluggable `AgentRuntimeAdapter` and `ManagedCloudAdapter` interfaces.
-- **`packages/db` (`@repo/db`)** — Node 26 `node:sqlite` + Cloudflare D1 store, 16-table schema, AES-256-GCM + HKDF cipher, and typed repositories.
+- **`packages/db` (`@repo/db`)** — Node 26 `node:sqlite`, Cloudflare Durable Object `SqlStorage` (`createDurableObjectSqlDbStore`), and Cloudflare D1 stores, 16-table schema, AES-256-GCM + HKDF cipher, and typed repositories.
 - **`packages/ai-gateway` (`@repo/ai-gateway`)** — Hosted frontier cloud router (OpenRouter primary + direct Anthropic/OpenAI/Gemini + Scale BYOK + local Demo mock + `ElizaOSRuntimeAdapterStub`).
 - **`packages/context-engine` (`@repo/context-engine`)** — Ephemeral Gmail/Calendar metadata scrubber + *Maya Lin* Demo fixture.
 - **`packages/billing` (`@repo/billing`)** — Margin-safe atomic credit holds, monthly-before-topup settlement, Stripe Checkout/Portal/Webhooks, and Demo Billing Sandbox.
@@ -43,6 +43,34 @@ Copy `.env.example` to `.env` and populate the credentials you want live:
 2. **Hosted Cloud Models**: `OPENROUTER_API_KEY` (recommended primary router) and/or `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`.
 3. **Stripe Billing**: `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, and the four price IDs (`STRIPE_PRICE_PRO_MONTHLY`, `STRIPE_PRICE_SCALE_MONTHLY`, `STRIPE_PRICE_TOPUP_1000`, `STRIPE_PRICE_TOPUP_5000`).
 4. **Encryption**: Set a 32+ character `MASTER_ENCRYPTION_KEY` for AES-256-GCM + HKDF encryption of OAuth and cloud tokens.
+
+## Production Deployment (Cloudflare Workers + SQLite Durable Object)
+
+`alchemy.run.ts` deploys the built SPA (`apps/app/dist`, including Vivari WASM/worker `/assets/*` and `/vendor/npm-pack.bin`) together with the `apps/api/src/worker.ts` Cloudflare Worker and its SQLite-backed `BoltCloudStateDO` Durable Object (`BOLT_STATE`).
+
+1. **Authenticate Alchemy with Cloudflare**:
+   ```bash
+   pnpm exec alchemy profile edit --add Cloudflare
+   # or export CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID
+   ```
+2. **Prepare assets, build, and verify offline in local `workerd`**:
+   ```bash
+   pnpm cli prepare-vivari
+   pnpm test:deploy
+   ```
+3. **Plan & deploy via Alchemy v2**:
+   ```bash
+   export APP_DOMAIN=app.yourdomain.com
+   export APP_BASE_URL=https://app.yourdomain.com
+   pnpm deploy:plan
+   pnpm run deploy
+   ```
+   All configured env vars from `.env.example` (`MASTER_ENCRYPTION_KEY`, Google OAuth, OpenRouter/Anthropic/OpenAI/Gemini, Stripe keys & price IDs) are forwarded into the Worker environment automatically when set.
+4. **Wildcard Isolated Preview Origin (`*.preview.<domain>`)**:
+   - In your Cloudflare DNS zone for `yourdomain.com`, add proxied (`Orange Cloud`) DNS records for `preview.yourdomain.com` and `*.preview.yourdomain.com` (e.g., `AAAA` `100::` or `CNAME` to `app.yourdomain.com`) and attach a Worker Route matching `*.preview.yourdomain.com/*` (and `preview.yourdomain.com/*`) to the deployed `App` Worker.
+   - Because `apps/api/src/worker.ts` runs with `runWorkerFirst: true`:
+     - Requests on `app.yourdomain.com` receive `COOP: same-origin`, `COEP: require-corp`, `X-Frame-Options: DENY`, and `CORP: same-origin` on `/assets/*` and `/vendor/*`; `/api/*` routes directly into `BoltCloudStateDO`.
+     - Requests on `preview.*` / `*.preview.*` serve ONLY Vivari's isolated preview bridge (`/sw.js`, `/__vv-bridge.html`, `/__vv-preview-boot.html`) with `COEP: credentialless`, `CORP: cross-origin`, `Service-Worker-Allowed: /`, no `X-Frame-Options`, and hard-block `/api/*` (`404`).
 
 ## Verification Commands
 

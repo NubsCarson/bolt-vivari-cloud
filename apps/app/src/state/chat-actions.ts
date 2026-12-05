@@ -213,6 +213,7 @@ async function runPromptTurn(
           files: Object.keys(kernel.getState().files),
           supabaseBound: kernel.getState().cloud.activeDbBinding !== null,
         },
+        preferByokProvider: kernel.getState().byok.preferredProvider ?? undefined,
       },
       abort.signal,
     )) {

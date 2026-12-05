@@ -1,12 +1,16 @@
 import {
   buildSupabasePublicEnv,
   CloudIntegrationError,
+  createByokKeyVault,
   createDemoCloudAdapter,
   createElizaCloudAdapterStub,
   createSupabaseVercelAdapter,
+  evaluateByokAccess,
   formatDotEnvFile,
+  isByokProvider,
   isElizaCloudComingSoonError,
   maskAccountLabel,
+  type ByokKeyVault,
   type CloudProviderToken,
   type DemoCloudAdapter,
   type DetailedMigrationsResult,
@@ -87,6 +91,12 @@ const elizaProvisionSchema = z.object({
   env: z.record(z.string(), z.string()).optional(),
 });
 
+const upsertByokSchema = z.object({
+  provider: z.enum(["openrouter", "anthropic", "openai", "gemini"]),
+  apiKey: z.string().min(1).max(512),
+  label: z.string().trim().min(1).max(80).optional(),
+});
+
 export interface CloudRouteDeps {
   readonly db: DbStore;
   readonly repos: DbRepositories;
@@ -95,6 +105,7 @@ export interface CloudRouteDeps {
   readonly demoAdapter?: DemoCloudAdapter;
   readonly elizaAdapter?: ElizaCloudAdapterStub;
   readonly resolveUserTier?: (userId: string) => SubscriptionTier;
+  readonly isLocalZeroKeyMode?: () => boolean;
 }
 
 export interface CloudRoutesHandler {
@@ -111,10 +122,121 @@ interface ResolvedCloudContext {
   readonly db: DbStore;
   readonly repos: DbRepositories;
   readonly cipher: FieldCipher;
+  readonly byokVault: ByokKeyVault;
   readonly supabaseVercelAdapter: SupabaseVercelAdapter;
   readonly demoAdapter: DemoCloudAdapter;
   readonly elizaAdapter: ElizaCloudAdapterStub;
   readonly resolveUserTier: (userId: string) => SubscriptionTier;
+  readonly isLocalZeroKeyMode: () => boolean;
+}
+
+function defaultIsLocalZeroKeyMode(): boolean {
+  if (process.env.NODE_ENV === "production") {
+    return false;
+  }
+  const hasPlatformKey = Boolean(
+    process.env.OPENROUTER_API_KEY?.trim() ||
+      process.env.ANTHROPIC_API_KEY?.trim() ||
+      process.env.OPENAI_API_KEY?.trim() ||
+      process.env.GEMINI_API_KEY?.trim() ||
+      process.env.STRIPE_SECRET_KEY?.trim(),
+  );
+  return !hasPlatformKey;
+}
+
+function handleByokList(
+  ctx: ResolvedCloudContext,
+  session: AuthenticatedSession,
+): Response {
+  const access = evaluateByokAccess({
+    tier: ctx.resolveUserTier(session.user.id),
+    isDemo: session.user.isDemo,
+    isLocalZeroKeyMode: ctx.isLocalZeroKeyMode(),
+  });
+  const providers = ctx.byokVault.list(session.user.id);
+  return jsonResponse({ providers, byokAllowed: access.allowed, tier: access.tier }, 200);
+}
+
+async function handleByokUpsert(
+  ctx: ResolvedCloudContext,
+  request: Request,
+  session: AuthenticatedSession,
+): Promise<Response> {
+  const access = evaluateByokAccess({
+    tier: ctx.resolveUserTier(session.user.id),
+    isDemo: session.user.isDemo,
+    isLocalZeroKeyMode: ctx.isLocalZeroKeyMode(),
+  });
+  if (!access.allowed) {
+    return jsonResponse(
+      {
+        code: "UPGRADE_REQUIRED",
+        error: `Bring Your Own Key (BYOK) requires the Scale plan (current tier: ${TIER_DEFINITIONS[access.tier].displayName}).`,
+        tier: access.tier,
+        requiredTier: access.requiredTier,
+      },
+      403,
+    );
+  }
+
+  const raw = await readJsonBody(request);
+  const parsed = upsertByokSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonResponse(
+      {
+        code: "VALIDATION_ERROR",
+        error: "Invalid BYOK payload: expected provider (openrouter|anthropic|openai|gemini) and apiKey",
+      },
+      400,
+    );
+  }
+
+  const result = ctx.byokVault.upsert({
+    userId: session.user.id,
+    provider: parsed.data.provider,
+    apiKey: parsed.data.apiKey,
+    ...(parsed.data.label ? { label: parsed.data.label } : {}),
+  });
+  return jsonResponse(
+    {
+      provider: result.provider,
+      providers: result.providers,
+      byokAllowed: access.allowed,
+    },
+    200,
+  );
+}
+
+function handleByokDelete(
+  ctx: ResolvedCloudContext,
+  session: AuthenticatedSession,
+  rawProvider: string,
+): Response {
+  if (!isByokProvider(rawProvider)) {
+    return jsonResponse(
+      {
+        code: "VALIDATION_ERROR",
+        error: `Unsupported BYOK provider "${rawProvider}". Expected openrouter, anthropic, openai, or gemini.`,
+      },
+      400,
+    );
+  }
+  const access = evaluateByokAccess({
+    tier: ctx.resolveUserTier(session.user.id),
+    isDemo: session.user.isDemo,
+    isLocalZeroKeyMode: ctx.isLocalZeroKeyMode(),
+  });
+  const removed = ctx.byokVault.remove(session.user.id, rawProvider);
+  return jsonResponse(
+    {
+      ok: true,
+      provider: rawProvider,
+      disconnected: removed.disconnected,
+      providers: removed.providers,
+      byokAllowed: access.allowed,
+    },
+    200,
+  );
 }
 
 function cipherPurpose(userId: string, provider: CloudConnectionProvider): string {
@@ -818,6 +940,10 @@ export function createCloudRoutes(deps: CloudRouteDeps): CloudRoutesHandler {
     db: deps.db,
     repos: deps.repos,
     cipher: deps.cipher,
+    byokVault: createByokKeyVault({
+      cipher: deps.cipher,
+      repo: deps.repos.cloudConnections,
+    }),
     supabaseVercelAdapter:
       deps.supabaseVercelAdapter ??
       createSupabaseVercelAdapter({
@@ -826,6 +952,7 @@ export function createCloudRoutes(deps: CloudRouteDeps): CloudRoutesHandler {
     demoAdapter: deps.demoAdapter ?? createDemoCloudAdapter(),
     elizaAdapter: deps.elizaAdapter ?? createElizaCloudAdapterStub(),
     resolveUserTier: deps.resolveUserTier ?? ((userId) => readUserTier(deps.db, userId)),
+    isLocalZeroKeyMode: deps.isLocalZeroKeyMode ?? defaultIsLocalZeroKeyMode,
   };
 
   return {
@@ -839,6 +966,20 @@ export function createCloudRoutes(deps: CloudRouteDeps): CloudRoutesHandler {
       try {
         if (url.pathname === "/api/cloud/status" && method === "GET") {
           return handleCloudStatus(ctx, url, session);
+        }
+
+        if (url.pathname === "/api/cloud/byok" && method === "GET") {
+          return handleByokList(ctx, session);
+        }
+
+        if (url.pathname === "/api/cloud/byok" && method === "POST") {
+          return await handleByokUpsert(ctx, request, session);
+        }
+
+        const byokDeleteMatch = /^\/api\/cloud\/byok\/([^/]+)$/.exec(url.pathname);
+        if (byokDeleteMatch && method === "DELETE") {
+          const providerParam = decodeURIComponent(byokDeleteMatch[1] ?? "");
+          return handleByokDelete(ctx, session, providerParam);
         }
 
         if (url.pathname === "/api/cloud/supabase/connect" && method === "POST") {

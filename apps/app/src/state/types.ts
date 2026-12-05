@@ -2,6 +2,7 @@ import type {
   AuthMeResponse,
   BillingSummaryResponse,
   BuildSuggestion,
+  ByokProvider,
   ChatFileAction,
   ChatMessage,
   ChatShellAction,
@@ -21,6 +22,7 @@ import type {
   VivariTerminalChunk,
   Workspace,
 } from "@repo/contracts";
+import type { ApiHealthResponse, ByokProviderStatus } from "../api/client.ts";
 import type { VivariStudioController } from "../vivari/bridge.ts";
 
 export type ThemePreference = "system" | "light" | "dark";
@@ -59,6 +61,13 @@ export interface CloudDeployState {
   readonly busy: boolean;
 }
 
+export interface ByokState {
+  readonly providers: readonly ByokProviderStatus[];
+  readonly byokAllowed: boolean;
+  readonly preferredProvider: ByokProvider | null;
+  readonly busy: boolean;
+}
+
 export interface PlatformSnapshot {
   readonly initialized: boolean;
   readonly busyAuth: boolean;
@@ -86,6 +95,8 @@ export interface PlatformSnapshot {
   readonly autoRepair: AutoRepairState;
   readonly billing: BillingSummaryResponse | null;
   readonly quotaBlocked: QuotaExceededPayload | null;
+  readonly health: ApiHealthResponse | null;
+  readonly byok: ByokState;
   readonly cloud: CloudDeployState;
   readonly openModal: ModalKind;
   readonly theme: ThemePreference;
@@ -138,6 +149,10 @@ export interface PlatformStore {
   readonly checkoutTopUp: (packId: TopUpPackId) => Promise<void>;
   readonly openBillingPortal: () => Promise<void>;
   readonly refreshCloud: () => Promise<void>;
+  readonly refreshByok: () => Promise<void>;
+  readonly saveByokKey: (provider: ByokProvider, apiKey: string, label?: string) => Promise<void>;
+  readonly deleteByokKey: (provider: ByokProvider) => Promise<void>;
+  readonly setPreferredByokProvider: (provider: ByokProvider | null) => void;
   readonly connectSupabase: (token: string) => Promise<void>;
   readonly disconnectSupabase: () => Promise<void>;
   readonly provisionSupabase: (name: string, region: string) => Promise<void>;
@@ -163,6 +178,18 @@ export const DEFAULT_CONTEXT: ContextProfileResponse = {
   sourceMode: null,
   profile: null,
   suggestions: [],
+};
+
+export const DEFAULT_BYOK: ByokState = {
+  providers: [
+    { provider: "openrouter", connected: false, accountLabel: null, updatedAt: null },
+    { provider: "anthropic", connected: false, accountLabel: null, updatedAt: null },
+    { provider: "openai", connected: false, accountLabel: null, updatedAt: null },
+    { provider: "gemini", connected: false, accountLabel: null, updatedAt: null },
+  ],
+  byokAllowed: false,
+  preferredProvider: null,
+  busy: false,
 };
 
 export const DEFAULT_CLOUD: CloudDeployState = {

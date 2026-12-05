@@ -1,0 +1,1 @@
+{"name":"bolt-vivari-smoke","private":true,"type":"module","scripts":{"dev":"vite --host 0.0.0.0 --port 4177 --strictPort"},"devDependencies":{"@napi-rs/wasm-runtime":"1.2.5","@rolldown/binding-wasm32-wasi":"1.0.2","vite":"8.0.14"}}

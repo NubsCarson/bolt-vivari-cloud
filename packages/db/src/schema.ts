@@ -180,7 +180,9 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
 export const SCHEMA_SQL = `${SCHEMA_STATEMENTS.join(";\n")};\n`;
 
 export function applySchema(db: DbStore): void {
-  db.exec(SCHEMA_SQL);
+  for (const statement of SCHEMA_STATEMENTS) {
+    db.exec(statement);
+  }
 }
 
 export async function applyAsyncSchema(db: AsyncDbStore): Promise<void> {

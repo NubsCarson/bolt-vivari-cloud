@@ -7,6 +7,25 @@ export const SUPPORTED_CLOUD_ADAPTERS: readonly CloudAdapterId[] = [
 ];
 
 export {
+  BYOK_PROVIDERS,
+  byokCipherPurpose,
+  checkByokApiKeyFormat,
+  createByokKeyVault,
+  evaluateByokAccess,
+  formatByokAccountLabel,
+  isByokProvider,
+  maskByokKeyHint,
+  toByokConnectionProvider,
+  type ByokAccessDecision,
+  type ByokCipherLike,
+  type ByokConnectionProvider,
+  type ByokConnectionRepoLike,
+  type ByokKeyCheckResult,
+  type ByokKeyVault,
+  type ByokProviderStatus,
+} from "./byok.ts";
+
+export {
   CloudIntegrationError,
   combineAbortSignals,
   waitForDelay,

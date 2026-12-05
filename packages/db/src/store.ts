@@ -1,6 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { applySchema } from "./schema.ts";
 
 export type SqlParam = string | number | null | Uint8Array;
@@ -58,22 +55,63 @@ export interface NodeSqliteOptions {
   readonly applyMigrations?: boolean;
 }
 
-function normalizeRow<Row extends Record<string, unknown>>(row: unknown): Row {
-  return { ...(row as Row) };
+interface NodeSqliteStatementLike {
+  all(...params: readonly SqlParam[]): readonly unknown[];
+  get(...params: readonly SqlParam[]): unknown;
+  run(...params: readonly SqlParam[]): {
+    readonly changes: number | bigint;
+    readonly lastInsertRowid: number | bigint;
+  };
 }
 
-function toSqlInputs(params?: readonly SqlParam[]): SQLInputValue[] {
-  return params ? [...params] : [];
+interface NodeSqliteDatabaseLike {
+  exec(sql: string): void;
+  prepare(sql: string): NodeSqliteStatementLike;
+  close(): void;
+}
+
+interface NodeSqliteModuleLike {
+  readonly DatabaseSync: new (location: string) => NodeSqliteDatabaseLike;
+}
+
+interface NodeFsModuleLike {
+  mkdirSync(target: string, options: { readonly recursive: boolean }): void;
+}
+
+interface NodePathModuleLike {
+  dirname(target: string): string;
+  resolve(target: string): string;
+}
+
+function getBuiltin<T>(name: string): T | undefined {
+  const proc = globalThis.process as unknown as {
+    readonly getBuiltinModule?: (moduleName: string) => unknown;
+  };
+  return typeof proc.getBuiltinModule === "function"
+    ? (proc.getBuiltinModule(name) as T | undefined)
+    : undefined;
+}
+
+function normalizeRow<Row extends Record<string, unknown>>(row: unknown): Row {
+  return { ...(row as Row) };
 }
 
 export function createNodeSqliteDbStore(
   dbPath = ":memory:",
   options: NodeSqliteOptions = {},
 ): DbStore {
-  if (dbPath !== ":memory:") {
-    fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
+  const sqliteMod = getBuiltin<NodeSqliteModuleLike>("node:sqlite");
+  if (!sqliteMod?.DatabaseSync) {
+    throw new Error("node:sqlite is unavailable in this runtime; use createDurableObjectSqlDbStore or createD1DbStore");
   }
-  const database = new DatabaseSync(dbPath);
+  if (dbPath !== ":memory:") {
+    const fsMod = getBuiltin<NodeFsModuleLike>("node:fs");
+    const pathMod = getBuiltin<NodePathModuleLike>("node:path");
+    if (fsMod && pathMod) {
+      fsMod.mkdirSync(pathMod.dirname(pathMod.resolve(dbPath)), { recursive: true });
+    }
+  }
+  const database = new sqliteMod.DatabaseSync(dbPath);
   database.exec("PRAGMA foreign_keys = ON;");
   if (dbPath !== ":memory:") {
     database.exec("PRAGMA journal_mode = WAL;");
@@ -85,7 +123,7 @@ export function createNodeSqliteDbStore(
     params?: readonly SqlParam[],
   ): readonly Row[] => {
     const stmt = database.prepare(sql);
-    const rows = stmt.all(...toSqlInputs(params));
+    const rows = stmt.all(...(params ?? []));
     return rows.map((row) => normalizeRow<Row>(row));
   };
 
@@ -94,13 +132,13 @@ export function createNodeSqliteDbStore(
     params?: readonly SqlParam[],
   ): Row | undefined => {
     const stmt = database.prepare(sql);
-    const row = stmt.get(...toSqlInputs(params));
+    const row = stmt.get(...(params ?? []));
     return row === undefined ? undefined : normalizeRow<Row>(row);
   };
 
   const run = (sql: string, params?: readonly SqlParam[]): DbRunResult => {
     const stmt = database.prepare(sql);
-    const result = stmt.run(...toSqlInputs(params));
+    const result = stmt.run(...(params ?? []));
     return {
       changes: Number(result.changes),
       lastInsertRowid: result.lastInsertRowid,
