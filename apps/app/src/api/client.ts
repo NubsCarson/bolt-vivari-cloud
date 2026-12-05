@@ -1,5 +1,6 @@
 import type {
   ApplyMigrationsResult,
+  ApproveOperatorTaskRequest,
   AuthMeResponse,
   BillingPortalResponse,
   BillingSummaryResponse,
@@ -9,22 +10,48 @@ import type {
   CheckoutResponse,
   CloudConnectionSummary,
   ContextProfileResponse,
+  CreateOperatorGoalRequest,
   CreateWorkspaceInput,
   DatabaseBinding,
   DatabaseSummary,
   DeployWorkspaceResult,
   DeploymentEvent,
+  GenerateGtmPlaybookRequest,
+  GtmArtifact,
+  GtmArtifactStatus,
+  GtmPlaybook,
+  InjectStripePaywallRequest,
+  InjectViralGrowthRequest,
+  OperatorGoal,
+  PortfolioAppMetrics,
+  PortfolioSummaryResponse,
   ProvisionDatabaseOptions,
   QuotaExceededPayload,
   RepairTurnRequest,
   SqlMigrationInput,
+  StepOperatorGoalRequest,
+  StripePaywallInjectionResult,
   UpdateContextProfileInput,
+  UpdateGrowthConfigRequest,
+  UpsertTractionWeekRequest,
+  ViralInjectionResult,
   Workspace,
   WorkspaceDetailResponse,
+  WorkspaceGrowthConfigRecord,
+  WorkspaceGrowthOverviewResponse,
   WorkspaceSnapshot,
   WorkspaceSnapshotPayload,
   WorkspaceSseEvent,
 } from "@repo/contracts";
+
+export interface GenerateGtmPlaybookResponse {
+  readonly playbook: GtmPlaybook;
+  readonly artifacts: readonly GtmArtifact[];
+}
+
+export interface UpsertTractionWeekResponse {
+  readonly metrics: PortfolioAppMetrics;
+}
 
 export interface CloudStatusResponse {
   readonly connections: readonly CloudConnectionSummary[];
@@ -124,6 +151,46 @@ export interface PlatformApiClient {
     readonly env: Readonly<Record<string, string>>;
   }): Promise<DeployWorkspaceResult>;
   streamVercelDeployment(deployId: string, signal?: AbortSignal): AsyncIterable<DeploymentEvent>;
+  getPortfolioSummary?(): Promise<PortfolioSummaryResponse>;
+  getWorkspaceGrowth?(workspaceId: string): Promise<WorkspaceGrowthOverviewResponse>;
+  updateGrowthConfig?(
+    workspaceId: string,
+    input: UpdateGrowthConfigRequest,
+  ): Promise<WorkspaceGrowthConfigRecord>;
+  injectViralGrowth?(
+    workspaceId: string,
+    input: InjectViralGrowthRequest,
+  ): Promise<ViralInjectionResult>;
+  injectStripePaywall?(
+    workspaceId: string,
+    input: InjectStripePaywallRequest,
+  ): Promise<StripePaywallInjectionResult>;
+  generateGtmPlaybook?(
+    workspaceId: string,
+    input: GenerateGtmPlaybookRequest,
+  ): Promise<GenerateGtmPlaybookResponse>;
+  updateGtmArtifactStatus?(
+    workspaceId: string,
+    artifactId: string,
+    status: GtmArtifactStatus,
+  ): Promise<GtmArtifact>;
+  upsertTractionWeek?(
+    workspaceId: string,
+    input: UpsertTractionWeekRequest,
+  ): Promise<UpsertTractionWeekResponse>;
+  createOperatorGoal?(
+    workspaceId: string,
+    input: CreateOperatorGoalRequest,
+  ): Promise<OperatorGoal>;
+  approveOperatorTask?(
+    workspaceId: string,
+    input: ApproveOperatorTaskRequest,
+  ): Promise<OperatorGoal>;
+  stepOperatorGoal?(
+    workspaceId: string,
+    goalId: string,
+    input?: StepOperatorGoalRequest,
+  ): Promise<OperatorGoal>;
 }
 
 async function parseJsonSafe(response: Response): Promise<unknown> {
@@ -218,6 +285,126 @@ async function* readSseStream<T>(
   } finally {
     reader.releaseLock();
   }
+}
+
+function createGrowthApiClient(fetchFn: typeof fetch): Pick<
+  Required<PlatformApiClient>,
+  | "getPortfolioSummary"
+  | "getWorkspaceGrowth"
+  | "updateGrowthConfig"
+  | "injectViralGrowth"
+  | "injectStripePaywall"
+  | "generateGtmPlaybook"
+  | "updateGtmArtifactStatus"
+  | "upsertTractionWeek"
+  | "createOperatorGoal"
+  | "approveOperatorTask"
+  | "stepOperatorGoal"
+> {
+  return {
+    getPortfolioSummary: () => requestJson<PortfolioSummaryResponse>(fetchFn, "/api/growth/portfolio"),
+    getWorkspaceGrowth: async (workspaceId) => {
+      const data = await requestJson<
+        WorkspaceGrowthOverviewResponse & { readonly goals?: readonly OperatorGoal[] }
+      >(fetchFn, `/api/workspaces/${encodeURIComponent(workspaceId)}/growth`);
+      return {
+        config: data.config,
+        metrics: data.metrics,
+        artifacts: data.artifacts ?? [],
+        goal: data.goal ?? data.goals?.[0] ?? null,
+        referralClickCount: data.referralClickCount ?? data.metrics.totalReferralClicks,
+      };
+    },
+    updateGrowthConfig: async (workspaceId, input) => {
+      const data = await requestJson<
+        WorkspaceGrowthConfigRecord | { readonly config: WorkspaceGrowthConfigRecord }
+      >(fetchFn, `/api/workspaces/${encodeURIComponent(workspaceId)}/growth/config`, {
+        method: "PATCH",
+        body: JSON.stringify(input),
+      });
+      return "config" in data ? data.config : data;
+    },
+    injectViralGrowth: async (workspaceId, input) => {
+      const data = await requestJson<
+        ViralInjectionResult | { readonly result: ViralInjectionResult }
+      >(fetchFn, `/api/workspaces/${encodeURIComponent(workspaceId)}/growth/inject-viral`, {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+      return "result" in data ? data.result : data;
+    },
+    injectStripePaywall: async (workspaceId, input) => {
+      const data = await requestJson<
+        StripePaywallInjectionResult | { readonly result: StripePaywallInjectionResult }
+      >(fetchFn, `/api/workspaces/${encodeURIComponent(workspaceId)}/growth/inject-stripe`, {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+      return "result" in data ? data.result : data;
+    },
+    generateGtmPlaybook: (workspaceId, input) =>
+      requestJson<GenerateGtmPlaybookResponse>(
+        fetchFn,
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/growth/playbook`,
+        {
+          method: "POST",
+          body: JSON.stringify(input),
+        },
+      ),
+    updateGtmArtifactStatus: async (workspaceId, artifactId, status) => {
+      const data = await requestJson<GtmArtifact | { readonly artifact: GtmArtifact }>(
+        fetchFn,
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/growth/artifacts/${encodeURIComponent(artifactId)}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ status }),
+        },
+      );
+      return "artifact" in data ? data.artifact : data;
+    },
+    upsertTractionWeek: async (workspaceId, input) => {
+      const data = await requestJson<
+        UpsertTractionWeekResponse | PortfolioAppMetrics
+      >(fetchFn, `/api/workspaces/${encodeURIComponent(workspaceId)}/growth/traction`, {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+      return "metrics" in data ? data : { metrics: data };
+    },
+    createOperatorGoal: async (workspaceId, input) => {
+      const data = await requestJson<OperatorGoal | { readonly goal: OperatorGoal }>(
+        fetchFn,
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/goals`,
+        {
+          method: "POST",
+          body: JSON.stringify(input),
+        },
+      );
+      return "goal" in data ? data.goal : data;
+    },
+    approveOperatorTask: async (workspaceId, input) => {
+      const data = await requestJson<OperatorGoal | { readonly goal: OperatorGoal }>(
+        fetchFn,
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/goals/${encodeURIComponent(input.goalId)}/approve`,
+        {
+          method: "POST",
+          body: JSON.stringify(input),
+        },
+      );
+      return "goal" in data ? data.goal : data;
+    },
+    stepOperatorGoal: async (workspaceId, goalId, input) => {
+      const data = await requestJson<OperatorGoal | { readonly goal: OperatorGoal }>(
+        fetchFn,
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/goals/${encodeURIComponent(goalId)}/step`,
+        {
+          method: "POST",
+          body: JSON.stringify({ goalId, ...input }),
+        },
+      );
+      return "goal" in data ? data.goal : data;
+    },
+  };
 }
 
 export function createPlatformApiClient(fetchFn: typeof fetch = fetch): PlatformApiClient {
@@ -388,5 +575,6 @@ export function createPlatformApiClient(fetchFn: typeof fetch = fetch): Platform
         `/api/cloud/vercel/deployments/${encodeURIComponent(deployId)}/events`,
         { method: "GET", signal },
       ),
+    ...createGrowthApiClient(fetchFn),
   };
 }

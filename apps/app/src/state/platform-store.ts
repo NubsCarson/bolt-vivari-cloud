@@ -12,15 +12,18 @@ import {
 } from "../vivari/bridge.ts";
 import { createChatAndRepairActions } from "./chat-actions.ts";
 import { createCloudAndBillingActions } from "./cloud-billing-actions.ts";
+import { createGrowthActions } from "./growth-actions.ts";
 import {
   DEFAULT_AUTH,
   DEFAULT_BYOK,
   DEFAULT_CLOUD,
   DEFAULT_CONTEXT,
+  DEFAULT_GROWTH,
   DEFAULT_REPAIR,
   type PlatformSnapshot,
   type PlatformStore,
   type StoreKernel,
+  type StudioTab,
   type ThemePreference,
 } from "./types.ts";
 
@@ -28,6 +31,7 @@ export type {
   AutoRepairState,
   ByokState,
   CloudDeployState,
+  GrowthState,
   LaneSelection,
   ModalKind,
   PlatformSnapshot,
@@ -142,6 +146,7 @@ function createInitialSnapshot(): PlatformSnapshot {
     health: null,
     byok: DEFAULT_BYOK,
     cloud: DEFAULT_CLOUD,
+    growth: DEFAULT_GROWTH,
     openModal: null,
     theme: initialTheme,
     resolvedTheme: applyThemeToDocument(initialTheme),
@@ -242,19 +247,22 @@ async function fetchAuthenticatedData(
   getState: () => PlatformSnapshot,
   setState: (patch: Partial<PlatformSnapshot>) => void,
 ): Promise<void> {
-  const [contextResult, workspacesResult, billingResult, cloudResult, byokResult] = await Promise.allSettled([
-    api.getContextProfile(),
-    api.listWorkspaces(),
-    api.getBillingSummary(),
-    api.getCloudStatus(),
-    api.getByokStatus(),
-  ]);
+  const [contextResult, workspacesResult, billingResult, cloudResult, byokResult, portfolioResult] =
+    await Promise.allSettled([
+      api.getContextProfile(),
+      api.listWorkspaces(),
+      api.getBillingSummary(),
+      api.getCloudStatus(),
+      api.getByokStatus(),
+      api.getPortfolioSummary ? api.getPortfolioSummary() : Promise.resolve(null),
+    ]);
   const cur = getState();
   const nextContext = contextResult.status === "fulfilled" ? contextResult.value : DEFAULT_CONTEXT;
   const nextWorkspaces = workspacesResult.status === "fulfilled" ? workspacesResult.value : [];
   const nextBilling = billingResult.status === "fulfilled" ? billingResult.value : null;
   const nextCloudStatus = cloudResult.status === "fulfilled" ? cloudResult.value : null;
   const nextByok = byokResult.status === "fulfilled" ? byokResult.value : null;
+  const nextPortfolio = portfolioResult.status === "fulfilled" ? portfolioResult.value : cur.growth.portfolio;
   setState({
     context: nextContext,
     workspaces: nextWorkspaces,
@@ -266,6 +274,7 @@ async function fetchAuthenticatedData(
     cloud: nextCloudStatus
       ? { ...cur.cloud, connections: nextCloudStatus.connections, demoMode: nextCloudStatus.demoMode }
       : cur.cloud,
+    growth: { ...cur.growth, portfolio: nextPortfolio },
     viewState: cur.route.kind === "home" ? deriveHomeViewState(cur.auth, nextContext) : cur.viewState,
   });
 }
@@ -354,6 +363,43 @@ function syncControllerSnapshot(
   }
 }
 
+async function openWorkspaceFlow(
+  api: PlatformApiClient,
+  kernel: StoreKernel,
+  workspaceId: string,
+  refreshWorkspaceGrowth: (id?: string) => Promise<void>,
+  initialTab?: StudioTab,
+): Promise<void> {
+  kernel.transitionToStudio(workspaceId, "STUDIO_BOOTING");
+  kernel.setState({
+    autoRepair: DEFAULT_REPAIR,
+    ...(initialTab ? { activeTab: initialTab } : {}),
+  });
+  try {
+    const [detail, snapshot] = await Promise.all([
+      api.getWorkspace(workspaceId),
+      api.getLatestSnapshot(workspaceId),
+    ]);
+    const controller = await kernel.ensureStudioController();
+    if (snapshot && Object.keys(snapshot.files).length > 0) await controller.mountFiles(snapshot.files);
+    const files = snapshot?.files ?? kernel.getState().files;
+    kernel.setState({
+      activeWorkspace: detail.workspace,
+      messages: detail.messages,
+      files,
+      fileTree: buildLocalFileTree(files),
+      selectedFilePath: Object.keys(files)[0] ?? null,
+      viewState: "STUDIO_READY",
+    });
+    void refreshWorkspaceGrowth(workspaceId);
+  } catch (err) {
+    kernel.setState({
+      urgentAlert: err instanceof Error ? err.message : "Could not open workspace.",
+      viewState: "STUDIO_READY",
+    });
+  }
+}
+
 export function createPlatformStore(
   api: PlatformApiClient = createPlatformApiClient(),
   options?: { readonly autoHydrate?: boolean; readonly controllerFactory?: () => VivariStudioController },
@@ -437,36 +483,16 @@ export function createPlatformStore(
     },
   };
 
-  const chatActions = createChatAndRepairActions(api, kernel);
+  const growthActions = createGrowthActions(api, kernel);
+  const chatActions = createChatAndRepairActions(api, kernel, growthActions.submitGoal);
   const cloudBillingActions = createCloudAndBillingActions(api, kernel);
   const contextActions = createContextActions(api, () => state, setState);
 
-  const openWorkspace = async (workspaceId: string): Promise<void> => {
-    transitionToStudio(workspaceId, "STUDIO_BOOTING");
-    setState({ autoRepair: DEFAULT_REPAIR });
-    try {
-      const [detail, snapshot] = await Promise.all([
-        api.getWorkspace(workspaceId),
-        api.getLatestSnapshot(workspaceId),
-      ]);
-      const controller = await ensureStudioController();
-      if (snapshot && Object.keys(snapshot.files).length > 0) await controller.mountFiles(snapshot.files);
-      const files = snapshot?.files ?? state.files;
-      setState({
-        activeWorkspace: detail.workspace,
-        messages: detail.messages,
-        files,
-        fileTree: buildLocalFileTree(files),
-        selectedFilePath: Object.keys(files)[0] ?? null,
-        viewState: "STUDIO_READY",
-      });
-    } catch (err) {
-      setState({
-        urgentAlert: err instanceof Error ? err.message : "Could not open workspace.",
-        viewState: "STUDIO_READY",
-      });
-    }
-  };
+  const openWorkspace = (workspaceId: string) =>
+    openWorkspaceFlow(api, kernel, workspaceId, growthActions.refreshWorkspaceGrowth);
+
+  const openWorkspaceTab = (workspaceId: string, tab: StudioTab) =>
+    openWorkspaceFlow(api, kernel, workspaceId, growthActions.refreshWorkspaceGrowth, tab);
 
   const hydrate = async (): Promise<void> => {
     try {
@@ -536,6 +562,7 @@ export function createPlatformStore(
     setActiveTab: (tab) => {
       setState({ activeTab: tab });
       if (tab === "cloud") void cloudBillingActions.refreshCloud();
+      if (tab === "launch" || tab === "eliza_ceo") void growthActions.refreshWorkspaceGrowth();
     },
     setPreviewViewport: (viewport) => setState({ previewViewport: viewport }),
     selectFile: (filePath) => {
@@ -571,8 +598,10 @@ export function createPlatformStore(
           announcement: "Returned to chat home.",
         });
       }, "home-heading");
+      void growthActions.refreshPortfolio();
     },
     openWorkspace,
+    openWorkspaceTab,
     attachPreviewIframe: (frame) => {
       attachedIframe = frame;
       detachIframeFromController?.();
@@ -595,5 +624,6 @@ export function createPlatformStore(
     ...contextActions,
     ...chatActions,
     ...cloudBillingActions,
+    ...growthActions,
   };
 }

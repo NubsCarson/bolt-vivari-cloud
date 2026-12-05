@@ -47,6 +47,7 @@ import { createBillingRoutes } from "./routes/billing.ts";
 import { createChatRoutes } from "./routes/chat.ts";
 import { createCloudRoutes } from "./routes/cloud.ts";
 import { createContextRoutes } from "./routes/context.ts";
+import { createGrowthRoutes, seedDemoPortfolioForUser } from "./routes/growth.ts";
 import { createWorkspaceRoutes } from "./routes/workspaces.ts";
 
 export const API_DEFAULT_PORT = 4325;
@@ -185,6 +186,29 @@ function finalizeResponse(request: Request, response: Response): Response {
       headers,
     });
   }
+  if (pathname.startsWith("/api/growth/og/")) {
+    const headers = new Headers(response.headers);
+    headers.set("x-content-type-options", "nosniff");
+    headers.set("referrer-policy", "strict-origin-when-cross-origin");
+    if (!headers.has("cross-origin-resource-policy")) {
+      headers.set("cross-origin-resource-policy", "cross-origin");
+    }
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  }
+  if (pathname.startsWith("/api/growth/ref/")) {
+    const headers = new Headers(response.headers);
+    headers.set("x-content-type-options", "nosniff");
+    headers.set("referrer-policy", "strict-origin-when-cross-origin");
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  }
   return applySecurityHeaders(response, {
     allowSameOriginResource: pathname === "/api/auth/avatar",
   });
@@ -249,6 +273,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
       if (repos.buildSuggestions.listByUserId(userId).length === 0) {
         repos.buildSuggestions.replaceForUser(userId, profile.id, DEMO_MAYA_LIN_SUGGESTIONS);
       }
+      seedDemoPortfolioForUser(repos, userId, profile.profile);
     },
     ...(fetchImpl ? { fetchImpl } : {}),
   });
@@ -273,6 +298,12 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
     demoAdapter: demoCloudAdapter,
     elizaAdapter: elizaCloudAdapter,
     resolveUserTier: resolveTier,
+  });
+
+  const growthRoutes = createGrowthRoutes({
+    repos,
+    appBaseUrl,
+    gatewayConfig,
   });
 
   const contextRoutes = createContextRoutes({
@@ -380,6 +411,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
   ): Promise<Response | null> {
     const handlers = [
       () => chatRoutes.handle(request, session),
+      () => growthRoutes.handle(request, session),
       () => workspaceRoutes.handle(request, session),
       () => contextRoutes.handle(request, session),
       () => billingRoutes.handle(request, session),
@@ -417,6 +449,11 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
           return finalizeResponse(request, jsonResponse({ error: "Method not allowed" }, 405));
         }
         return finalizeResponse(request, await billingRoutes.handleWebhook(request));
+      }
+
+      const publicGrowthResponse = growthRoutes.handlePublic(request);
+      if (publicGrowthResponse) {
+        return finalizeResponse(request, publicGrowthResponse);
       }
 
       const authResponse = await authRoutes.handle(request);

@@ -55,3 +55,18 @@ export {
   type CreateAgentRuntimeAdapterOptions,
   type GatewayEnvMap,
 } from "./factory.ts";
+export {
+  approveOperatorTask,
+  buildInvestorDossierAndPitchScript,
+  decomposeCompanyGoal,
+  generateGtmPlaybook,
+  stepGoalEmulator,
+  type ApproveOperatorTaskOptions,
+  type BuildInvestorDossierInput,
+  type DecomposeCompanyGoalInput,
+  type GenerateGtmPlaybookInput,
+  type GenerateGtmPlaybookResult,
+  type InvestorDossierAndPitchResult,
+  type InvestorMetricsSnapshot,
+  type StepGoalEmulatorOptions,
+} from "./growth-planner.ts";

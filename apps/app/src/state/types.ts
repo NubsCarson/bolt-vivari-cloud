@@ -11,23 +11,36 @@ import type {
   DatabaseBinding,
   DatabaseSummary,
   DeploymentStatus,
+  GenerateGtmPlaybookRequest,
+  GtmArtifactStatus,
+  GtmPlaybook,
+  InjectStripePaywallRequest,
+  InjectViralGrowthRequest,
   ModelLane,
+  OperatorExecutionMode,
+  PortfolioSummaryResponse,
   QuotaExceededPayload,
   SqlMigrationInput,
+  StepOperatorGoalRequest,
+  StripePaywallInjectionResult,
   StudioViewState,
   SubscriptionTier,
   TopUpPackId,
+  UpdateGrowthConfigRequest,
+  UpsertTractionWeekRequest,
+  ViralInjectionResult,
   VivariFileNode,
   VivariPreviewState,
   VivariTerminalChunk,
   Workspace,
+  WorkspaceGrowthOverviewResponse,
 } from "@repo/contracts";
 import type { ApiHealthResponse, ByokProviderStatus } from "../api/client.ts";
 import type { VivariStudioController } from "../vivari/bridge.ts";
 
 export type ThemePreference = "system" | "light" | "dark";
 export type LaneSelection = "auto" | ModelLane;
-export type StudioTab = "preview" | "code" | "terminal" | "cloud";
+export type StudioTab = "preview" | "code" | "terminal" | "cloud" | "launch" | "eliza_ceo";
 export type PreviewViewport = "desktop" | "tablet" | "mobile";
 export type ModalKind = "billing" | "privacy" | "cloud" | null;
 
@@ -68,6 +81,17 @@ export interface ByokState {
   readonly busy: boolean;
 }
 
+export interface GrowthState {
+  readonly portfolio: PortfolioSummaryResponse | null;
+  readonly overview: WorkspaceGrowthOverviewResponse | null;
+  readonly lastPlaybook: GtmPlaybook | null;
+  readonly lastViralResult: ViralInjectionResult | null;
+  readonly lastStripeResult: StripePaywallInjectionResult | null;
+  readonly ogRefreshNonce: number;
+  readonly busy: boolean;
+  readonly busyGoal: boolean;
+}
+
 export interface PlatformSnapshot {
   readonly initialized: boolean;
   readonly busyAuth: boolean;
@@ -98,6 +122,7 @@ export interface PlatformSnapshot {
   readonly health: ApiHealthResponse | null;
   readonly byok: ByokState;
   readonly cloud: CloudDeployState;
+  readonly growth: GrowthState;
   readonly openModal: ModalKind;
   readonly theme: ThemePreference;
   readonly resolvedTheme: "light" | "dark";
@@ -137,6 +162,7 @@ export interface PlatformStore {
   readonly clearAlert: () => void;
   readonly returnHome: () => void;
   readonly openWorkspace: (workspaceId: string) => Promise<void>;
+  readonly openWorkspaceTab: (workspaceId: string, tab: StudioTab) => Promise<void>;
   readonly launchSuggestion: (suggestion: BuildSuggestion) => Promise<void>;
   readonly sendPrompt: (prompt: string, forceStudio?: boolean) => Promise<void>;
   readonly stopStreaming: () => void;
@@ -162,6 +188,21 @@ export interface PlatformStore {
   readonly disconnectVercel: () => Promise<void>;
   readonly deployToVercel: (projectName: string) => Promise<void>;
   readonly reportPreviewCrash: (message: string) => void;
+  readonly refreshPortfolio: () => Promise<void>;
+  readonly refreshWorkspaceGrowth: (workspaceId?: string) => Promise<void>;
+  readonly updateGrowthConfig: (input: UpdateGrowthConfigRequest) => Promise<void>;
+  readonly injectViralGrowth: (input?: InjectViralGrowthRequest) => Promise<void>;
+  readonly injectStripePaywall: (input: InjectStripePaywallRequest) => Promise<void>;
+  readonly generateGtmPlaybook: (input?: GenerateGtmPlaybookRequest) => Promise<void>;
+  readonly updateGtmArtifactStatus: (artifactId: string, status: GtmArtifactStatus) => Promise<void>;
+  readonly upsertTractionWeek: (input: UpsertTractionWeekRequest) => Promise<void>;
+  readonly submitGoal: (goalText: string, executionMode?: OperatorExecutionMode) => Promise<void>;
+  readonly approveOperatorTask: (
+    goalId: string,
+    taskId: string,
+    decision: "approve" | "skip",
+  ) => Promise<void>;
+  readonly stepOperatorGoal: (goalId: string, input?: StepOperatorGoalRequest) => Promise<void>;
 }
 
 export const DEFAULT_AUTH: AuthMeResponse = {
@@ -212,4 +253,15 @@ export const DEFAULT_REPAIR: AutoRepairState = {
   maxAttempts: 3,
   diagnosis: null,
   manualError: null,
+};
+
+export const DEFAULT_GROWTH: GrowthState = {
+  portfolio: null,
+  overview: null,
+  lastPlaybook: null,
+  lastViralResult: null,
+  lastStripeResult: null,
+  ogRefreshNonce: 0,
+  busy: false,
+  busyGoal: false,
 };

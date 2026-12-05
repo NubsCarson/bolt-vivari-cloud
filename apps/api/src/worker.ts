@@ -216,7 +216,17 @@ export default {
     if (url.pathname.startsWith("/api/")) {
       const id = env.BOLT_STATE.idFromName("primary");
       const stub = env.BOLT_STATE.get(id);
-      return await stub.fetch(request);
+      const apiResponse = await stub.fetch(request);
+      if (url.pathname.startsWith("/api/growth/og/")) {
+        const headers = new Headers(apiResponse.headers);
+        headers.set("cross-origin-resource-policy", "cross-origin");
+        return new Response(apiResponse.body, {
+          status: apiResponse.status,
+          statusText: apiResponse.statusText,
+          headers,
+        });
+      }
+      return apiResponse;
     }
 
     if (!env.ASSETS) {

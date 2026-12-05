@@ -28,6 +28,7 @@ import type {
   WorkspaceRuntimeAdapterId,
   WorkspaceSnapshot,
 } from "@repo/contracts";
+import { createGrowthRepositories, DEMO_PORTFOLIO_TEMPLATE_ID } from "./growth-repositories.ts";
 import type { DbStore } from "./store.ts";
 
 interface UserRow extends Record<string, unknown> {
@@ -544,8 +545,8 @@ function createWorkspacesRepos(db: DbStore) {
     },
     countByUserId(userId: string): number {
       const row = db.queryOne<{ readonly total: number }>(
-        "SELECT COUNT(*) AS total FROM workspaces WHERE user_id = ?",
-        [userId],
+        "SELECT COUNT(*) AS total FROM workspaces WHERE user_id = ? AND (template_id IS NULL OR template_id != ?)",
+        [userId, DEMO_PORTFOLIO_TEMPLATE_ID],
       );
       return row?.total ?? 0;
     },
@@ -890,6 +891,7 @@ export function createDbRepositories(db: DbStore) {
   const { contextProfiles, buildSuggestions } = createContextRepos(db);
   const { workspaces, chatMessages, snapshots } = createWorkspacesRepos(db);
   const { cloudConnections, deployments } = createCloudRepos(db);
+  const growth = createGrowthRepositories(db);
 
   return {
     users,
@@ -902,6 +904,7 @@ export function createDbRepositories(db: DbStore) {
     snapshots,
     cloudConnections,
     deployments,
+    growth,
   };
 }
 

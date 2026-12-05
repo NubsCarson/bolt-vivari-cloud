@@ -6,6 +6,20 @@ export {
   type DurableObjectSqlStorageLike,
   type DurableObjectStorageLike,
 } from "./durable-object.ts";
+export {
+  buildDefaultGrowthConfig,
+  buildDefaultReferralCode,
+  buildPortfolioSummary,
+  computePortfolioAppMetrics,
+  createGrowthRepositories,
+  DEMO_PORTFOLIO_TEMPLATE_ID,
+  DOUBLING_TARGET_WEEKS,
+  type CreateGtmArtifactInput,
+  type GrowthRepositories,
+  type PortfolioMetricsOptions,
+  type UpsertGrowthConfigInput,
+  type UpsertTractionWeekInput,
+} from "./growth-repositories.ts";
 export { createDbRepositories, type DbRepositories } from "./repositories.ts";
 export {
   applyAsyncSchema,

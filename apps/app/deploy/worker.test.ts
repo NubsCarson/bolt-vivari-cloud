@@ -194,6 +194,40 @@ test(
     expect(meBody.authenticated).toBe(true);
     expect(meBody.user?.email).toBe("maya.lin@northstarstudio.demo");
 
+    const portfolioRes = yield* Effect.promise(() =>
+      fetch(`${base}/api/growth/portfolio`, {
+        headers: { cookie: sessionCookie },
+      }),
+    );
+    expect(portfolioRes.status).toBe(200);
+    const portfolioBody = (yield* Effect.promise(() => portfolioRes.json())) as {
+      readonly breakoutAppId: string | null;
+      readonly raiseReadyCount: number;
+      readonly apps: readonly { readonly workspaceId: string; readonly title: string }[];
+    };
+    expect(portfolioBody.apps.length).toBeGreaterThanOrEqual(3);
+    expect(portfolioBody.breakoutAppId).not.toBeNull();
+    expect(portfolioBody.raiseReadyCount).toBeGreaterThanOrEqual(1);
+
+    const ogRes = yield* Effect.promise(() =>
+      fetch(`${base}/api/growth/og/${encodeURIComponent(portfolioBody.breakoutAppId ?? "")}.svg`),
+    );
+    expect(ogRes.status).toBe(200);
+    expect(ogRes.headers.get("content-type")).toContain("image/svg+xml");
+    expect(ogRes.headers.get("cross-origin-resource-policy")).toBe("cross-origin");
+    expect(ogRes.headers.get("cache-control")).toBe("public, max-age=300");
+    const ogSvg = yield* Effect.promise(() => ogRes.text());
+    expect(ogSvg).toContain("<svg");
+    expect(ogSvg).toContain("Friday Retainer");
+
+    const refRes = yield* Effect.promise(() =>
+      fetch(`${base}/api/growth/ref/${encodeURIComponent(portfolioBody.breakoutAppId ?? "")}?src=badge`, {
+        redirect: "manual",
+      }),
+    );
+    expect(refRes.status).toBe(302);
+    expect(refRes.headers.get("location")).toContain("ref=");
+
     const previewBridge = yield* Effect.promise(() =>
       httpRequestWithHost(url, "/__vv-bridge.html", "ws1.preview.bolt-vivari.test"),
     );

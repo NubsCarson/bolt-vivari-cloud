@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { Badge, Button, Card, CardFooter, CardTitle, Spinner } from "@repo/ui";
 import type { PlatformSnapshot, PlatformStore } from "../state/platform-store.ts";
+import { PortfolioPulseSection } from "./PortfolioPulseSection.tsx";
 import { PromptComposer } from "./PromptComposer.tsx";
 
 export interface ChatHomeProps {
@@ -78,7 +79,7 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
           lane={selectedLane}
           tier={tier}
           busy={busyChat}
-          placeholder="Ask anything or describe an app to build (e.g. 'Create a client invoice tracker with CSV export')..."
+          placeholder="Ask anything, describe an app to build, or run '/goal Get 500 users & prep YC'..."
           onLaneChange={(lane) => store.setLane(lane)}
           onSubmit={(prompt) => void store.sendPrompt(prompt, false)}
           onStop={() => store.stopStreaming()}
@@ -272,6 +273,8 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
           )}
         </section>
       )}
+
+      <PortfolioPulseSection snapshot={snapshot} store={store} />
     </main>
   );
 }

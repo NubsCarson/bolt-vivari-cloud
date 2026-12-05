@@ -1,6 +1,6 @@
 import type { AsyncDbStore, DbStore } from "./store.ts";
 
-export const DB_SCHEMA_VERSION = 1;
+export const DB_SCHEMA_VERSION = 2;
 
 export const SCHEMA_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS users (
@@ -175,6 +175,71 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
     updated_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_deployments_ws_created ON workspace_deployments (workspace_id, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS workspace_growth_configs (
+    workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    og_title TEXT NOT NULL,
+    og_tagline TEXT NOT NULL,
+    og_accent TEXT NOT NULL DEFAULT 'cobalt',
+    attribution_enabled INTEGER NOT NULL DEFAULT 1,
+    network_opt_in INTEGER NOT NULL DEFAULT 1,
+    referral_code TEXT NOT NULL,
+    stripe_price_usd REAL,
+    stripe_billing_mode TEXT,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_growth_configs_user ON workspace_growth_configs (user_id, updated_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS growth_traction_weeks (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    week_start_iso TEXT NOT NULL,
+    active_users INTEGER NOT NULL DEFAULT 0,
+    new_signups INTEGER NOT NULL DEFAULT 0,
+    referral_clicks INTEGER NOT NULL DEFAULT 0,
+    mrr_cents INTEGER NOT NULL DEFAULT 0,
+    notes TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    UNIQUE (workspace_id, week_start_iso)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_growth_traction_ws_week ON growth_traction_weeks (workspace_id, week_start_iso ASC)`,
+  `CREATE TABLE IF NOT EXISTS gtm_artifacts (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    content_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'draft',
+    approval_required INTEGER NOT NULL DEFAULT 1,
+    approved_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_gtm_artifacts_ws_created ON gtm_artifacts (workspace_id, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS operator_goals (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    goal_text TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    execution_mode TEXT NOT NULL DEFAULT 'emulator',
+    workstreams_json TEXT NOT NULL,
+    audit_log_json TEXT NOT NULL,
+    investor_dossier_json TEXT,
+    pitch_script_json TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_operator_goals_ws_updated ON operator_goals (workspace_id, updated_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS referral_events (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    referral_code TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'badge',
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_referral_events_ws_created ON referral_events (workspace_id, created_at DESC)`,
 ];
 
 export const SCHEMA_SQL = `${SCHEMA_STATEMENTS.join(";\n")};\n`;

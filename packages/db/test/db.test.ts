@@ -14,7 +14,7 @@ import {
 } from "../src/index.ts";
 
 describe("@repo/db", () => {
-  test("applies all 16 schema tables and runs typed repository CRUD + snapshot persistence", () => {
+  test("applies all 21 schema tables and runs typed repository CRUD + snapshot persistence", () => {
     const db = createNodeSqliteDbStore(":memory:");
     try {
       const tables = db
@@ -30,13 +30,18 @@ describe("@repo/db", () => {
         "credit_balances",
         "credit_holds",
         "credit_ledger",
+        "growth_traction_weeks",
+        "gtm_artifacts",
         "oauth_tokens",
+        "operator_goals",
+        "referral_events",
         "sessions",
         "snapshot_blobs",
         "stripe_events",
         "subscriptions",
         "users",
         "workspace_deployments",
+        "workspace_growth_configs",
         "workspace_snapshots",
         "workspaces",
       ]);

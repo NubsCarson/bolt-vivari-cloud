@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
+  Bot,
   CheckCircle2,
   Cloud,
   Code2,
@@ -11,6 +12,7 @@ import {
   FileCode2,
   Monitor,
   RefreshCw,
+  Rocket,
   Smartphone,
   Tablet,
   Terminal as TerminalIcon,
@@ -35,6 +37,8 @@ import type {
 } from "../state/platform-store.ts";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
 import { CloudPanel } from "./CloudPanel.tsx";
+import { ElizaCeoPanel } from "./ElizaCeoPanel.tsx";
+import { LaunchGtmPanel } from "./LaunchGtmPanel.tsx";
 import { PromptComposer } from "./PromptComposer.tsx";
 import { StudioCodeView } from "./StudioCodeView.tsx";
 import { StudioTerminalView } from "./StudioTerminalView.tsx";
@@ -225,7 +229,7 @@ function StudioChatRail({
           tier={tier}
           busy={busyChat}
           compact
-          placeholder="Describe a feature, fix, or design tweak..."
+          placeholder="Describe a feature, fix, or run '/goal <objective>' for Eliza CEO..."
           onLaneChange={(lane) => store.setLane(lane)}
           onSubmit={(prompt) => void store.sendPrompt(prompt, true)}
           onStop={() => store.stopStreaming()}
@@ -313,7 +317,7 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
   };
 
   return (
-    <main className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
+    <main className="flex min-h-0 flex-1 flex-col overflow-hidden lg:h-[calc(100dvh-3.5rem)] lg:flex-row">
       <StudioChatRail snapshot={snapshot} store={store} splitPercent={splitPercent} />
 
       <div
@@ -356,6 +360,14 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
               <TabsTrigger value="cloud">
                 <Cloud className="size-3.5" aria-hidden="true" />
                 <span>Cloud</span>
+              </TabsTrigger>
+              <TabsTrigger value="launch">
+                <Rocket className="size-3.5" aria-hidden="true" />
+                <span>Launch</span>
+              </TabsTrigger>
+              <TabsTrigger value="eliza_ceo">
+                <Bot className="size-3.5" aria-hidden="true" />
+                <span>Eliza CEO</span>
               </TabsTrigger>
             </TabsList>
 
@@ -444,6 +456,14 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
 
           <TabsContent value="cloud" className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-border bg-card p-4">
             <CloudPanel snapshot={snapshot} store={store} />
+          </TabsContent>
+
+          <TabsContent value="launch" className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-border bg-card p-4">
+            <LaunchGtmPanel snapshot={snapshot} store={store} />
+          </TabsContent>
+
+          <TabsContent value="eliza_ceo" className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-border bg-card p-4">
+            <ElizaCeoPanel snapshot={snapshot} store={store} />
           </TabsContent>
         </Tabs>
       </section>

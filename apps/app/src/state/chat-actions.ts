@@ -13,6 +13,8 @@ import { DEFAULT_REPAIR, type StoreKernel } from "./types.ts";
 const DEV_SERVER_CMD =
   /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|preview)\b|\b(?:vite|next\s+dev|astro\s+dev|nuxt\s+dev)\b/i;
 
+const GOAL_COMMAND_PATTERN = /^\/goal(?:\s+([\s\S]*))?$/i;
+
 function isDevServerCommand(command: string): boolean {
   return DEV_SERVER_CMD.test(command.trim());
 }
@@ -153,9 +155,16 @@ async function runPromptTurn(
   rawPrompt: string,
   forceStudio: boolean,
   setAbort: (abort: AbortController | null) => void,
+  onGoalCommand?: (goalText: string) => Promise<void>,
 ): Promise<void> {
   const prompt = rawPrompt.trim();
   if (!prompt || kernel.getState().busyChat) return;
+
+  const goalMatch = GOAL_COMMAND_PATTERN.exec(prompt);
+  if (goalMatch && onGoalCommand) {
+    await onGoalCommand(goalMatch[1]?.trim() ?? "");
+    return;
+  }
 
   try {
     if (!kernel.getState().auth.authenticated) {
@@ -328,7 +337,11 @@ async function runPromptTurn(
   }
 }
 
-export function createChatAndRepairActions(api: PlatformApiClient, kernel: StoreKernel) {
+export function createChatAndRepairActions(
+  api: PlatformApiClient,
+  kernel: StoreKernel,
+  onGoalCommand?: (goalText: string) => Promise<void>,
+) {
   let activeAbort: AbortController | null = null;
   const setAbort = (next: AbortController | null) => {
     activeAbort = next;
@@ -338,7 +351,7 @@ export function createChatAndRepairActions(api: PlatformApiClient, kernel: Store
     runAutoRepair(api, kernel, errorTrace, explicitAttempt);
 
   const sendPrompt = (rawPrompt: string, forceStudio = false) =>
-    runPromptTurn(api, kernel, rawPrompt, forceStudio, setAbort);
+    runPromptTurn(api, kernel, rawPrompt, forceStudio, setAbort, onGoalCommand);
 
   const launchSuggestion = async (suggestion: BuildSuggestion): Promise<void> => {
     try {
