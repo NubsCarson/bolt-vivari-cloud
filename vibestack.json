@@ -1,3 +1,30 @@
 {
-  "mode": "typescript"
+  "mode": "typescript",
+  "remote": {
+    "memoryGb": 6,
+    "commands": {
+      "check": {
+        "memoryGb": 12
+      },
+      "dev": {
+        "watch": true
+      },
+      "deploy": {
+        "local": true
+      }
+    },
+    "include": [
+      "**/.env",
+      "**/.env.*",
+      "**/.dev.vars"
+    ],
+    "outputs": [
+      "gen/**",
+      "**/gen/**"
+    ],
+    "lazyOutputs": [
+      "gen/traces/**",
+      "**/gen/traces/**"
+    ]
+  }
 }

@@ -1,0 +1,23 @@
+{
+  "name": "@repo/cloud-integrations",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@repo/contracts": "workspace:*",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vibestack": "https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz",
+    "vitest": "catalog:"
+  }
+}

@@ -296,7 +296,20 @@ describe("project CLI", () => {
     expect(parsed.ok).toBe(true);
     expect(parsed.command).toBe("status");
     expect(parsed.data.specs).toContain("spec/index.md");
-    expect(parsed.data.packages.map((pkg) => pkg.name)).toEqual(["@repo/app", "@repo/cli", "@repo/design-system", "@repo/ui"]);
+    expect(parsed.data.packages.map((pkg) => pkg.name)).toEqual([
+      "@repo/api",
+      "@repo/app",
+      "@repo/ai-gateway",
+      "@repo/billing",
+      "@repo/cli",
+      "@repo/cloud-integrations",
+      "@repo/context-engine",
+      "@repo/contracts",
+      "@repo/db",
+      "@repo/design-system",
+      "@repo/ui",
+      "@repo/vivari-studio",
+    ]);
 
     const filtered = createRecorder();
     expect(await runCli({ argv: ["status", "-p", "@repo/app", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: filtered.io })).toBe(0);
@@ -497,7 +510,7 @@ describe("project CLI", () => {
     const first = serving(args);
     try {
       const started = await firstReport(first) as { readonly data: { readonly urls: readonly [string, ...string[]] } };
-      expect(started).toMatchObject({ ok: true, command: "device", data: { app: "apps/app", reused: false, port: Number(port), urls: [`http://127.0.0.1:${port}/`], forwarded: [{ serial: "PHONE-1", ports: [Number(port)], url: local }] } });
+      expect(started).toMatchObject({ ok: true, command: "device", data: { app: "apps/app", reused: false, port: Number(port), urls: [`http://127.0.0.1:${port}/`], forwarded: [{ serial: "PHONE-1", ports: [Number(port), 4325], url: local }] } });
       expect(started).not.toHaveProperty("data.usb");
       const [url] = started.data.urls;
       expect((await fetch(url)).status).toBe(200);
@@ -534,7 +547,7 @@ describe("project CLI", () => {
             { platform: "ios", device: "NEW-PHONE", name: "iPhone 17 Pro", booted: true, url: local },
             { platform: "android", device: expect.stringMatching(/^emulator-\d+$/) as string, name: "Pixel_API_35", booted: true, url: local },
           ],
-          forwarded: [{ serial, ports: [Number(port)], url: local }],
+          forwarded: [{ serial, ports: [Number(port), 4325], url: local }],
         },
       });
       expect(opened).not.toHaveProperty("data.usb");
@@ -551,6 +564,7 @@ describe("project CLI", () => {
         "xcrun simctl launch NEW-PHONE com.apple.mobilesafari",
         `xcrun simctl openurl NEW-PHONE ${local}`,
         `adb -s ${serial} reverse tcp:${port} tcp:${port}`,
+        `adb -s ${serial} reverse tcp:4325 tcp:4325`,
         `adb -s ${serial} shell am start -a android.intent.action.VIEW -d ${local}`,
         "adb devices",
       ]);
@@ -560,7 +574,7 @@ describe("project CLI", () => {
       devices.answer("adb -s emulator-5560 emu avd name", "Pixel_API_35\r\nOK\r\n");
       const attached = parseJson(execFileSync(process.execPath, [...args, "--android", "--target", "Pixel_API_35"], { cwd: templateRoot, encoding: "utf8", env: devices.env, timeout: 300_000 }));
       expect(attached).toMatchObject({ ok: true, data: { opened: [{ platform: "android", device: "emulator-5560", name: "Pixel_API_35", booted: false, url: local }] } });
-      expect(devices.calls().slice(booting).filter((call) => call.startsWith("emulator") || call.includes(" reverse "))).toEqual(["emulator -list-avds", `adb -s emulator-5560 reverse tcp:${port} tcp:${port}`]);
+      expect(devices.calls().slice(booting).filter((call) => call.startsWith("emulator") || call.includes(" reverse "))).toEqual(["emulator -list-avds", `adb -s emulator-5560 reverse tcp:${port} tcp:${port}`, "adb -s emulator-5560 reverse tcp:4325 tcp:4325"]);
 
       const run = (extra: readonly string[], runArgs: readonly string[] = args) => spawnSync(process.execPath, [...runArgs, ...extra], { cwd: templateRoot, encoding: "utf8", env: devices.env, timeout: 300_000 });
       const refusal = (ran: ReturnType<typeof run>) => ({ status: ran.status, error: (parseJson(ran.stdout) as { readonly error: string }).error });

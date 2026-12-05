@@ -1,0 +1,44 @@
+export interface VivariFileNode {
+  readonly path: string;
+  readonly name: string;
+  readonly kind: "file" | "directory";
+  readonly size?: number;
+  readonly children?: readonly VivariFileNode[];
+}
+
+export interface VivariPreviewState {
+  readonly port: number;
+  readonly baseUrl: string;
+  readonly ready: boolean;
+  readonly crashed: boolean;
+  readonly reloadNonce: number;
+  readonly lastError: string | null;
+}
+
+export interface VivariPreviewCheckResult {
+  readonly passed: boolean;
+  readonly visibleTextLength: number;
+  readonly matchedExpectedText: boolean;
+  readonly errors: readonly string[];
+  readonly hasViteOverlay: boolean;
+  readonly checkedAt: number;
+}
+
+export interface VivariTerminalChunk {
+  readonly stream: "stdout" | "stderr" | "system";
+  readonly data: string;
+  readonly timestamp: number;
+}
+
+export type VivariRuntimeStatus = "idle" | "booting" | "ready" | "error";
+
+export type VivariPreviewBridgeMessage =
+  | { readonly type: "BOLT_PREVIEW_READY"; readonly url: string }
+  | { readonly type: "BOLT_PREVIEW_ERROR"; readonly message: string; readonly stack?: string }
+  | { readonly type: "BOLT_PREVIEW_CHECK"; readonly requestId: string; readonly expectedText?: string }
+  | {
+      readonly type: "BOLT_PREVIEW_CHECK_RESULT";
+      readonly requestId: string;
+      readonly result: VivariPreviewCheckResult;
+    }
+  | { readonly type: "BOLT_PREVIEW_THEME"; readonly theme: "light" | "dark" };

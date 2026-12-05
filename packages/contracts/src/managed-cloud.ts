@@ -1,0 +1,140 @@
+export type CloudAdapterId = "supabase_vercel" | "eliza_cloud" | "demo_cloud";
+
+export type CloudConnectionProvider =
+  | "supabase"
+  | "vercel"
+  | "byok_openrouter"
+  | "byok_anthropic"
+  | "byok_openai"
+  | "byok_gemini";
+
+export type DeploymentProvider = "vercel" | "supabase" | "eliza_cloud" | "demo";
+
+export type DeploymentStatus = "queued" | "building" | "ready" | "error";
+
+export interface CloudConnectionSummary {
+  readonly id: string;
+  readonly provider: CloudConnectionProvider;
+  readonly accountLabel: string;
+  readonly connected: boolean;
+  readonly metadata: Readonly<Record<string, unknown>>;
+  readonly createdAt: number;
+}
+
+export interface CloudConnectionRecord {
+  readonly id: string;
+  readonly userId: string;
+  readonly provider: CloudConnectionProvider;
+  readonly accountLabel: string;
+  readonly credentialsEnc: string;
+  readonly metadata: Readonly<Record<string, unknown>>;
+  readonly createdAt: number;
+}
+
+export interface WorkspaceDeploymentRecord {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly userId: string;
+  readonly provider: DeploymentProvider;
+  readonly externalProjectId: string | null;
+  readonly externalDeployId: string | null;
+  readonly status: DeploymentStatus;
+  readonly liveUrl: string | null;
+  readonly envKeys: readonly string[];
+  readonly logsTail: string | null;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+export interface DatabaseSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly region: string;
+  readonly status: string;
+}
+
+export interface DatabaseBinding {
+  readonly provider: "supabase" | "eliza_cloud" | "demo";
+  readonly projectId: string;
+  readonly projectName: string;
+  readonly publicEnv: Readonly<Record<string, string>>;
+}
+
+export interface DeploymentEvent {
+  readonly deployId: string;
+  readonly status: DeploymentStatus;
+  readonly liveUrl?: string;
+  readonly logLine?: string;
+  readonly errorMessage?: string;
+}
+
+export interface ProvisionDatabaseOptions {
+  readonly name: string;
+  readonly region?: string;
+  readonly orgId?: string;
+}
+
+export interface SqlMigrationInput {
+  readonly name: string;
+  readonly sql: string;
+}
+
+export interface ApplyMigrationsResult {
+  readonly applied: readonly string[];
+  readonly error?: string;
+}
+
+export interface DeployWorkspaceInput {
+  readonly userId: string;
+  readonly workspaceId: string;
+  readonly projectName: string;
+  readonly files: Readonly<Record<string, string>>;
+  readonly env: Readonly<Record<string, string>>;
+}
+
+export interface DeployWorkspaceResult {
+  readonly deployId: string;
+  readonly projectId: string;
+}
+
+export interface HostedAgentProvisionInput {
+  readonly userId: string;
+  readonly workspaceId: string;
+  readonly characterJson: Readonly<Record<string, unknown>>;
+  readonly secrets: Readonly<Record<string, string>>;
+}
+
+export interface HostedAgentProvisionResult {
+  readonly agentId: string;
+  readonly endpointUrl: string;
+}
+
+export interface ManagedCloudAdapter {
+  readonly id: CloudAdapterId;
+  listDatabases(userId: string): Promise<readonly DatabaseSummary[]>;
+  provisionDatabase(userId: string, opts: ProvisionDatabaseOptions): Promise<DatabaseBinding>;
+  bindDatabase(userId: string, projectId: string): Promise<DatabaseBinding>;
+  applyMigrations(
+    userId: string,
+    projectId: string,
+    migrations: readonly SqlMigrationInput[],
+  ): Promise<ApplyMigrationsResult>;
+  deployWorkspace(input: DeployWorkspaceInput): Promise<DeployWorkspaceResult>;
+  streamDeploymentStatus(
+    userId: string,
+    deployId: string,
+    signal?: AbortSignal,
+  ): AsyncIterable<DeploymentEvent>;
+  provisionHostedAgent?(input: HostedAgentProvisionInput): Promise<HostedAgentProvisionResult>;
+}
+
+export interface ElizaCloudConfig {
+  readonly apiBaseUrl: string;
+  readonly defaultRegion: string;
+  readonly enableManagedPgvector: boolean;
+}
+
+export interface ElizaCloudAdapterContract extends ManagedCloudAdapter {
+  readonly id: "eliza_cloud";
+  provisionHostedAgent(input: HostedAgentProvisionInput): Promise<HostedAgentProvisionResult>;
+}
