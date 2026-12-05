@@ -1,0 +1,23 @@
+{
+  "name": "@repo/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "cli": "node src/main.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "playwright": "catalog:",
+    "typescript": "catalog:",
+    "uqr": "catalog:",
+    "vibestack": "https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz",
+    "vite": "catalog:",
+    "vitest": "catalog:"
+  }
+}

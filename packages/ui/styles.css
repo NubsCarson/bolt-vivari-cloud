@@ -1,0 +1,4 @@
+/* The classes of every component: an application's Tailwind entry imports this beside the theme. */
+@source "./src";
+@source not "./src/**/*.meta.tsx";
+@source not "./src/**/*.stories.tsx";

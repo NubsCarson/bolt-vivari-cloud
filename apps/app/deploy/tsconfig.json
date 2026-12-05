@@ -1,0 +1,23 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": [
+      "es2024",
+      "dom"
+    ],
+    "types": [
+      "node"
+    ],
+    "paths": {
+      "alchemy": ["../node_modules/alchemy/lib/index.d.ts"],
+      "alchemy/*": ["../node_modules/alchemy/lib/*.d.ts", "../node_modules/alchemy/lib/*/index.d.ts"],
+      "@alchemy.run/cloudflare": ["../node_modules/@alchemy.run/cloudflare/lib/index.d.ts"],
+      "@alchemy.run/cloudflare/*": ["../node_modules/@alchemy.run/cloudflare/lib/*.d.ts", "../node_modules/@alchemy.run/cloudflare/lib/*/index.d.ts"]
+    },
+    "tsBuildInfoFile": "../.cache/tsbuildinfo/deploy.tsbuildinfo"
+  },
+  "include": [
+    "./**/*.ts",
+    "../../../alchemy.run.ts"
+  ]
+}

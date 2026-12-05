@@ -1,0 +1,5 @@
+// spec/app/index.md, "A greeter holds the last name it greeted and how many greetings it gave"
+import { type Sender, authenticated } from "../gen/_machine.ts"
+import type { Via } from "../gen/app.effect.vibe"
+
+export function arrived<const By extends Via>(by: By): Sender<By> { return authenticated(by) }

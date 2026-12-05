@@ -1,0 +1,27 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "erasableSyntaxOnly": true,
+    "rootDirs": [
+      ".",
+      ".vibe/declarations"
+    ],
+    "types": [
+      "node"
+    ]
+  },
+  "include": [
+    "src",
+    "test",
+    "gen/*.ts",
+    "gen/*.vibe"
+  ],
+  "exclude": [
+    "node_modules",
+    "apps",
+    "packages"
+  ],
+  "vibe": {
+    "sidecarDir": ".vibe/declarations"
+  }
+}
