@@ -1,5 +1,6 @@
-import { ChevronDown, History, RotateCcw } from "lucide-react";
-import { Button, Popover, Separator, Spinner } from "@repo/ui";
+import { useState } from "react";
+import { BookmarkPlus, ChevronDown, History, RotateCcw } from "lucide-react";
+import { Button, Input, Popover, Separator, Spinner } from "@repo/ui";
 import type { PlatformSnapshot, PlatformStore } from "../state/platform-store.ts";
 
 export interface VersionHistoryPopoverProps {
@@ -18,10 +19,23 @@ function formatRelativeTime(epochMs: number): string {
 }
 
 export function VersionHistoryPopover({ snapshot, store }: VersionHistoryPopoverProps) {
+  const [checkpointLabel, setCheckpointLabel] = useState("");
+  const [savingCheckpoint, setSavingCheckpoint] = useState(false);
   const { snapshotHistory } = snapshot;
   const latest = snapshotHistory.snapshots[0] ?? null;
   const triggerText = latest ? latest.label : "History";
   const selectedDetail = snapshotHistory.selectedDetail;
+
+  const handleSaveCheckpoint = async () => {
+    if (savingCheckpoint) return;
+    setSavingCheckpoint(true);
+    try {
+      await store.createCheckpoint(checkpointLabel.trim() || undefined);
+      setCheckpointLabel("");
+    } finally {
+      setSavingCheckpoint(false);
+    }
+  };
 
   return (
     <Popover
@@ -52,6 +66,35 @@ export function VersionHistoryPopover({ snapshot, store }: VersionHistoryPopover
             </button>
           </div>
 
+          <form
+            className="flex items-center gap-1.5"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleSaveCheckpoint();
+            }}
+          >
+            <Input
+              id="checkpoint-label-input"
+              name="checkpointLabel"
+              aria-label="Checkpoint name"
+              placeholder="Checkpoint name (optional)..."
+              value={checkpointLabel}
+              disabled={savingCheckpoint}
+              onChange={(event) => setCheckpointLabel(event.target.value)}
+              className="h-7 flex-1 text-xs"
+            />
+            <Button
+              type="submit"
+              variant="outline"
+              size="sm"
+              loading={savingCheckpoint}
+              className="h-7 shrink-0 gap-1 px-2 text-xs"
+            >
+              <BookmarkPlus className="size-3" aria-hidden="true" />
+              <span>Save checkpoint</span>
+            </Button>
+          </form>
+
           {snapshotHistory.loadingList && snapshotHistory.snapshots.length === 0 ? (
             <div className="flex items-center gap-2 py-4 text-xs text-muted-foreground">
               <Spinner size="sm" aria-hidden />
@@ -76,13 +119,13 @@ export function VersionHistoryPopover({ snapshot, store }: VersionHistoryPopover
                           : "border-transparent hover:bg-accent/60 text-foreground"
                       }`}
                     >
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-medium">{item.label}</span>
-                        <span className="text-muted-foreground">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="truncate font-mono font-medium">{item.label}</span>
+                        <span className="shrink-0 text-muted-foreground">
                           {item.fileCount} {item.fileCount === 1 ? "file" : "files"}
                         </span>
                       </div>
-                      <div className="flex items-center gap-2 text-muted-foreground">
+                      <div className="flex shrink-0 items-center gap-2 text-muted-foreground">
                         <span>{formatRelativeTime(item.createdAt)}</span>
                         {item.isLatest && (
                           <span className="size-1.5 rounded-full bg-ok" title="Current version" />

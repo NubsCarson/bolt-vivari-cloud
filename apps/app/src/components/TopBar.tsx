@@ -9,6 +9,7 @@ import {
   LogOut,
   Monitor,
   Moon,
+  PanelLeft,
   Pencil,
   Plus,
   Search,
@@ -222,7 +223,7 @@ function WorkspaceSwitcherList({
 
   return (
     <ul className="flex max-h-64 flex-col gap-0.5 overflow-y-auto">
-      {workspaces.slice(0, 12).map((ws) => {
+      {workspaces.map((ws) => {
         const isActive = ws.id === activeWorkspaceId;
         const isRenaming = renamingId === ws.id;
         const isConfirmingDelete = confirmDeleteId === ws.id;
@@ -490,6 +491,19 @@ export function TopBar({ snapshot, store }: TopBarProps) {
     <header className="sticky top-0 z-30 w-full px-4 pt-4">
       <div className="mx-auto flex h-12 w-full max-w-4xl items-center justify-between gap-3 rounded-xl border border-border/70 bg-background/80 px-3 backdrop-blur-xl">
         <div className="flex min-w-0 items-center gap-2">
+          {auth.authenticated && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label={snapshot.sidebarOpen ? "Hide projects sidebar" : "Show projects sidebar"}
+              title="Projects sidebar (⌘\)"
+              onClick={() => store.toggleSidebar()}
+              className="size-8 shrink-0 text-muted-foreground hover:text-foreground"
+            >
+              <PanelLeft className="size-4" aria-hidden="true" />
+            </Button>
+          )}
           <Wordmark onClick={() => store.returnHome()} />
           {auth.authenticated && workspaces.length > 0 && (
             <Popover

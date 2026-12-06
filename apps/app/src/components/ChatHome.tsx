@@ -3,10 +3,16 @@ import {
   ArrowRight,
   Check,
   Copy,
+  Download,
+  FileArchive,
   FolderGit2,
+  FolderUp,
+  GitBranch,
   Pencil,
   RefreshCw,
+  Search,
   ShieldCheck,
+  Star,
   Trash2,
   X,
 } from "lucide-react";
@@ -44,180 +50,391 @@ function formatProjectUpdatedAt(timestamp: number): string {
   return new Date(timestamp).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
-function RecentProjectsSection({
+function TemplatesStripSection({
+  busyChat,
+  onLaunchStarter,
+}: {
+  readonly busyChat: boolean;
+  readonly onLaunchStarter: (prompt: string) => void;
+}) {
+  return (
+    <section aria-labelledby="templates-heading" className="flex flex-col gap-3">
+      <div className="flex items-center justify-between gap-2">
+        <h2 id="templates-heading" className="text-xs font-medium text-foreground">
+          Templates
+        </h2>
+        <span className="font-mono text-xs text-muted-foreground tabular-nums">
+          {QUICK_BUILD_STARTERS.length}
+        </span>
+      </div>
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        {QUICK_BUILD_STARTERS.map((starter) => (
+          <button
+            key={starter.id}
+            type="button"
+            disabled={busyChat}
+            onClick={() => onLaunchStarter(starter.prompt)}
+            className="group flex flex-col gap-1 rounded-xl border border-border bg-card p-3 text-left transition-colors hover:border-foreground/30 hover:bg-accent/40 disabled:opacity-50"
+          >
+            <span className="font-mono text-[11px] text-muted-foreground">{starter.category}</span>
+            <span className="text-xs font-medium text-foreground">{starter.label}</span>
+            <span className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
+              {starter.description}
+            </span>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function DashboardProjectCard({
+  workspace,
+  isRenaming,
+  renameDraft,
+  isConfirmingDelete,
+  onOpen,
+  onPin,
+  onStartRename,
+  onRenameDraftChange,
+  onCommitRename,
+  onCancelRename,
+  onDuplicate,
+  onDownloadZip,
+  onRequestDelete,
+  onConfirmDelete,
+  onCancelDelete,
+}: {
+  readonly workspace: PlatformSnapshot["workspaces"][number];
+  readonly isRenaming: boolean;
+  readonly renameDraft: string;
+  readonly isConfirmingDelete: boolean;
+  readonly onOpen: () => void;
+  readonly onPin: () => void;
+  readonly onStartRename: () => void;
+  readonly onRenameDraftChange: (value: string) => void;
+  readonly onCommitRename: () => void;
+  readonly onCancelRename: () => void;
+  readonly onDuplicate: () => void;
+  readonly onDownloadZip: () => void;
+  readonly onRequestDelete: () => void;
+  readonly onConfirmDelete: () => void;
+  readonly onCancelDelete: () => void;
+}) {
+  return (
+    <div className="group flex flex-col justify-between gap-2.5 rounded-xl border border-border bg-card px-3.5 py-3 transition-colors hover:border-foreground/30 hover:bg-accent/40">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <FolderGit2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <span className="rounded border border-border/80 bg-background px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+            {workspace.mode === "studio" ? "App" : "Chat"}
+          </span>
+          <span className="truncate font-mono text-xs text-muted-foreground">
+            {formatProjectUpdatedAt(workspace.updatedAt)}
+          </span>
+        </div>
+        {isConfirmingDelete ? (
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={onConfirmDelete}
+              className="rounded px-1.5 py-0.5 text-xs font-medium text-destructive hover:bg-destructive/15"
+            >
+              Delete?
+            </button>
+            <button
+              type="button"
+              aria-label="Cancel delete"
+              onClick={onCancelDelete}
+              className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:text-foreground"
+            >
+              <X className="size-3" aria-hidden="true" />
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              aria-label={workspace.pinned ? `Unpin ${workspace.title}` : `Pin ${workspace.title}`}
+              title={workspace.pinned ? "Unpin" : "Pin"}
+              onClick={onPin}
+              className={`inline-flex size-5 items-center justify-center rounded transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 ${
+                workspace.pinned
+                  ? "text-foreground opacity-100"
+                  : "text-muted-foreground opacity-0 group-hover:opacity-100"
+              }`}
+            >
+              <Star
+                className={`size-3 ${workspace.pinned ? "fill-current" : ""}`}
+                aria-hidden="true"
+              />
+            </button>
+            <button
+              type="button"
+              aria-label={`Rename ${workspace.title}`}
+              title="Rename"
+              onClick={onStartRename}
+              className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+            >
+              <Pencil className="size-3" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label={`Duplicate ${workspace.title}`}
+              title="Duplicate"
+              onClick={onDuplicate}
+              className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+            >
+              <Copy className="size-3" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label={`Download ${workspace.title} ZIP`}
+              title="Download ZIP"
+              onClick={onDownloadZip}
+              className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+            >
+              <Download className="size-3" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label={`Delete ${workspace.title}`}
+              title="Delete"
+              onClick={onRequestDelete}
+              className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-background hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100"
+            >
+              <Trash2 className="size-3" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {isRenaming ? (
+        <form
+          className="flex items-center gap-1"
+          onSubmit={(event) => {
+            event.preventDefault();
+            onCommitRename();
+          }}
+        >
+          <Input
+            id={`home-rename-ws-${workspace.id}`}
+            name="workspaceTitle"
+            aria-label={`Rename ${workspace.title}`}
+            value={renameDraft}
+            onChange={(event) => onRenameDraftChange(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") onCancelRename();
+            }}
+            className="h-7 flex-1 text-xs"
+          />
+          <Button
+            type="submit"
+            variant="primary"
+            size="icon"
+            aria-label="Save workspace name"
+            disabled={renameDraft.trim().length === 0}
+            className="size-7 shrink-0"
+          >
+            <Check className="size-3" aria-hidden="true" />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label="Cancel rename"
+            onClick={onCancelRename}
+            className="size-7 shrink-0"
+          >
+            <X className="size-3" aria-hidden="true" />
+          </Button>
+        </form>
+      ) : (
+        <button
+          type="button"
+          onClick={onOpen}
+          className="flex items-center justify-between gap-2 text-left"
+        >
+          <span className="truncate text-sm font-medium text-foreground">{workspace.title}</span>
+          <ArrowRight
+            className="size-3.5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
+            aria-hidden="true"
+          />
+        </button>
+      )}
+    </div>
+  );
+}
+
+function ProjectsDashboardSection({
   workspaces,
   onOpenWorkspace,
+  onPinWorkspace,
   onRenameWorkspace,
   onDuplicateWorkspace,
+  onDownloadZip,
   onDeleteWorkspace,
 }: {
   readonly workspaces: PlatformSnapshot["workspaces"];
   readonly onOpenWorkspace: (id: string) => void;
+  readonly onPinWorkspace: (id: string, pinned: boolean) => void;
   readonly onRenameWorkspace: (id: string, title: string) => void;
   readonly onDuplicateWorkspace: (id: string) => void;
+  readonly onDownloadZip: (id: string, title: string) => void;
   readonly onDeleteWorkspace: (id: string) => void;
 }) {
+  const [searchQuery, setSearchQuery] = useState("");
+  const [filterMode, setFilterMode] = useState<"all" | "pinned">("all");
+  const [sortMode, setSortMode] = useState<"recent" | "alpha">("recent");
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  const recentProjects = workspaces.slice(0, 6);
-  if (recentProjects.length === 0) return null;
+  if (workspaces.length === 0) return null;
+
+  const normalized = searchQuery.trim().toLowerCase();
+  const visibleProjects = workspaces
+    .filter((ws) => (filterMode === "pinned" ? Boolean(ws.pinned) : true))
+    .filter((ws) => (normalized ? ws.title.toLowerCase().includes(normalized) : true))
+    .sort((a, b) => {
+      if (sortMode === "alpha") return a.title.localeCompare(b.title);
+      const aPin = a.pinned ? 1 : 0;
+      const bPin = b.pinned ? 1 : 0;
+      if (aPin !== bPin) return bPin - aPin;
+      return b.updatedAt - a.updatedAt;
+    });
 
   return (
-    <section aria-labelledby="recent-projects-heading" className="flex flex-col gap-3">
-      <div className="flex items-center justify-between gap-2">
-        <h2 id="recent-projects-heading" className="text-xs font-medium text-foreground">
-          Recent projects
-        </h2>
-        <span className="font-mono text-xs text-muted-foreground tabular-nums">
-          {workspaces.length}
-        </span>
-      </div>
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-        {recentProjects.map((ws) => {
-          const isRenaming = renamingId === ws.id;
-          const isConfirmingDelete = confirmDeleteId === ws.id;
-          return (
-            <div
-              key={ws.id}
-              className="group flex flex-col justify-between gap-2 rounded-xl border border-border bg-card px-3.5 py-3 transition-colors hover:border-foreground/30 hover:bg-accent/40"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <FolderGit2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  <span className="font-mono text-xs text-muted-foreground">
-                    {formatProjectUpdatedAt(ws.updatedAt)}
-                  </span>
-                </div>
-                {isConfirmingDelete ? (
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setConfirmDeleteId(null);
-                        onDeleteWorkspace(ws.id);
-                      }}
-                      className="rounded px-1.5 py-0.5 text-xs font-medium text-destructive hover:bg-destructive/15"
-                    >
-                      Delete?
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Cancel delete"
-                      onClick={() => setConfirmDeleteId(null)}
-                      className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:text-foreground"
-                    >
-                      <X className="size-3" aria-hidden="true" />
-                    </button>
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
-                    <button
-                      type="button"
-                      aria-label={`Rename ${ws.title}`}
-                      title="Rename"
-                      onClick={() => {
-                        setConfirmDeleteId(null);
-                        setRenamingId(ws.id);
-                        setRenameDraft(ws.title);
-                      }}
-                      className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-background hover:text-foreground"
-                    >
-                      <Pencil className="size-3" aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Duplicate ${ws.title}`}
-                      title="Duplicate"
-                      onClick={() => onDuplicateWorkspace(ws.id)}
-                      className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-background hover:text-foreground"
-                    >
-                      <Copy className="size-3" aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Delete ${ws.title}`}
-                      title="Delete"
-                      onClick={() => {
-                        setRenamingId(null);
-                        setConfirmDeleteId(ws.id);
-                      }}
-                      className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-background hover:text-destructive"
-                    >
-                      <Trash2 className="size-3" aria-hidden="true" />
-                    </button>
-                  </div>
-                )}
-              </div>
+    <section aria-labelledby="projects-dashboard-heading" className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <h2 id="projects-dashboard-heading" className="text-xs font-medium text-foreground">
+            Your projects
+          </h2>
+          <span className="font-mono text-xs text-muted-foreground tabular-nums">
+            {visibleProjects.length}
+          </span>
+        </div>
 
-              {isRenaming ? (
-                <form
-                  className="flex items-center gap-1"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    const trimmed = renameDraft.trim();
-                    if (!trimmed) return;
-                    onRenameWorkspace(ws.id, trimmed);
-                    setRenamingId(null);
-                    setRenameDraft("");
-                  }}
-                >
-                  <Input
-                    id={`home-rename-ws-${ws.id}`}
-                    name="workspaceTitle"
-                    aria-label={`Rename ${ws.title}`}
-                    value={renameDraft}
-                    onChange={(event) => setRenameDraft(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Escape") {
-                        setRenamingId(null);
-                        setRenameDraft("");
-                      }
-                    }}
-                    className="h-7 flex-1 text-xs"
-                  />
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    size="icon"
-                    aria-label="Save workspace name"
-                    disabled={renameDraft.trim().length === 0}
-                    className="size-7 shrink-0"
-                  >
-                    <Check className="size-3" aria-hidden="true" />
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    aria-label="Cancel rename"
-                    onClick={() => {
-                      setRenamingId(null);
-                      setRenameDraft("");
-                    }}
-                    className="size-7 shrink-0"
-                  >
-                    <X className="size-3" aria-hidden="true" />
-                  </Button>
-                </form>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => onOpenWorkspace(ws.id)}
-                  className="flex items-center justify-between gap-2 text-left"
-                >
-                  <span className="truncate text-sm font-medium text-foreground">{ws.title}</span>
-                  <ArrowRight
-                    className="size-3.5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
-                    aria-hidden="true"
-                  />
-                </button>
-              )}
-            </div>
-          );
-        })}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative flex items-center">
+            <Search
+              className="pointer-events-none absolute left-2.5 size-3 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <Input
+              id="dashboard-project-search"
+              name="dashboardProjectSearch"
+              aria-label="Filter projects"
+              placeholder="Search projects..."
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              className="h-7 w-44 pl-7 text-xs"
+            />
+          </div>
+
+          <div className="inline-flex items-center rounded-lg border border-border bg-card p-0.5 text-xs">
+            <button
+              type="button"
+              aria-pressed={filterMode === "all"}
+              onClick={() => setFilterMode("all")}
+              className={`rounded-md px-2 py-0.5 transition-colors ${
+                filterMode === "all"
+                  ? "bg-accent text-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              All
+            </button>
+            <button
+              type="button"
+              aria-pressed={filterMode === "pinned"}
+              onClick={() => setFilterMode("pinned")}
+              className={`rounded-md px-2 py-0.5 transition-colors ${
+                filterMode === "pinned"
+                  ? "bg-accent text-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              Pinned
+            </button>
+          </div>
+
+          <div className="inline-flex items-center rounded-lg border border-border bg-card p-0.5 text-xs">
+            <button
+              type="button"
+              aria-pressed={sortMode === "recent"}
+              onClick={() => setSortMode("recent")}
+              className={`rounded-md px-2 py-0.5 transition-colors ${
+                sortMode === "recent"
+                  ? "bg-accent text-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              Recent
+            </button>
+            <button
+              type="button"
+              aria-pressed={sortMode === "alpha"}
+              onClick={() => setSortMode("alpha")}
+              className={`rounded-md px-2 py-0.5 transition-colors ${
+                sortMode === "alpha"
+                  ? "bg-accent text-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              A–Z
+            </button>
+          </div>
+        </div>
       </div>
+
+      {visibleProjects.length === 0 ? (
+        <p className="rounded-xl border border-border bg-card px-4 py-6 text-center text-xs text-muted-foreground">
+          No matching projects.
+        </p>
+      ) : (
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+          {visibleProjects.map((ws) => (
+            <DashboardProjectCard
+              key={ws.id}
+              workspace={ws}
+              isRenaming={renamingId === ws.id}
+              renameDraft={renameDraft}
+              isConfirmingDelete={confirmDeleteId === ws.id}
+              onOpen={() => onOpenWorkspace(ws.id)}
+              onPin={() => onPinWorkspace(ws.id, !ws.pinned)}
+              onStartRename={() => {
+                setConfirmDeleteId(null);
+                setRenamingId(ws.id);
+                setRenameDraft(ws.title);
+              }}
+              onRenameDraftChange={setRenameDraft}
+              onCommitRename={() => {
+                const trimmed = renameDraft.trim();
+                if (trimmed) onRenameWorkspace(ws.id, trimmed);
+                setRenamingId(null);
+                setRenameDraft("");
+              }}
+              onCancelRename={() => {
+                setRenamingId(null);
+                setRenameDraft("");
+              }}
+              onDuplicate={() => onDuplicateWorkspace(ws.id)}
+              onDownloadZip={() => onDownloadZip(ws.id, ws.title)}
+              onRequestDelete={() => {
+                setRenamingId(null);
+                setConfirmDeleteId(ws.id);
+              }}
+              onConfirmDelete={() => {
+                setConfirmDeleteId(null);
+                onDeleteWorkspace(ws.id);
+              }}
+              onCancelDelete={() => setConfirmDeleteId(null)}
+            />
+          ))}
+        </div>
+      )}
     </section>
   );
 }
@@ -367,8 +584,12 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
 
   return (
     <div className="flex flex-1 flex-col">
-      <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-10 px-4 py-12 sm:px-6 sm:py-16">
-        <section className="flex flex-col items-center gap-3 text-center">
+      <main
+        className={`mx-auto flex w-full flex-1 flex-col gap-8 px-4 sm:px-6 ${
+          auth.authenticated ? "max-w-5xl py-8 sm:py-10" : "max-w-3xl justify-center py-12 sm:py-16"
+        }`}
+      >
+        <section className="flex flex-col items-center gap-2.5 text-center">
           <h1
             id="home-heading"
             tabIndex={-1}
@@ -420,22 +641,54 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
             </div>
           )}
 
-          <div
-            aria-label="Quick start templates"
-            className="flex flex-wrap items-center justify-center gap-2"
-          >
-            {QUICK_BUILD_STARTERS.map((starter) => (
+          {auth.authenticated ? (
+            <div
+              aria-label="Import existing project"
+              className="flex flex-wrap items-center justify-center gap-2"
+            >
               <button
-                key={starter.id}
                 type="button"
-                disabled={busyChat}
-                onClick={() => void store.sendPrompt(starter.prompt, true)}
-                className="inline-flex h-8 items-center rounded-full border border-border bg-card px-3.5 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground disabled:opacity-50"
+                onClick={() => store.openModal("import")}
+                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
               >
-                {starter.label}
+                <GitBranch className="size-3.5" aria-hidden="true" />
+                <span>Import GitHub</span>
               </button>
-            ))}
-          </div>
+              <button
+                type="button"
+                onClick={() => store.openModal("import")}
+                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
+              >
+                <FolderUp className="size-3.5" aria-hidden="true" />
+                <span>Upload Folder</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => store.openModal("import")}
+                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
+              >
+                <FileArchive className="size-3.5" aria-hidden="true" />
+                <span>Import ZIP</span>
+              </button>
+            </div>
+          ) : (
+            <div
+              aria-label="Quick start templates"
+              className="flex flex-wrap items-center justify-center gap-2"
+            >
+              {QUICK_BUILD_STARTERS.slice(0, 4).map((starter) => (
+                <button
+                  key={starter.id}
+                  type="button"
+                  disabled={busyChat}
+                  onClick={() => void store.sendPrompt(starter.prompt, true)}
+                  className="inline-flex h-8 items-center rounded-full border border-border bg-card px-3.5 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground disabled:opacity-50"
+                >
+                  {starter.label}
+                </button>
+              ))}
+            </div>
+          )}
 
           {freeByok && !hybridFree && (
             <Button
@@ -463,11 +716,20 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
         </section>
 
         {auth.authenticated && (
-          <RecentProjectsSection
+          <TemplatesStripSection
+            busyChat={busyChat}
+            onLaunchStarter={(prompt) => void store.sendPrompt(prompt, true)}
+          />
+        )}
+
+        {auth.authenticated && (
+          <ProjectsDashboardSection
             workspaces={workspaces}
             onOpenWorkspace={(id) => void store.openWorkspace(id)}
+            onPinWorkspace={(id, pinned) => void store.pinWorkspace(id, pinned)}
             onRenameWorkspace={(id, title) => void store.renameWorkspace(id, title)}
             onDuplicateWorkspace={(id) => void store.duplicateWorkspace(id)}
+            onDownloadZip={(id, title) => void store.exportProjectZipById(id, title)}
             onDeleteWorkspace={(id) => void store.deleteWorkspace(id)}
           />
         )}

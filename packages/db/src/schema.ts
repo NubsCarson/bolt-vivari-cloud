@@ -70,6 +70,7 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
     cloud_adapter TEXT NOT NULL DEFAULT 'supabase_vercel',
     preview_status TEXT NOT NULL DEFAULT 'idle',
     last_snapshot_id TEXT,
+    pinned INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
@@ -99,6 +100,7 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
     manifest_json TEXT NOT NULL,
     archive_blob_key TEXT NOT NULL,
     file_count INTEGER NOT NULL,
+    label TEXT,
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_snapshots_ws_created ON workspace_snapshots (workspace_id, created_at DESC)`,
@@ -201,10 +203,27 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
 
 export const SCHEMA_SQL = `${SCHEMA_STATEMENTS.join(";\n")};\n`;
 
+function ensureColumnExists(
+  db: DbStore,
+  table: "workspaces" | "workspace_snapshots",
+  column: string,
+  columnDef: string,
+): void {
+  const columns = db.query<{ readonly name: string }>(`PRAGMA table_info(${table})`);
+  if (!columns.some((col) => col.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${columnDef}`);
+  }
+}
+
 export function applySchema(db: DbStore): void {
   for (const statement of SCHEMA_STATEMENTS) {
     db.exec(statement);
   }
+  ensureColumnExists(db, "workspaces", "pinned", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumnExists(db, "workspace_snapshots", "label", "TEXT");
+  db.exec(
+    "CREATE INDEX IF NOT EXISTS idx_workspaces_user_pinned_updated ON workspaces (user_id, pinned DESC, updated_at DESC)",
+  );
 }
 
 export async function applyAsyncSchema(db: AsyncDbStore): Promise<void> {

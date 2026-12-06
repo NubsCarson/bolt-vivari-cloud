@@ -1,5 +1,7 @@
 export {
+  VIVARI_BROWSER_LOG_DEDUP_MS,
   VIVARI_MAX_AUTO_REPAIR_ATTEMPTS,
+  VIVARI_MAX_BROWSER_LOGS,
   VIVARI_MAX_OUTPUT_CHARS,
   VIVARI_MAX_TERMINAL_CHUNKS,
   VIVARI_MAX_TEXT_BYTES,
@@ -22,6 +24,7 @@ export {
   type VivariStudioController,
   type VivariStudioControllerOptions,
   type VivariStudioSnapshot,
+  type VivariTrackedProcessSummary,
 } from "./controller.ts";
 export { mountCodeEditor, type MountCodeEditorOptions, type MountedCodeEditor } from "./editor.ts";
 export {
@@ -50,6 +53,7 @@ export {
 } from "./mcp-tools.ts";
 export {
   buildReloadedPreviewUrl,
+  formatPreviewConsoleArgs,
   isTrustedPreviewMessage,
   isTrustedPreviewOrigin,
   normalizeOrigin,
@@ -57,6 +61,7 @@ export {
   probePreviewIframe,
   resolvePreviewOrigin,
   runFreshPreviewCheck,
+  safeSerializeLogValue,
   sendInspectorMode,
   sendPreviewTheme,
   type FreshPreviewCheckOptions,

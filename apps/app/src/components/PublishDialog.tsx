@@ -779,7 +779,7 @@ function GitHubPushSection({ snapshot, store }: PublishDialogProps) {
   );
 }
 
-function IntegrationsSecondaryTab({ snapshot, store }: PublishDialogProps) {
+function SupabaseSection({ snapshot, store }: PublishDialogProps) {
   const { cloud, activeWorkspace } = snapshot;
   const supabaseConn = cloud.connections.find((c) => c.provider === "supabase" && c.connected);
 
@@ -790,168 +790,173 @@ function IntegrationsSecondaryTab({ snapshot, store }: PublishDialogProps) {
   const [migrationConfirmed, setMigrationConfirmed] = useState(false);
 
   return (
-    <div className="flex flex-col gap-4">
-      <VercelDeploySection snapshot={snapshot} store={store} />
-      <GitHubPushSection snapshot={snapshot} store={store} />
-
-      <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-            <Database className="size-4 text-muted-foreground" aria-hidden="true" />
-            <span>Supabase</span>
-          </div>
-          <span className="text-xs text-muted-foreground">
-            {supabaseConn ? supabaseConn.accountLabel : cloud.demoMode ? "Sandbox" : "Not connected"}
-          </span>
+    <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+          <Database className="size-4 text-muted-foreground" aria-hidden="true" />
+          <span>Supabase</span>
         </div>
+        <span className="text-xs text-muted-foreground">
+          {supabaseConn ? supabaseConn.accountLabel : cloud.demoMode ? "Sandbox" : "Not connected"}
+        </span>
+      </div>
 
-        {!supabaseConn ? (
-          <form
-            className="flex flex-col gap-2 sm:flex-row"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!supabaseToken.trim()) return;
-              void store.connectSupabase(supabaseToken.trim());
-              setSupabaseToken("");
-            }}
-          >
-            <Input
-              id="supabase-api-token"
-              name="supabaseToken"
-              type="password"
-              aria-label="Supabase Personal Access Token"
-              placeholder="sbp_... (encrypted server-side)"
-              value={supabaseToken}
-              onChange={(event) => setSupabaseToken(event.target.value)}
-              className="h-8 text-xs"
-            />
-            <Button type="submit" variant="outline" size="sm" loading={cloud.busy} disabled={!supabaseToken.trim()}>
-              Connect
-            </Button>
-          </form>
-        ) : (
-          <div className="flex justify-end">
-            <Button variant="ghost" size="sm" onClick={() => void store.disconnectSupabase()}>
-              Disconnect
-            </Button>
-          </div>
-        )}
-
-        {cloud.supabaseProjects.length > 0 && (
-          <ul className="flex flex-col gap-1.5">
-            {cloud.supabaseProjects.map((project) => {
-              const isBound = cloud.activeDbBinding?.projectId === project.id;
-              return (
-                <li
-                  key={project.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs"
-                >
-                  <div className="flex flex-col">
-                    <span className="font-medium text-foreground">{project.name}</span>
-                    <span className="font-mono text-muted-foreground">
-                      {project.id} · {project.region}
-                    </span>
-                  </div>
-                  <Button
-                    variant={isBound ? "secondary" : "outline"}
-                    size="sm"
-                    loading={cloud.busy}
-                    onClick={() => void store.bindSupabase(project.id)}
-                    className="h-7 text-xs"
-                  >
-                    {isBound ? "Synced" : "Bind .env.local"}
-                  </Button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-
+      {!supabaseConn ? (
         <form
-          className="grid gap-2 sm:grid-cols-3"
+          className="flex flex-col gap-2 sm:flex-row"
           onSubmit={(event) => {
             event.preventDefault();
-            if (!newDbName.trim()) return;
-            void store.provisionSupabase(newDbName.trim(), newDbRegion);
+            if (!supabaseToken.trim()) return;
+            void store.connectSupabase(supabaseToken.trim());
+            setSupabaseToken("");
           }}
         >
           <Input
-            id="supabase-new-db-name"
-            name="supabaseProjectName"
-            aria-label="New Supabase project name"
-            placeholder="new-project-name"
-            value={newDbName}
-            onChange={(event) => setNewDbName(event.target.value)}
+            id="supabase-api-token"
+            name="supabaseToken"
+            type="password"
+            aria-label="Supabase Personal Access Token"
+            placeholder="sbp_... (encrypted server-side)"
+            value={supabaseToken}
+            onChange={(event) => setSupabaseToken(event.target.value)}
             className="h-8 text-xs"
           />
-          <Select
-            id="supabase-new-db-region"
-            name="supabaseRegion"
-            aria-label="Database region"
-            value={newDbRegion}
-            onChange={(event) => setNewDbRegion(event.target.value)}
-          >
-            <option value="us-east-1">us-east-1</option>
-            <option value="us-west-1">us-west-1</option>
-            <option value="eu-central-1">eu-central-1</option>
-            <option value="ap-southeast-1">ap-southeast-1</option>
-          </Select>
-          <Button type="submit" variant="outline" size="sm" loading={cloud.busy} className="h-8 text-xs">
-            Provision DB
+          <Button type="submit" variant="outline" size="sm" loading={cloud.busy} disabled={!supabaseToken.trim()}>
+            Connect
           </Button>
         </form>
+      ) : (
+        <div className="flex justify-end">
+          <Button variant="ghost" size="sm" onClick={() => void store.disconnectSupabase()}>
+            Disconnect
+          </Button>
+        </div>
+      )}
 
-        {cloud.activeDbBinding && (
-          <div className="flex flex-col gap-2 border-t border-border pt-3">
-            <Label htmlFor="sql-migration-editor" className="text-xs text-muted-foreground">
-              SQL migration ({cloud.activeDbBinding.projectName})
-            </Label>
-            <Textarea
-              id="sql-migration-editor"
-              name="sqlMigration"
-              rows={4}
-              value={migrationSql}
-              onChange={(event) => {
-                setMigrationSql(event.target.value);
-                setMigrationConfirmed(false);
-              }}
-              className="font-mono text-xs"
-            />
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setMigrationConfirmed((prev) => !prev)}
-                className="h-7 text-xs"
+      {cloud.supabaseProjects.length > 0 && (
+        <ul className="flex flex-col gap-1.5">
+          {cloud.supabaseProjects.map((project) => {
+            const isBound = cloud.activeDbBinding?.projectId === project.id;
+            return (
+              <li
+                key={project.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs"
               >
-                {migrationConfirmed ? "Confirmed" : "Confirm SQL"}
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={!migrationConfirmed || !migrationSql.trim()}
-                loading={cloud.busy}
-                onClick={() =>
-                  void store.applyMigrations([
-                    { name: `migration_${Date.now()}.sql`, sql: migrationSql },
-                  ])
-                }
-                className="h-7 text-xs"
-              >
-                <Play className="size-3" aria-hidden="true" />
-                <span>Apply migration</span>
-              </Button>
-            </div>
-            {cloud.migrationResult && (
-              <Alert variant={cloud.migrationResult.error ? "destructive" : "ok"}>
-                {cloud.migrationResult.error
-                  ? cloud.migrationResult.error
-                  : `Applied: ${cloud.migrationResult.applied.join(", ")}`}
-              </Alert>
-            )}
+                <div className="flex flex-col">
+                  <span className="font-medium text-foreground">{project.name}</span>
+                  <span className="font-mono text-muted-foreground">
+                    {project.id} · {project.region}
+                  </span>
+                </div>
+                <Button
+                  variant={isBound ? "secondary" : "outline"}
+                  size="sm"
+                  loading={cloud.busy}
+                  onClick={() => void store.bindSupabase(project.id)}
+                  className="h-7 text-xs"
+                >
+                  {isBound ? "Synced" : "Bind .env.local"}
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      <form
+        className="grid gap-2 sm:grid-cols-3"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!newDbName.trim()) return;
+          void store.provisionSupabase(newDbName.trim(), newDbRegion);
+        }}
+      >
+        <Input
+          id="supabase-new-db-name"
+          name="supabaseProjectName"
+          aria-label="New Supabase project name"
+          placeholder="new-project-name"
+          value={newDbName}
+          onChange={(event) => setNewDbName(event.target.value)}
+          className="h-8 text-xs"
+        />
+        <Select
+          id="supabase-new-db-region"
+          name="supabaseRegion"
+          aria-label="Database region"
+          value={newDbRegion}
+          onChange={(event) => setNewDbRegion(event.target.value)}
+        >
+          <option value="us-east-1">us-east-1</option>
+          <option value="us-west-1">us-west-1</option>
+          <option value="eu-central-1">eu-central-1</option>
+          <option value="ap-southeast-1">ap-southeast-1</option>
+        </Select>
+        <Button type="submit" variant="outline" size="sm" loading={cloud.busy} className="h-8 text-xs">
+          Provision DB
+        </Button>
+      </form>
+
+      {cloud.activeDbBinding && (
+        <div className="flex flex-col gap-2 border-t border-border pt-3">
+          <Label htmlFor="sql-migration-editor" className="text-xs text-muted-foreground">
+            SQL migration ({cloud.activeDbBinding.projectName})
+          </Label>
+          <Textarea
+            id="sql-migration-editor"
+            name="sqlMigration"
+            rows={4}
+            value={migrationSql}
+            onChange={(event) => {
+              setMigrationSql(event.target.value);
+              setMigrationConfirmed(false);
+            }}
+            className="font-mono text-xs"
+          />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setMigrationConfirmed((prev) => !prev)}
+              className="h-7 text-xs"
+            >
+              {migrationConfirmed ? "Confirmed" : "Confirm SQL"}
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={!migrationConfirmed || !migrationSql.trim()}
+              loading={cloud.busy}
+              onClick={() =>
+                void store.applyMigrations([
+                  { name: `migration_${Date.now()}.sql`, sql: migrationSql },
+                ])
+              }
+              className="h-7 text-xs"
+            >
+              <Play className="size-3" aria-hidden="true" />
+              <span>Apply migration</span>
+            </Button>
           </div>
-        )}
-      </section>
+          {cloud.migrationResult && (
+            <Alert variant={cloud.migrationResult.error ? "destructive" : "ok"}>
+              {cloud.migrationResult.error
+                ? cloud.migrationResult.error
+                : `Applied: ${cloud.migrationResult.applied.join(", ")}`}
+            </Alert>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function IntegrationsSecondaryTab({ snapshot, store }: PublishDialogProps) {
+  return (
+    <div className="flex flex-col gap-4">
+      <VercelDeploySection snapshot={snapshot} store={store} />
+      <GitHubPushSection snapshot={snapshot} store={store} />
+      <SupabaseSection snapshot={snapshot} store={store} />
 
       <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4">
         <div className="flex flex-col gap-0.5">
@@ -986,70 +991,73 @@ function IntegrationsSecondaryTab({ snapshot, store }: PublishDialogProps) {
   );
 }
 
-function PausedManagedDeployView({ store }: { readonly store: PlatformStore }) {
+function UserOwnedPublishView({ snapshot, store }: PublishDialogProps) {
   return (
     <div className="flex flex-col gap-4">
-      <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4">
-        <div className="flex flex-col gap-0.5">
-          <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-            <Download className="size-4 text-muted-foreground" aria-hidden="true" />
-            <span>Export Runnable ZIP</span>
-          </div>
-          <p className="text-xs text-muted-foreground">
-            Download the complete workspace archive to run locally or push to GitHub.
-          </p>
-        </div>
-        <Button
-          type="button"
-          variant="primary"
-          size="sm"
-          onClick={() => void store.exportWorkspaceZip()}
-          className="h-8 shrink-0 text-xs"
-        >
-          <Download className="size-3.5" aria-hidden="true" />
-          <span>Export ZIP</span>
-        </Button>
-      </section>
+      <Tabs defaultValue="zip" className="flex flex-col gap-4">
+        <TabsList className="w-fit flex-wrap">
+          <TabsTrigger value="zip" className="gap-1.5 text-xs">
+            <Download className="size-3.5" aria-hidden="true" />
+            <span>Download ZIP</span>
+          </TabsTrigger>
+          <TabsTrigger value="github" className="gap-1.5 text-xs">
+            <GitBranch className="size-3.5" aria-hidden="true" />
+            <span>GitHub</span>
+          </TabsTrigger>
+          <TabsTrigger value="vercel" className="gap-1.5 text-xs">
+            <Rocket className="size-3.5" aria-hidden="true" />
+            <span>Vercel</span>
+          </TabsTrigger>
+          <TabsTrigger value="supabase" className="gap-1.5 text-xs">
+            <Database className="size-3.5" aria-hidden="true" />
+            <span>Supabase</span>
+          </TabsTrigger>
+        </TabsList>
 
-      <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
-        <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-          <CloudUpload className="size-4 text-muted-foreground" aria-hidden="true" />
-          <span>Managed Cloud Deploy &amp; Provisioning</span>
+        <TabsContent value="zip">
+          <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4">
+            <div className="flex flex-col gap-0.5">
+              <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+                <Download className="size-4 text-muted-foreground" aria-hidden="true" />
+                <span>Download runnable ZIP</span>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Save all project files locally to run or deploy anywhere.
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              onClick={() => void store.exportWorkspaceZip()}
+              className="h-8 shrink-0 text-xs"
+            >
+              <Download className="size-3.5" aria-hidden="true" />
+              <span>Download ZIP</span>
+            </Button>
+          </section>
+        </TabsContent>
+
+        <TabsContent value="github">
+          <GitHubPushSection snapshot={snapshot} store={store} />
+        </TabsContent>
+
+        <TabsContent value="vercel">
+          <VercelDeploySection snapshot={snapshot} store={store} />
+        </TabsContent>
+
+        <TabsContent value="supabase">
+          <SupabaseSection snapshot={snapshot} store={store} />
+        </TabsContent>
+      </Tabs>
+
+      <section className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted/20 px-4 py-3 text-xs">
+        <div className="flex items-center gap-2">
+          <CloudUpload className="size-3.5 text-muted-foreground" aria-hidden="true" />
+          <span className="font-medium text-foreground">Vibecel Hosting</span>
+          <span className="text-muted-foreground">One-click built-in hosting</span>
         </div>
-        <p className="text-xs leading-relaxed text-muted-foreground">
-          Managed cloud deploy &amp; provisioning is paused pending launch approval. Export a
-          runnable ZIP above to host on Vercel, Cloudflare, GitHub, or self-hosted VibeCloud.
-        </p>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <div className="flex items-center justify-between rounded-lg border border-border/80 bg-background px-3 py-2 text-xs">
-            <span className="inline-flex items-center gap-2 font-medium text-foreground">
-              <Rocket className="size-3.5 text-muted-foreground" aria-hidden="true" />
-              <span>Vercel</span>
-            </span>
-            <span className="font-mono text-muted-foreground">Paused</span>
-          </div>
-          <div className="flex items-center justify-between rounded-lg border border-border/80 bg-background px-3 py-2 text-xs">
-            <span className="inline-flex items-center gap-2 font-medium text-foreground">
-              <GitBranch className="size-3.5 text-muted-foreground" aria-hidden="true" />
-              <span>GitHub</span>
-            </span>
-            <span className="font-mono text-muted-foreground">Paused</span>
-          </div>
-          <div className="flex items-center justify-between rounded-lg border border-border/80 bg-background px-3 py-2 text-xs">
-            <span className="inline-flex items-center gap-2 font-medium text-foreground">
-              <Database className="size-3.5 text-muted-foreground" aria-hidden="true" />
-              <span>Supabase</span>
-            </span>
-            <span className="font-mono text-muted-foreground">Paused</span>
-          </div>
-          <div className="flex items-center justify-between rounded-lg border border-border/80 bg-background px-3 py-2 text-xs">
-            <span className="inline-flex items-center gap-2 font-medium text-foreground">
-              <Layers className="size-3.5 text-muted-foreground" aria-hidden="true" />
-              <span>VibeCloud</span>
-            </span>
-            <span className="font-mono text-muted-foreground">Paused</span>
-          </div>
-        </div>
+        <span className="font-mono text-muted-foreground">Coming soon</span>
       </section>
     </div>
   );
@@ -1069,7 +1077,7 @@ export function PublishDialog({ snapshot, store }: PublishDialogProps) {
       title="Publish"
       description={
         managedProvisioningPaused
-          ? "Export your workspace as a runnable ZIP archive. Managed cloud deploy & provisioning is paused pending launch approval."
+          ? "Download a ZIP or publish with your own GitHub, Vercel, or Supabase account."
           : showVibeCloudFirst
             ? "Ship your live workspace to VibeCloud, deploy to Vercel & Supabase, or export a runnable ZIP."
             : "Deploy directly to Vercel, bind Supabase Postgres, export a runnable ZIP, or connect self-hosted VibeCloud."
@@ -1077,7 +1085,7 @@ export function PublishDialog({ snapshot, store }: PublishDialogProps) {
       className="w-[min(94vw,44rem)]"
     >
       {managedProvisioningPaused ? (
-        <PausedManagedDeployView store={store} />
+        <UserOwnedPublishView snapshot={snapshot} store={store} />
       ) : (
         <Tabs
           key={showVibeCloudFirst ? "vc-first" : "deploy-first"}

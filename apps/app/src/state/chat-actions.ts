@@ -1,6 +1,7 @@
 import type {
   BuildSuggestion,
   ChatFileAction,
+  ChatIntent,
   ChatMessage,
   ChatShellAction,
   EnhancePromptResponse,
@@ -307,6 +308,8 @@ async function consumeChatEvents(
   events: AsyncIterable<WorkspaceSseEvent>,
   workspaceId: string,
   usedLane: ModelLane | null,
+  chatIntent: ChatIntent,
+  lockedFiles: readonly string[],
   abortSignal: AbortSignal,
   kernel: StoreKernel,
 ): Promise<{
@@ -323,6 +326,7 @@ async function consumeChatEvents(
   let usedModel: string | null = null;
   let creditsCharged = 0;
   let receivedSnapshotEvent = false;
+  const lockedSet = new Set(lockedFiles);
 
   for await (const event of events) {
     if (event.type === "token") {
@@ -330,12 +334,20 @@ async function consumeChatEvents(
       kernel.setState({
         streamingDraft: { text: draftText, fileOps: [...fileOps], shellOps: [...shellOps], modelId: usedModel, lane: usedLane },
       });
+    } else if (event.type === "status") {
+      kernel.setState({ announcement: event.message });
     } else if (event.type === "intent_upgrade" && event.mode === "build_app") {
+      if (chatIntent === "discuss") continue;
       if (kernel.getState().route.kind !== "studio") {
         kernel.transitionToStudio(workspaceId, "STUDIO_BUILDING");
         await kernel.ensureStudioController();
       }
     } else if (event.type === "file_op") {
+      if (chatIntent === "discuss") continue;
+      if (lockedSet.has(event.path)) {
+        kernel.setState({ announcement: `Skipped locked file: ${event.path}` });
+        continue;
+      }
       if (kernel.getState().route.kind !== "studio") {
         kernel.transitionToStudio(workspaceId, "STUDIO_BUILDING");
       }
@@ -351,6 +363,7 @@ async function consumeChatEvents(
         streamingDraft: { text: draftText, fileOps: [...fileOps], shellOps: [...shellOps], modelId: usedModel, lane: usedLane },
       });
     } else if (event.type === "shell_op") {
+      if (chatIntent === "discuss") continue;
       const shell: ChatShellAction = { command: event.command, cwd: event.cwd };
       shellOps.push(shell);
       const controller = await kernel.ensureStudioController();
@@ -528,6 +541,7 @@ async function runPromptTurn(
   rawPrompt: string,
   forceStudio: boolean,
   attachments: readonly ImageAttachment[] | undefined,
+  overrideChatIntent: ChatIntent | undefined,
   setAbort: (abort: AbortController | null) => void,
   puterSdk: PuterSdkClient | undefined,
   navigate: (path: string) => void,
@@ -629,6 +643,10 @@ async function runPromptTurn(
     });
 
     const targetMode = kernel.getState().route.kind === "studio" || forceStudio ? "studio" : "chat";
+    const activeChatIntent: ChatIntent =
+      overrideChatIntent ?? (kernel.getState().route.kind === "studio" ? kernel.getState().chatIntent : "build");
+    const lockedFiles = kernel.getState().lockedFiles;
+    const contextFiles = kernel.getState().contextFiles;
     const workspaceSummary = {
       files: Object.keys(kernel.getState().files),
       supabaseBound: kernel.getState().cloud.activeDbBinding !== null,
@@ -645,6 +663,9 @@ async function runPromptTurn(
             prompt,
             preset: route.preset,
             mode: targetMode,
+            chatIntent: activeChatIntent,
+            lockedFiles,
+            contextFiles,
             history: priorMessages,
             personalContext: kernel.getState().context.profile?.profile ?? null,
             workspaceSummary,
@@ -658,6 +679,9 @@ async function runPromptTurn(
               prompt,
               ...(route.kind === "server_standard" && route.lane ? { lane: route.lane } : {}),
               mode: targetMode,
+              chatIntent: activeChatIntent,
+              ...(lockedFiles.length > 0 ? { lockedFiles } : {}),
+              ...(contextFiles.length > 0 ? { contextFiles } : {}),
               workspaceSummary,
               preferByokProvider:
                 route.kind === "server_byok"
@@ -673,6 +697,8 @@ async function runPromptTurn(
       eventStream,
       workspace.id,
       usedLane,
+      activeChatIntent,
+      lockedFiles,
       abort.signal,
       kernel,
     );
@@ -683,6 +709,7 @@ async function runPromptTurn(
       role: "assistant",
       content: {
         text: outcome.draftText,
+        chatIntent: activeChatIntent,
         fileOps: outcome.fileOps.length > 0 ? outcome.fileOps : undefined,
         shellOps: outcome.shellOps.length > 0 ? outcome.shellOps : undefined,
       },
@@ -698,6 +725,7 @@ async function runPromptTurn(
     kernel.setState({
       busyChat: false,
       streamingDraft: null,
+      contextFiles: [],
       messages: [...kernel.getState().messages, assistantMessage],
       viewState: kernel.getState().route.kind === "studio" ? "STUDIO_READY" : kernel.getState().viewState,
       announcement:
@@ -712,6 +740,7 @@ async function runPromptTurn(
           userContent: prompt,
           assistantContent: outcome.draftText,
           modelLabel: outcome.usedModel ?? `puter:${route.preset}`,
+          chatIntent: activeChatIntent,
           ...(outcome.fileOps.length > 0 || outcome.shellOps.length > 0
             ? {
                 actions: {
@@ -791,6 +820,7 @@ export function createChatAndRepairActions(
     rawPrompt: string,
     forceStudio = false,
     attachments?: readonly ImageAttachment[],
+    overrideChatIntent?: ChatIntent,
   ) =>
     runPromptTurn(
       api,
@@ -798,6 +828,7 @@ export function createChatAndRepairActions(
       rawPrompt,
       forceStudio,
       attachments,
+      overrideChatIntent,
       setAbort,
       options?.puterSdk,
       navigate,

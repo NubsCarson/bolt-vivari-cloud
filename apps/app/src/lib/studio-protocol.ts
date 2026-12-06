@@ -1,4 +1,5 @@
 import type {
+  ChatIntent,
   PersonalContextProfile,
   WorkspaceMode,
   WorkspaceSseEvent,
@@ -11,6 +12,9 @@ const KNOWN_OPEN_PREFIX = "<bolt_";
 
 export interface PuterPromptContext {
   readonly mode: WorkspaceMode;
+  readonly chatIntent?: ChatIntent;
+  readonly lockedFiles?: readonly string[];
+  readonly contextFiles?: readonly string[];
   readonly personalContext?: PersonalContextProfile | null;
   readonly workspaceSummary?: WorkspaceSummaryInput;
   readonly existingFiles?: Readonly<Record<string, string>>;
@@ -66,9 +70,17 @@ function formatExistingFilesSnippet(
   files: Readonly<Record<string, string>> | undefined,
   budgetChars: number,
   maxFiles: number,
+  priorityPaths?: readonly string[],
 ): string {
   if (!files) return "";
-  const entries = Object.entries(files).filter(([path]) => !path.startsWith("node_modules/"));
+  const prioritySet = new Set(priorityPaths ?? []);
+  const entries = Object.entries(files)
+    .filter(([path]) => !path.startsWith("node_modules/"))
+    .sort(([a], [b]) => {
+      const aPri = prioritySet.has(a) ? 0 : 1;
+      const bPri = prioritySet.has(b) ? 0 : 1;
+      return aPri - bPri;
+    });
   if (entries.length === 0) return "";
   const parts: string[] = [];
   let used = 0;
@@ -86,6 +98,29 @@ function formatExistingFilesSnippet(
 }
 
 export function buildPuterChatSystemPrompt(input: PuterPromptContext): string {
+  if (input.chatIntent === "discuss") {
+    const parts: string[] = [
+      "You are vibecel in Discuss & Plan mode.",
+      "Answer questions, explain architecture, and propose clear step-by-step plans in plain markdown.",
+      "NEVER emit <bolt_file> or <bolt_shell> tags and NEVER modify files in Discuss mode.",
+    ];
+    if (input.workspaceSummary) {
+      parts.push(
+        `Workspace files: ${input.workspaceSummary.files.slice(0, 60).join(", ")}.`,
+      );
+    }
+    const snippet = formatExistingFilesSnippet(
+      input.existingFiles,
+      MAX_EXISTING_FILE_CHARS,
+      10,
+      input.contextFiles,
+    );
+    if (snippet) {
+      parts.push(`Referenced workspace files:\n${snippet}`);
+    }
+    return parts.join("\n\n");
+  }
+
   const parts: string[] = [
     "You are vibecel, an AI application builder that runs live React + Vite web apps in a browser sandbox.",
     "Always reply concisely and clearly. When the user wants to build or modify an application, emit structured XML action blocks:",
@@ -104,6 +139,12 @@ export function buildPuterChatSystemPrompt(input: PuterPromptContext): string {
     );
   }
 
+  if (input.lockedFiles && input.lockedFiles.length > 0) {
+    parts.push(
+      `LOCKED FILES (DO NOT MODIFY OR DELETE): ${input.lockedFiles.join(", ")}.`,
+    );
+  }
+
   if (input.personalContext) {
     parts.push(
       `Personal Context Profile (opt-in): Role=${input.personalContext.role}; Industry=${input.personalContext.industry}; Tools=${input.personalContext.toolsUsed.join(", ")}; Focus=${input.personalContext.focusAreas.join(", ")}.`,
@@ -116,7 +157,12 @@ export function buildPuterChatSystemPrompt(input: PuterPromptContext): string {
     );
   }
 
-  const fileSnippet = formatExistingFilesSnippet(input.existingFiles, MAX_EXISTING_FILE_CHARS, 10);
+  const fileSnippet = formatExistingFilesSnippet(
+    input.existingFiles,
+    MAX_EXISTING_FILE_CHARS,
+    10,
+    input.contextFiles,
+  );
   if (fileSnippet) {
     parts.push(`Current workspace files:\n${fileSnippet}`);
   }

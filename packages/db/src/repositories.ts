@@ -97,6 +97,7 @@ interface WorkspaceRow extends Record<string, unknown> {
   readonly cloud_adapter: WorkspaceCloudAdapterId;
   readonly preview_status: PreviewStatus;
   readonly last_snapshot_id: string | null;
+  readonly pinned?: number;
   readonly created_at: number;
   readonly updated_at: number;
 }
@@ -121,6 +122,7 @@ interface WorkspaceSnapshotRow extends Record<string, unknown> {
   readonly manifest_json: string;
   readonly archive_blob_key: string;
   readonly file_count: number;
+  readonly label?: string | null;
   readonly created_at: number;
 }
 
@@ -233,6 +235,7 @@ function mapWorkspace(row: WorkspaceRow): Workspace {
     cloudAdapter: row.cloud_adapter,
     previewStatus: row.preview_status,
     lastSnapshotId: row.last_snapshot_id,
+    pinned: row.pinned === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -261,6 +264,7 @@ function mapSnapshot(row: WorkspaceSnapshotRow): WorkspaceSnapshot {
     manifest: JSON.parse(row.manifest_json) as Readonly<Record<string, SnapshotManifestEntry>>,
     archiveBlobKey: row.archive_blob_key,
     fileCount: row.file_count,
+    label: row.label ?? null,
     createdAt: row.created_at,
   };
 }
@@ -539,7 +543,10 @@ function createWorkspacesRepo(db: DbStore) {
   const workspaces = {
     listByUserId(userId: string): readonly Workspace[] {
       return db
-        .query<WorkspaceRow>("SELECT * FROM workspaces WHERE user_id = ? ORDER BY updated_at DESC", [userId])
+        .query<WorkspaceRow>(
+          "SELECT * FROM workspaces WHERE user_id = ? ORDER BY pinned DESC, updated_at DESC, rowid DESC",
+          [userId],
+        )
         .map(mapWorkspace);
     },
     countByUserId(userId: string): number {
@@ -592,22 +599,31 @@ function createWorkspacesRepo(db: DbStore) {
         readonly mode?: WorkspaceMode;
         readonly previewStatus?: PreviewStatus;
         readonly lastSnapshotId?: string | null;
+        readonly pinned?: boolean;
       },
     ): Workspace | undefined {
       const existing = workspaces.findByIdForUser(workspaceId, userId);
       if (!existing) {
         return undefined;
       }
-      const now = Date.now();
+      const onlyPinnedChanged =
+        patch.pinned !== undefined &&
+        patch.title === undefined &&
+        patch.mode === undefined &&
+        patch.previewStatus === undefined &&
+        patch.lastSnapshotId === undefined;
+      const nextUpdatedAt = onlyPinnedChanged ? existing.updatedAt : Date.now();
+      const nextPinned = patch.pinned !== undefined ? (patch.pinned ? 1 : 0) : existing.pinned ? 1 : 0;
       db.execute(
-        `UPDATE workspaces SET title = ?, mode = ?, preview_status = ?, last_snapshot_id = ?, updated_at = ?
+        `UPDATE workspaces SET title = ?, mode = ?, preview_status = ?, last_snapshot_id = ?, pinned = ?, updated_at = ?
          WHERE id = ? AND user_id = ?`,
         [
           patch.title ?? existing.title,
           patch.mode ?? existing.mode,
           patch.previewStatus ?? existing.previewStatus,
           patch.lastSnapshotId !== undefined ? patch.lastSnapshotId : existing.lastSnapshotId,
-          now,
+          nextPinned,
+          nextUpdatedAt,
           workspaceId,
           userId,
         ],
@@ -690,6 +706,43 @@ function createChatMessagesRepo(db: DbStore) {
         )
         .map(mapChatMessage);
     },
+    findByIdForWorkspace(workspaceId: string, messageId: string): ChatMessage | undefined {
+      const row = db.queryOne<ChatMessageRow>(
+        "SELECT * FROM chat_messages WHERE workspace_id = ? AND id = ?",
+        [workspaceId, messageId],
+      );
+      return row ? mapChatMessage(row) : undefined;
+    },
+    listUpToMessage(workspaceId: string, messageId: string): readonly ChatMessage[] | null {
+      const anchor = db.queryOne<{ readonly _rid: number }>(
+        "SELECT rowid AS _rid FROM chat_messages WHERE workspace_id = ? AND id = ?",
+        [workspaceId, messageId],
+      );
+      if (!anchor) {
+        return null;
+      }
+      return db
+        .query<ChatMessageRow>(
+          "SELECT * FROM chat_messages WHERE workspace_id = ? AND rowid <= ? ORDER BY rowid ASC",
+          [workspaceId, anchor._rid],
+        )
+        .map(mapChatMessage);
+    },
+    deleteAfterMessage(workspaceId: string, messageId: string): number | null {
+      const anchor = db.queryOne<{ readonly _rid: number }>(
+        "SELECT rowid AS _rid FROM chat_messages WHERE workspace_id = ? AND id = ?",
+        [workspaceId, messageId],
+      );
+      if (!anchor) {
+        return null;
+      }
+      const res = db.execute(
+        "DELETE FROM chat_messages WHERE workspace_id = ? AND rowid > ?",
+        [workspaceId, anchor._rid],
+      );
+      db.execute("UPDATE workspaces SET updated_at = ? WHERE id = ?", [Date.now(), workspaceId]);
+      return res.changes;
+    },
     append(input: {
       readonly workspaceId: string;
       readonly role: ChatMessageRole;
@@ -700,9 +753,10 @@ function createChatMessagesRepo(db: DbStore) {
       readonly outputTokens?: number;
       readonly costMicroUsd?: number;
       readonly creditsCharged?: number;
+      readonly createdAt?: number;
     }): ChatMessage {
       const id = `msg_${randomUUID()}`;
-      const createdAt = Date.now();
+      const createdAt = input.createdAt ?? Date.now();
       db.execute(
         `INSERT INTO chat_messages (
           id, workspace_id, role, content_json, model_id, lane, input_tokens, output_tokens, cost_microusd, credits_charged, created_at
@@ -775,7 +829,7 @@ function createSnapshotsRepo(
       workspaceId: string,
       userId: string,
       files: Readonly<Record<string, string>>,
-      options?: { readonly maxSnapshots?: number },
+      options?: { readonly maxSnapshots?: number; readonly label?: string | null },
     ): WorkspaceSnapshot | undefined {
       const workspace = workspaces.findByIdForUser(workspaceId, userId);
       if (!workspace) {
@@ -784,6 +838,7 @@ function createSnapshotsRepo(
       const now = Date.now();
       const id = `snap_${randomUUID()}`;
       const blobKey = `blob_${workspaceId}_${id}`;
+      const cleanLabel = options?.label?.trim() ? options.label.trim().slice(0, 120) : null;
       const manifest: Record<string, SnapshotManifestEntry> = {};
       const keys = Object.keys(files).sort();
       for (const filePath of keys) {
@@ -797,9 +852,9 @@ function createSnapshotsRepo(
           [blobKey, JSON.stringify(files), now],
         );
         db.execute(
-          `INSERT INTO workspace_snapshots (id, workspace_id, manifest_json, archive_blob_key, file_count, created_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-          [id, workspaceId, JSON.stringify(manifest), blobKey, keys.length, now],
+          `INSERT INTO workspace_snapshots (id, workspace_id, manifest_json, archive_blob_key, file_count, label, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [id, workspaceId, JSON.stringify(manifest), blobKey, keys.length, cleanLabel, now],
         );
         db.execute(
           "UPDATE workspaces SET last_snapshot_id = ?, updated_at = ? WHERE id = ? AND user_id = ?",
@@ -814,6 +869,7 @@ function createSnapshotsRepo(
           manifest,
           archiveBlobKey: blobKey,
           fileCount: keys.length,
+          label: cleanLabel,
           createdAt: now,
         };
       });

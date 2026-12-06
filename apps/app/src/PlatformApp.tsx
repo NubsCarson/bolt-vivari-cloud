@@ -5,11 +5,13 @@ import { BillingDialog } from "./components/BillingDialog.tsx";
 import { ChatHome } from "./components/ChatHome.tsx";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { EnvVarsDialog } from "./components/EnvVarsDialog.tsx";
+import { ImportProjectDialog } from "./components/ImportProjectDialog.tsx";
 import { PrivacyDialog } from "./components/PrivacyDialog.tsx";
 import { PublishDialog } from "./components/PublishDialog.tsx";
 import { PuterAuthBridge } from "./components/PuterAuthBridge.tsx";
 import { StudioWorkbench } from "./components/StudioWorkbench.tsx";
 import { TopBar } from "./components/TopBar.tsx";
+import { WorkspaceSidebar } from "./components/WorkspaceSidebar.tsx";
 import { type PlatformStore, createPlatformStore } from "./state/platform-store.ts";
 
 let defaultStore: PlatformStore | null = null;
@@ -95,16 +97,22 @@ export function PlatformApp({ store }: PlatformAppProps) {
         </div>
       )}
 
-      {isStudio ? (
-        <StudioWorkbench snapshot={snapshot} store={activeStore} />
-      ) : (
-        <ChatHome snapshot={snapshot} store={activeStore} />
-      )}
+      <div className={`flex min-h-0 flex-1 ${isStudio ? "overflow-hidden" : ""}`}>
+        <WorkspaceSidebar snapshot={snapshot} store={activeStore} />
+        <div className={`flex min-w-0 flex-1 flex-col ${isStudio ? "min-h-0 overflow-hidden" : ""}`}>
+          {isStudio ? (
+            <StudioWorkbench snapshot={snapshot} store={activeStore} />
+          ) : (
+            <ChatHome snapshot={snapshot} store={activeStore} />
+          )}
+        </div>
+      </div>
 
       <BillingDialog snapshot={snapshot} store={activeStore} />
       <PrivacyDialog snapshot={snapshot} store={activeStore} />
       <PublishDialog snapshot={snapshot} store={activeStore} />
       <EnvVarsDialog snapshot={snapshot} store={activeStore} />
+      <ImportProjectDialog snapshot={snapshot} store={activeStore} />
       <CommandPalette snapshot={snapshot} store={activeStore} />
 
       <p role="status" aria-live="polite" className="sr-only">

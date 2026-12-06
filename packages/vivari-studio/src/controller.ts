@@ -1,5 +1,7 @@
 import type {
   ChatFileAction,
+  VivariBrowserLogEntry,
+  VivariBrowserLogLevel,
   VivariFileNode,
   VivariPreviewCheckResult,
   VivariPreviewState,
@@ -9,7 +11,9 @@ import type {
   WorkspaceSnapshotPayload,
 } from "@repo/contracts";
 import {
+  VIVARI_BROWSER_LOG_DEDUP_MS,
   VIVARI_MAX_AUTO_REPAIR_ATTEMPTS,
+  VIVARI_MAX_BROWSER_LOGS,
   VIVARI_MAX_OUTPUT_CHARS,
   VIVARI_MAX_TERMINAL_CHUNKS,
   VIVARI_PREVIEW_CHECK_TIMEOUT_MS,
@@ -23,6 +27,7 @@ import {
   computeContentRevision,
   filesRecordToTree,
   formatEnvFile,
+  inferProjectCommands,
   isIgnoredWorkspacePath,
   normalizeProjectPath,
   parseEnvFile,
@@ -47,6 +52,14 @@ import {
 } from "./runtime-adapter.ts";
 import { buildZipArchive } from "./zip.ts";
 
+export interface VivariTrackedProcessSummary {
+  readonly id: string;
+  readonly command: string;
+  readonly running: boolean;
+  readonly exitCode: number | null;
+  readonly isDevServer: boolean;
+}
+
 export interface VivariStudioSnapshot {
   readonly status: VivariRuntimeStatus;
   readonly error: string | null;
@@ -61,6 +74,8 @@ export interface VivariStudioSnapshot {
   readonly activePreviewUrl: string | null;
   readonly lastCheckResult: VivariPreviewCheckResult | null;
   readonly terminalChunks: readonly VivariTerminalChunk[];
+  readonly browserLogs: readonly VivariBrowserLogEntry[];
+  readonly activeProcesses: readonly VivariTrackedProcessSummary[];
   readonly runningCommand: string | null;
   readonly repairAttempt: number;
   readonly maxRepairAttempts: number;
@@ -149,6 +164,11 @@ export interface VivariStudioController {
   setInspectorMode?(enabled: boolean): void;
   onElementSelected?(listener: (element: VivariSelectedElement) => void): () => void;
   runShell(command: string, options?: RunShellOptions): Promise<ShellRunResult>;
+  stopProcess(processId: string): boolean;
+  stopAllDevServers(): number;
+  restartDevServer(command?: string, options?: RunShellOptions): Promise<ShellRunResult>;
+  clearBrowserLogs(): void;
+  clearTerminal(): void;
   getEnvVars(): Readonly<Record<string, string>>;
   setEnvVars(vars: Readonly<Record<string, string>>, options?: SetEnvVarsOptions): Promise<void>;
   checkPreview(options?: CheckPreviewOptions): Promise<VivariPreviewCheckResult>;
@@ -190,6 +210,7 @@ interface ControllerCoreState {
   detachRuntimeIframe: (() => void) | null;
   previewReadyOrigin: string | null;
   desiredTheme: "light" | "dark" | null;
+  lastDevServerCommand: string | null;
   customEnvVars: Record<string, string>;
   disposed: boolean;
 }
@@ -254,6 +275,103 @@ function appendTerminal(core: ControllerCoreState, stream: VivariTerminalChunk["
   emitSnapshot(core, { terminalChunks: bounded });
 }
 
+function buildActiveProcesses(core: ControllerCoreState): readonly VivariTrackedProcessSummary[] {
+  const summaries: VivariTrackedProcessSummary[] = [];
+  for (const rec of core.processes.values()) {
+    summaries.push({
+      id: rec.id,
+      command: rec.command,
+      running: rec.running,
+      exitCode: rec.exitCode,
+      isDevServer: isLikelyDevServerCommand(rec.command),
+    });
+  }
+  return summaries.slice(-20);
+}
+
+function appendBrowserLog(
+  core: ControllerCoreState,
+  input: {
+    readonly level: VivariBrowserLogLevel;
+    readonly message: string;
+    readonly timestamp?: number;
+    readonly url?: string;
+    readonly status?: number;
+  },
+): void {
+  const message = input.message.trim().slice(0, 1600);
+  if (!message) return;
+  const timestamp =
+    typeof input.timestamp === "number" && Number.isFinite(input.timestamp) ? input.timestamp : Date.now();
+  const normalizedUrl =
+    typeof input.url === "string" && input.url.trim().length > 0 ? input.url.trim().slice(0, 500) : undefined;
+  const normalizedStatus =
+    typeof input.status === "number" && Number.isInteger(input.status) && input.status >= 0
+      ? input.status
+      : undefined;
+
+  const existing = core.snapshot.browserLogs;
+  const last = existing[existing.length - 1];
+  if (
+    last &&
+    last.level === input.level &&
+    last.message === message &&
+    last.url === normalizedUrl &&
+    last.status === normalizedStatus &&
+    Math.abs(timestamp - last.timestamp) <= VIVARI_BROWSER_LOG_DEDUP_MS
+  ) {
+    return;
+  }
+
+  const entry: VivariBrowserLogEntry = {
+    id: `bl-${crypto.randomUUID().slice(0, 8)}`,
+    level: input.level,
+    message,
+    timestamp,
+    ...(normalizedUrl !== undefined ? { url: normalizedUrl } : {}),
+    ...(normalizedStatus !== undefined ? { status: normalizedStatus } : {}),
+  };
+  const next = [...existing, entry];
+  const bounded = next.length > VIVARI_MAX_BROWSER_LOGS ? next.slice(-VIVARI_MAX_BROWSER_LOGS) : next;
+  emitSnapshot(core, { browserLogs: bounded });
+}
+
+function stopProcessInCore(core: ControllerCoreState, processId: string): boolean {
+  const rec = core.processes.get(processId);
+  if (!rec) return false;
+  if (rec.running) {
+    rec.proc.kill();
+    rec.running = false;
+    emitSnapshot(core, {
+      activeProcesses: buildActiveProcesses(core),
+      ...(core.snapshot.runningCommand === rec.command ? { runningCommand: null } : {}),
+    });
+  }
+  return true;
+}
+
+function stopAllDevServersInCore(core: ControllerCoreState): number {
+  let stopped = 0;
+  let clearedRunning = false;
+  for (const rec of core.processes.values()) {
+    if (rec.running && isLikelyDevServerCommand(rec.command)) {
+      rec.proc.kill();
+      rec.running = false;
+      stopped += 1;
+      if (core.snapshot.runningCommand === rec.command) {
+        clearedRunning = true;
+      }
+    }
+  }
+  if (stopped > 0) {
+    emitSnapshot(core, {
+      activeProcesses: buildActiveProcesses(core),
+      ...(clearedRunning ? { runningCommand: null } : {}),
+    });
+  }
+  return stopped;
+}
+
 function updatePreview(
   core: ControllerCoreState,
   port: number,
@@ -295,6 +413,7 @@ function createCoreState(options: VivariStudioControllerOptions): ControllerCore
     detachRuntimeIframe: null,
     previewReadyOrigin: null,
     desiredTheme: null,
+    lastDevServerCommand: null,
     customEnvVars: initialEnvVars,
     disposed: false,
     snapshot: {
@@ -311,6 +430,8 @@ function createCoreState(options: VivariStudioControllerOptions): ControllerCore
       activePreviewUrl: null,
       lastCheckResult: null,
       terminalChunks: [],
+      browserLogs: [],
+      activeProcesses: [],
       runningCommand: null,
       repairAttempt: 0,
       maxRepairAttempts,
@@ -474,6 +595,9 @@ async function runShellInCore(
 ): Promise<ShellRunResult> {
   const activeRuntime = await ensureBootedRuntime(core, shellOptions.signal);
   const trimmed = command.trim();
+  if (isLikelyDevServerCommand(trimmed)) {
+    core.lastDevServerCommand = trimmed;
+  }
   const shouldWaitForServerReady =
     shellOptions.waitForServerReady === true ||
     (shellOptions.waitForServerReady !== false && !shellOptions.background && isLikelyDevServerCommand(trimmed));
@@ -521,6 +645,7 @@ async function runShellInCore(
 
   const record: TrackedProcess = { id: processId, command, proc, output: "", exitCode: null, running: true };
   core.processes.set(processId, record);
+  emitSnapshot(core, { activeProcesses: buildActiveProcesses(core) });
 
   const streamDone = proc.output
     .pipeTo(
@@ -538,18 +663,20 @@ async function runShellInCore(
       await streamDone;
       record.exitCode = code;
       record.running = false;
-      if (core.snapshot.runningCommand === command) {
-        emitSnapshot(core, { runningCommand: null });
-      }
+      emitSnapshot(core, {
+        activeProcesses: buildActiveProcesses(core),
+        ...(core.snapshot.runningCommand === command ? { runningCommand: null } : {}),
+      });
       appendTerminal(core, "system", `\r\n[exit ${String(code)}]\r\n`);
       return code;
     })
     .catch(() => {
       record.exitCode = -1;
       record.running = false;
-      if (core.snapshot.runningCommand === command) {
-        emitSnapshot(core, { runningCommand: null });
-      }
+      emitSnapshot(core, {
+        activeProcesses: buildActiveProcesses(core),
+        ...(core.snapshot.runningCommand === command ? { runningCommand: null } : {}),
+      });
       return -1;
     });
 
@@ -572,6 +699,24 @@ async function runShellInCore(
 
   await exitPromise;
   return { processId, exitCode: record.exitCode, output: record.output, running: false };
+}
+
+async function restartDevServerInCore(
+  core: ControllerCoreState,
+  command?: string,
+  options?: RunShellOptions,
+): Promise<ShellRunResult> {
+  const inferred = inferProjectCommands(core.snapshot.files);
+  const targetCommand =
+    command?.trim() || core.lastDevServerCommand || inferred.startCommand || "npm run dev";
+  stopAllDevServersInCore(core);
+  core.previewReadyOrigin = null;
+  emitSnapshot(core, { previews: [], lastCheckResult: null });
+  appendTerminal(core, "system", `\r\n[restarting dev server: ${targetCommand}]\r\n`);
+  return runShellInCore(core, targetCommand, {
+    ...options,
+    waitForServerReady: options?.waitForServerReady ?? true,
+  });
 }
 
 async function checkAndRecoverPreview(
@@ -698,10 +843,21 @@ function attachIframeToCore(core: ControllerCoreState, frame: HTMLIFrameElement 
       emitSnapshot(core, { inspectorEnabled: false });
       return;
     }
+    if (parsed.type === "BOLT_PREVIEW_CONSOLE") {
+      appendBrowserLog(core, {
+        level: parsed.level,
+        message: parsed.message,
+        ...(parsed.timestamp !== undefined ? { timestamp: parsed.timestamp } : {}),
+        ...(parsed.url !== undefined ? { url: parsed.url } : {}),
+        ...(parsed.status !== undefined ? { status: parsed.status } : {}),
+      });
+      return;
+    }
     if (!currentPreview) return;
 
     if (parsed.type === "BOLT_PREVIEW_ERROR") {
       const formatted = parsed.stack ? `${parsed.message}\n${parsed.stack}` : parsed.message;
+      appendBrowserLog(core, { level: "error", message: formatted.slice(0, 1600) });
       updatePreview(core, currentPreview.port, (entry) => ({
         ...entry,
         crashed: true,
@@ -852,15 +1008,7 @@ export function createVivariStudioController(options: VivariStudioControllerOpti
       const rec = core.processes.get(processId);
       return rec ? { processId: rec.id, running: rec.running, exitCode: rec.exitCode, output: rec.output } : null;
     },
-    stopProcess: (processId) => {
-      const rec = core.processes.get(processId);
-      if (!rec) return false;
-      if (rec.running) {
-        rec.proc.kill();
-        rec.running = false;
-      }
-      return true;
-    },
+    stopProcess: (processId) => stopProcessInCore(core, processId),
     checkPreview: (checkOpts) => checkAndRecoverPreview(core, checkOpts),
   });
 
@@ -953,6 +1101,19 @@ export function createVivariStudioController(options: VivariStudioControllerOpti
       };
     },
     runShell: (command, shellOpts) => runShellInCore(core, command, shellOpts),
+    stopProcess: (processId) => stopProcessInCore(core, processId),
+    stopAllDevServers: () => stopAllDevServersInCore(core),
+    restartDevServer: (command, shellOpts) => restartDevServerInCore(core, command, shellOpts),
+    clearBrowserLogs: () => {
+      if (core.snapshot.browserLogs.length > 0) {
+        emitSnapshot(core, { browserLogs: [] });
+      }
+    },
+    clearTerminal: () => {
+      if (core.snapshot.terminalChunks.length > 0) {
+        emitSnapshot(core, { terminalChunks: [] });
+      }
+    },
     getEnvVars: () => ({ ...core.customEnvVars }),
     setEnvVars,
     checkPreview: (checkOpts) => checkAndRecoverPreview(core, checkOpts),
@@ -961,6 +1122,7 @@ export function createVivariStudioController(options: VivariStudioControllerOpti
     },
     reportPreviewError: (port, message, stack) => {
       const formatted = stack ? `${message}\n${stack}` : message;
+      appendBrowserLog(core, { level: "error", message: formatted.slice(0, 1600) });
       if (!core.snapshot.previews.some((entry) => entry.port === port)) return;
       updatePreview(core, port, (entry) => ({ ...entry, crashed: true, lastError: formatted.slice(0, 1600) }));
     },

@@ -23,6 +23,8 @@ export interface ImageAttachment {
 
 export type ModelLane = "fast" | "frontier_code" | "reasoning";
 
+export type ChatIntent = "build" | "discuss";
+
 export const FREE_OPENROUTER_MODEL = "openrouter/free";
 
 export type ByokProvider = "openrouter" | "anthropic" | "openai" | "gemini";
@@ -53,6 +55,10 @@ export interface AgentContextInput {
   readonly workspaceId: string;
   readonly tier: SubscriptionTier;
   readonly lane: ModelLane;
+  readonly chatIntent?: ChatIntent;
+  readonly lockedFiles?: readonly string[];
+  readonly contextFiles?: readonly string[];
+  readonly contextFileContents?: Readonly<Record<string, string>>;
   readonly systemHints?: string;
   readonly personalContext?: PersonalContextProfile | null;
   readonly workspaceSummary?: WorkspaceSummaryInput;
@@ -88,6 +94,7 @@ export type AgentStreamEvent =
       readonly targetFiles: readonly string[];
     }
   | ({ readonly type: "usage" } & AgentUsageMetrics)
+  | { readonly type: "status"; readonly message: string }
   | { readonly type: "error"; readonly code: string; readonly message: string; readonly retryable: boolean }
   | { readonly type: "done"; readonly finishReason: "stop" | "length" | "tool" | "aborted" };
 
@@ -108,6 +115,7 @@ export type WorkspaceSseEvent =
       readonly targetFiles: readonly string[];
     }
   | ({ readonly type: "usage" } & AgentUsageMetrics)
+  | { readonly type: "status"; readonly message: string }
   | { readonly type: "credits_updated"; readonly creditsCharged: number; readonly summary: CreditSummary }
   | { readonly type: "snapshot_saved"; readonly snapshot: WorkspaceSnapshotSummary }
   | { readonly type: "error"; readonly code: string; readonly message: string; readonly retryable: boolean }

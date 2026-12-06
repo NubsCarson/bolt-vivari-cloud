@@ -5,14 +5,18 @@ import {
   ELIZA_OS_ROADMAP_DESCRIPTOR,
   ElizaOSNotEnabledError,
   ElizaOSRuntimeAdapterStub,
+  MAX_CONTEXT_FILES_TOTAL_CHARS,
   MockDemoRuntimeAdapter,
   PlatformGatewayAdapter,
+  boundAgentMessageHistory,
   buildChatSystemPrompt,
+  buildDiscussSystemPrompt,
   calculateCostMicroUsd,
   createAgentRuntimeAdapter,
   createStructuredActionParser,
   detectBuildIntent,
   hasConfiguredCloudProvider,
+  quoteExactWirePayload,
   readGatewayConfigFromEnv,
   resolveEffectiveLane,
 } from "../src/index.ts";
@@ -648,5 +652,194 @@ describe("VibeCloud Managed Backend prompting", () => {
     expect(calculateCostMicroUsd({ model: "gpt-4.1", inputTokens: 1_000_000, outputTokens: 0 })).toBe(2_000_000);
     expect(calculateCostMicroUsd({ model: "anthropic/claude-haiku-5.5", inputTokens: 1_000_000, outputTokens: 1_000_000 })).toBe(600_000);
     expect(calculateCostMicroUsd({ model: "openai/gpt-5-mini", inputTokens: 1_000_000, outputTokens: 1_000_000 })).toBe(2_250_000);
+  });
+});
+
+describe("Discuss mode, lockedFiles, and @file context", () => {
+  test("buildDiscussSystemPrompt forbids code mutations and buildChatSystemPrompt embeds lockedFiles and bounded @file context", () => {
+    const discussInput = {
+      userId: "u-disc",
+      workspaceId: "ws-disc",
+      tier: "pro" as const,
+      lane: "frontier_code" as const,
+      chatIntent: "discuss" as const,
+      lockedFiles: ["./src/auth.ts", "src/auth.ts", "/src/config.ts"],
+      contextFiles: ["src/App.tsx", "src/store.ts"],
+      contextFileContents: {
+        "./src/App.tsx": "export function App() { return <main>Hi</main>; }",
+        "src/store.ts": "export const count = 1;",
+        "src/extra.ts": "export const extra = true;",
+      },
+      messages: [{ role: "user" as const, content: "How should we add dark mode?" }],
+    };
+
+    const discussPrompt = buildDiscussSystemPrompt(discussInput);
+    const viaChatPrompt = buildChatSystemPrompt(discussInput);
+    expect(viaChatPrompt).toBe(discussPrompt);
+    expect(discussPrompt).toContain("Discuss & Plan mode");
+    expect(discussPrompt).toContain("NEVER emit <bolt_file> or <bolt_shell>");
+    expect(discussPrompt).toContain("src/auth.ts, src/config.ts");
+    expect(discussPrompt).toContain("Prioritized @file Context");
+    expect(discussPrompt).toContain("--- PINNED FILE: src/App.tsx ---");
+    expect(discussPrompt).toContain("--- PINNED FILE: src/store.ts ---");
+    expect(discussPrompt.indexOf("--- PINNED FILE: src/App.tsx ---")).toBeLessThan(
+      discussPrompt.indexOf("--- PINNED FILE: src/extra.ts ---"),
+    );
+
+    const buildPromptWithHugeContext = buildChatSystemPrompt({
+      ...discussInput,
+      chatIntent: "build",
+      contextFiles: ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"],
+      contextFileContents: {
+        "src/a.ts": "a".repeat(12_000),
+        "src/b.ts": "b".repeat(12_000),
+        "src/c.ts": "c".repeat(12_000),
+        "src/d.ts": "d".repeat(12_000),
+      },
+    });
+    expect(buildPromptWithHugeContext).toContain("DO NOT modify, patch, overwrite, or delete");
+    expect(buildPromptWithHugeContext.length).toBeLessThan(MAX_CONTEXT_FILES_TOTAL_CHARS + 5_000);
+
+    const baseSystemPrompt = buildChatSystemPrompt({
+      userId: "u-disc",
+      workspaceId: "ws-disc",
+      tier: "pro",
+      lane: "frontier_code",
+      messages: discussInput.messages,
+    });
+    const bounded = boundAgentMessageHistory(discussInput.messages);
+    const baseQuote = quoteExactWirePayload({
+      lane: "frontier_code",
+      systemPrompt: baseSystemPrompt,
+      messages: bounded,
+      maxOutputTokens: 2048,
+    });
+    const pinnedQuote = quoteExactWirePayload({
+      lane: "frontier_code",
+      systemPrompt: buildPromptWithHugeContext,
+      messages: bounded,
+      maxOutputTokens: 2048,
+    });
+    expect(pinnedQuote.textInputUtf8Bytes).toBeGreaterThan(baseQuote.textInputUtf8Bytes);
+    expect(pinnedQuote.quotedInputTokens).toBeGreaterThan(baseQuote.quotedInputTokens);
+  });
+
+  test("PlatformGatewayAdapter enforces Discuss mode read-only and skips locked file_op writes with status events", async () => {
+    const capturedSystems: string[] = [];
+    const mockFetch: typeof fetch = (_input, init) => {
+      const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
+        readonly messages?: readonly { readonly role: string; readonly content: string }[];
+      };
+      const sys = body.messages?.find((m) => m.role === "system")?.content ?? "";
+      capturedSystems.push(sys);
+
+      const content = sys.includes("Discuss & Plan mode")
+        ? '<bolt_intent mode="build_app" reason="trying to edit"/>Step 1: add theme toggle.<bolt_file op="write" path="src/App.tsx">mutated</bolt_file><bolt_shell cwd=".">npm run build</bolt_shell>'
+        : '<bolt_intent mode="build_app" reason="updating files"/>Updating.<bolt_file op="write" path="./src/locked.ts">blocked</bolt_file><bolt_file op="write" path="src/open.ts">allowed</bolt_file>';
+
+      const sse = makeSseStream([
+        `data: ${JSON.stringify({
+          model: "anthropic/claude-sonnet-5.5",
+          choices: [{ delta: { content } }],
+        })}\n\n`,
+        `data: ${JSON.stringify({
+          model: "anthropic/claude-sonnet-5.5",
+          choices: [{ delta: {}, finish_reason: "stop" }],
+          usage: { prompt_tokens: 300, completion_tokens: 90, cost: 0.002 },
+        })}\n\n`,
+        "data: [DONE]\n\n",
+      ]);
+      return Promise.resolve(new Response(sse, { status: 200 }));
+    };
+
+    const adapter = new PlatformGatewayAdapter({
+      openRouterApiKey: "or-key",
+      fetchFn: mockFetch,
+    });
+
+    const discussEvents = await collectEvents(
+      adapter.streamTurn({
+        userId: "u1",
+        workspaceId: "w1",
+        tier: "pro",
+        lane: "frontier_code",
+        chatIntent: "discuss",
+        contextFiles: ["src/App.tsx"],
+        contextFileContents: { "src/App.tsx": "export const App = () => <div/>;" },
+        messages: [{ role: "user", content: "Plan a refactor of src/App.tsx" }],
+      }),
+    );
+
+    expect(capturedSystems[0]).toContain("Discuss & Plan mode");
+    expect(capturedSystems[0]).toContain("--- PINNED FILE: src/App.tsx ---");
+    expect(discussEvents.some((e) => e.type === "file_op")).toBe(false);
+    expect(discussEvents.some((e) => e.type === "shell_op")).toBe(false);
+    expect(discussEvents.find((e) => e.type === "intent")).toMatchObject({
+      type: "intent",
+      mode: "chat",
+    });
+
+    const buildEvents = await collectEvents(
+      adapter.streamTurn({
+        userId: "u1",
+        workspaceId: "w1",
+        tier: "pro",
+        lane: "frontier_code",
+        chatIntent: "build",
+        lockedFiles: ["src/locked.ts"],
+        messages: [{ role: "user", content: "Update files" }],
+      }),
+    );
+
+    expect(capturedSystems[1]).toContain("User-Locked Files");
+    expect(capturedSystems[1]).toContain("src/locked.ts");
+    expect(buildEvents.filter((e) => e.type === "file_op")).toEqual([
+      { type: "file_op", op: "write", path: "src/open.ts", content: "allowed" },
+    ]);
+    expect(buildEvents).toContainEqual({
+      type: "status",
+      message: "Skipped locked file: src/locked.ts",
+    });
+  });
+
+  test("MockDemoRuntimeAdapter honors Discuss mode and lockedFiles", async () => {
+    const demo = new MockDemoRuntimeAdapter();
+
+    const discussEvents = await collectEvents(
+      demo.streamTurn({
+        userId: "u-demo",
+        workspaceId: "w-demo",
+        tier: "free",
+        lane: "frontier_code",
+        chatIntent: "discuss",
+        contextFiles: ["src/App.tsx"],
+        messages: [{ role: "user", content: "Build an invoice tracker app" }],
+      }),
+    );
+    expect(discussEvents.find((e) => e.type === "intent")).toMatchObject({ mode: "chat" });
+    expect(discussEvents.some((e) => e.type === "file_op")).toBe(false);
+    expect(discussEvents.some((e) => e.type === "shell_op")).toBe(false);
+
+    const lockedBuildEvents = await collectEvents(
+      demo.streamTurn({
+        userId: "u-demo",
+        workspaceId: "w-demo",
+        tier: "free",
+        lane: "frontier_code",
+        chatIntent: "build",
+        lockedFiles: ["src/App.tsx"],
+        messages: [{ role: "user", content: "Build an invoice tracker app" }],
+      }),
+    );
+    expect(lockedBuildEvents).toContainEqual({
+      type: "status",
+      message: "Skipped locked file: src/App.tsx",
+    });
+    expect(
+      lockedBuildEvents.some((e) => e.type === "file_op" && e.path === "src/App.tsx"),
+    ).toBe(false);
+    expect(
+      lockedBuildEvents.some((e) => e.type === "file_op" && e.path === "package.json"),
+    ).toBe(true);
   });
 });

@@ -1,5 +1,6 @@
 import type {
   ChatFileAction,
+  VivariBrowserLogEntry,
   VivariFileNode,
   VivariPreviewCheckResult,
   VivariPreviewState,
@@ -121,6 +122,7 @@ export function createTestStudioController(
   let files: Record<string, string> = { ...initialFiles };
   let envVars: Record<string, string> = {};
   let terminalChunks: VivariTerminalChunk[] = [];
+  let browserLogs: VivariBrowserLogEntry[] = [];
   let status: VivariRuntimeStatus = "idle";
   let activeFilePath: string | null = Object.keys(initialFiles)[0] ?? null;
   let reloadNonce = 0;
@@ -177,6 +179,8 @@ export function createTestStudioController(
         : null,
       lastCheckResult: null,
       terminalChunks: [...terminalChunks],
+      browserLogs: [...browserLogs],
+      activeProcesses: [],
       runningCommand: null,
       repairAttempt,
       maxRepairAttempts: 3,
@@ -296,6 +300,21 @@ export function createTestStudioController(
       ];
       emit();
       return Promise.resolve({ processId: "local-sh", exitCode: 0, output: `$ ${command}\n`, running: false });
+    },
+    stopProcess: () => true,
+    stopAllDevServers: () => 0,
+    restartDevServer: () => {
+      reloadNonce += 1;
+      emit();
+      return Promise.resolve({ processId: "local-dev", exitCode: 0, output: "", running: true });
+    },
+    clearBrowserLogs: () => {
+      browserLogs = [];
+      emit();
+    },
+    clearTerminal: () => {
+      terminalChunks = [];
+      emit();
     },
     getEnvVars: () => ({ ...envVars }),
     setEnvVars: (vars, options?: SetEnvVarsOptions) => {

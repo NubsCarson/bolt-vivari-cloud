@@ -5,6 +5,7 @@ import type {
   StudioViewState,
 } from "@repo/contracts";
 import { type PlatformApiClient, createPlatformApiClient } from "../api/client.ts";
+import { saveLockedFiles } from "../lib/project-import.ts";
 import {
   buildPuterAuthBridgeUrl,
   getPuterUser,
@@ -152,6 +153,10 @@ function createInitialSnapshot(): PlatformSnapshot {
     messages: [],
     streamingDraft: null,
     selectedLane: "auto",
+    chatIntent: "build",
+    contextFiles: [],
+    lockedFiles: [],
+    sidebarOpen: typeof window !== "undefined" ? window.innerWidth >= 1024 : false,
     activeTab: "preview",
     previewViewport: "desktop",
     files: {},
@@ -159,6 +164,10 @@ function createInitialSnapshot(): PlatformSnapshot {
     fileTree: [],
     selectedFilePath: null,
     terminal: [],
+    browserLogs: [],
+    runningCommand: null,
+    previews: [],
+    activePreviewPort: null,
     previewState: null,
     activePreviewUrl: null,
     inspectorEnabled: false,
@@ -490,6 +499,10 @@ function syncControllerSnapshot(
     fileTree: snap.fileTree,
     selectedFilePath,
     terminal,
+    browserLogs: snap.browserLogs,
+    runningCommand: snap.runningCommand ?? null,
+    previews: snap.previews,
+    activePreviewPort: snap.activePreviewPort,
     previewState: snap.activePreview,
     activePreviewUrl: snap.activePreviewUrl,
     inspectorEnabled: snap.inspectorEnabled ?? state.inspectorEnabled,
@@ -528,6 +541,10 @@ function attachWindowStoreHandlers(
       event.preventDefault();
       const cur = getState();
       setState({ openModal: cur.openModal === "command" ? null : "command" });
+    } else if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key === "\\") {
+      event.preventDefault();
+      const cur = getState();
+      setState({ sidebarOpen: !cur.sidebarOpen });
     }
   };
   window.addEventListener("popstate", onPopState);
@@ -714,6 +731,55 @@ function createPuterAuthActions(
   return { refreshPuterAuth, disconnectPuter, openPuterAuthBridge };
 }
 
+function createStudioUiControlActions(
+  getState: () => PlatformSnapshot,
+  setState: (patch: Partial<PlatformSnapshot>) => void,
+  getController: () => VivariStudioController | null,
+) {
+  return {
+    setLane: (lane: PlatformSnapshot["selectedLane"]) => setState({ selectedLane: lane }),
+    setChatIntent: (chatIntent: PlatformSnapshot["chatIntent"]) => setState({ chatIntent }),
+    addContextFile: (filePath: string) => {
+      const clean = filePath.trim();
+      const cur = getState();
+      if (!clean || cur.contextFiles.includes(clean)) return;
+      setState({ contextFiles: [...cur.contextFiles, clean].slice(0, 12) });
+    },
+    removeContextFile: (filePath: string) =>
+      setState({ contextFiles: getState().contextFiles.filter((item) => item !== filePath) }),
+    clearContextFiles: () => setState({ contextFiles: [] }),
+    toggleLockFile: (filePath: string) => {
+      const cur = getState();
+      const exists = cur.lockedFiles.includes(filePath);
+      const next = exists
+        ? cur.lockedFiles.filter((item) => item !== filePath)
+        : [...cur.lockedFiles, filePath];
+      if (cur.activeWorkspace?.id) {
+        saveLockedFiles(cur.activeWorkspace.id, next);
+      }
+      setState({
+        lockedFiles: next,
+        announcement: exists ? `Unlocked ${filePath}.` : `Locked ${filePath}.`,
+      });
+    },
+    toggleSidebar: (open?: boolean) => setState({ sidebarOpen: open ?? !getState().sidebarOpen }),
+    setActiveTab: (tab: PlatformSnapshot["activeTab"]) => setState({ activeTab: tab }),
+    setPreviewViewport: (viewport: PlatformSnapshot["previewViewport"]) =>
+      setState({ previewViewport: viewport }),
+    selectPreviewPort: (port: number) => {
+      getController()?.selectPreviewPort(port);
+      setState({
+        activePreviewPort: port,
+        announcement: `Switched preview to port ${String(port)}.`,
+      });
+    },
+    clearBrowserLogs: () => {
+      getController()?.clearBrowserLogs();
+      setState({ browserLogs: [], announcement: "Cleared browser logs." });
+    },
+  };
+}
+
 export function createPlatformStore(
   api: PlatformApiClient = createPlatformApiClient(),
   options?: {
@@ -825,6 +891,11 @@ export function createPlatformStore(
   const navigate = options?.navigate ?? defaultBrowserNavigate;
   const puterActions = createPuterAuthActions(() => state, setState, navigate, options?.puterSdk);
 
+  const uiControlActions = createStudioUiControlActions(
+    () => state,
+    setState,
+    () => studioController,
+  );
   const chatActions = createChatAndRepairActions(api, kernel, {
     puterSdk: options?.puterSdk,
     navigate,
@@ -886,11 +957,7 @@ export function createPlatformStore(
         announcement: "Signed out and cleared session.",
       });
     },
-    setLane: (lane) => setState({ selectedLane: lane }),
-    setActiveTab: (tab) => {
-      setState({ activeTab: tab });
-    },
-    setPreviewViewport: (viewport) => setState({ previewViewport: viewport }),
+    ...uiControlActions,
     selectFile: (filePath) => {
       studioController?.selectFile(filePath);
       setState({ selectedFilePath: filePath });
