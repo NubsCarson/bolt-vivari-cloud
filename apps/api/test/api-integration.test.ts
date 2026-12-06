@@ -50,6 +50,7 @@ describe("Full Bolt + Vivari Cloud API Integration", () => {
       env: {
         APP_BASE_URL: "http://localhost:5173",
         API_PORT: "4325",
+        MANAGED_PROVISIONING_ENABLED: "true",
       },
     });
 

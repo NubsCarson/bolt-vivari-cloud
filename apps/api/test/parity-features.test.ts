@@ -7,6 +7,7 @@ import type {
 import { createNodeSqliteDbStore } from "@repo/db";
 import { describe, expect, test } from "vitest";
 import { createApiApp } from "../src/app.ts";
+import { confirmTestPlan } from "./fixtures/settled-plan.ts";
 import {
   createSessionToken,
   hashSessionToken,
@@ -47,14 +48,14 @@ function parseSseFrames(raw: string): readonly { readonly event: string; readonl
   return frames;
 }
 
-function createLiveUserCookie(app: ReturnType<typeof createApiApp>, email: string): string {
+async function createLiveUserCookie(app: ReturnType<typeof createApiApp>, email: string): Promise<string> {
   const user = app.repos.users.upsertGoogleUser({
     googleSub: `sub-${email}`,
     email,
     name: "Live Builder",
     avatarUrl: null,
   });
-  app.billingService.ensureAccount(user.id, { tier: "pro" });
+  await confirmTestPlan(app.billingService, user.id);
   const token = createSessionToken();
   app.repos.sessions.create({
     id: hashSessionToken(token),
@@ -184,7 +185,7 @@ describe("Wave 1 parity APIs: snapshot history/diff/restore, prompt enhancer, an
       };
       expect(latestAfterRestore.files).toEqual(restored.files);
 
-      const otherUserCookie = createLiveUserCookie(app, "other@studio.dev");
+      const otherUserCookie = await createLiveUserCookie(app, "other@studio.dev");
       const crossUserList = await app.handle(
         new Request(`http://localhost:4325/api/workspaces/${workspaceId}/snapshots`, {
           headers: { cookie: otherUserCookie },
@@ -197,7 +198,7 @@ describe("Wave 1 parity APIs: snapshot history/diff/restore, prompt enhancer, an
     }
   });
 
-  test("POST /api/chat/enhance charges zero credits in both demo and live modes", async () => {
+  test("POST /api/chat/enhance meters paid inference and keeps the demo free", async () => {
     const db = createNodeSqliteDbStore(":memory:");
     let liveProviderCalled = false;
     const app = createApiApp({
@@ -259,7 +260,7 @@ describe("Wave 1 parity APIs: snapshot history/diff/restore, prompt enhancer, an
       expect(billingAfter.summary.monthlyUsed).toBe(billingBefore.summary.monthlyUsed);
       expect(billingAfter.summary.monthlyRemaining).toBe(billingBefore.summary.monthlyRemaining);
 
-      const liveCookie = createLiveUserCookie(app, "live@studio.dev");
+      const liveCookie = await createLiveUserCookie(app, "live@studio.dev");
       const liveBillingBefore = (await (
         await app.handle(new Request("http://localhost:4325/api/billing/summary", { headers: { cookie: liveCookie } }))
       ).json()) as { readonly summary: { readonly monthlyUsed: number } };
@@ -281,7 +282,7 @@ describe("Wave 1 parity APIs: snapshot history/diff/restore, prompt enhancer, an
       const liveBillingAfter = (await (
         await app.handle(new Request("http://localhost:4325/api/billing/summary", { headers: { cookie: liveCookie } }))
       ).json()) as { readonly summary: { readonly monthlyUsed: number } };
-      expect(liveBillingAfter.summary.monthlyUsed).toBe(liveBillingBefore.summary.monthlyUsed);
+      expect(liveBillingAfter.summary.monthlyUsed).toBeGreaterThan(liveBillingBefore.summary.monthlyUsed);
 
       const badEnhance = await app.handle(
         new Request("http://localhost:4325/api/chat/enhance", {
@@ -394,7 +395,7 @@ describe("Wave 1 parity APIs: snapshot history/diff/restore, prompt enhancer, an
       expect(demoText).toContain("pricing-screen.png");
       expect(demoFrames.some((frame) => frame.data.type === "snapshot_saved")).toBe(true);
 
-      const liveCookie = createLiveUserCookie(app, "vision@studio.dev");
+      const liveCookie = await createLiveUserCookie(app, "vision@studio.dev");
       const liveWsRes = await app.handle(
         new Request("http://localhost:4325/api/workspaces", {
           method: "POST",

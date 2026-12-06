@@ -7,19 +7,34 @@ import {
   type StudioTab,
 } from "./types.ts";
 
+const FORBIDDEN_PATH_SEGMENTS = new Set(["", ".", "..", "__proto__", "constructor", "prototype"]);
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function sanitizeWorkspaceFilePath(rawPath: string): string | null {
-  const normalized = rawPath
-    .trim()
+  const trimmed = rawPath.trim();
+  if (!trimmed || hasControlChar(trimmed) || /^[a-zA-Z]:/.test(trimmed)) {
+    return null;
+  }
+  const normalized = trimmed
     .replace(/\\/g, "/")
     .replace(/^\.\/+/, "")
     .replace(/^\/+/, "")
     .replace(/\/{2,}/g, "/")
     .replace(/\/+$/, "");
-  if (!normalized) {
+  if (!normalized || /^[a-zA-Z]:/.test(normalized)) {
     return null;
   }
   const segments = normalized.split("/");
-  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
+  if (segments.some((segment) => FORBIDDEN_PATH_SEGMENTS.has(segment))) {
     return null;
   }
   return normalized;
@@ -153,6 +168,97 @@ function resolveDevServerCommand(files: Readonly<Record<string, string>>): strin
     return "npm run dev";
   }
   return "npm run dev";
+}
+
+function createWorkspaceCrudActions(
+  api: PlatformApiClient,
+  kernel: StoreKernel,
+  openWorkspace: (workspaceId: string) => Promise<void>,
+) {
+  const renameWorkspace = async (workspaceId: string, rawTitle: string): Promise<void> => {
+    const title = rawTitle.trim();
+    if (!title) {
+      kernel.setState({ urgentAlert: "Workspace title cannot be empty." });
+      return;
+    }
+    if (!api.renameWorkspace) {
+      return;
+    }
+    try {
+      const updated = await api.renameWorkspace(workspaceId, title);
+      const cur = kernel.getState();
+      kernel.setState({
+        workspaces: cur.workspaces.map((item) => (item.id === updated.id ? updated : item)),
+        activeWorkspace:
+          cur.activeWorkspace?.id === updated.id ? updated : cur.activeWorkspace,
+        urgentAlert: null,
+        announcement: `Renamed workspace to ${updated.title}.`,
+      });
+    } catch (err) {
+      kernel.setState({
+        urgentAlert: err instanceof Error ? err.message : "Could not rename workspace.",
+      });
+    }
+  };
+
+  const duplicateWorkspace = async (workspaceId: string): Promise<void> => {
+    if (!api.duplicateWorkspace) {
+      return;
+    }
+    try {
+      const duplicated = await api.duplicateWorkspace(workspaceId);
+      const cur = kernel.getState();
+      kernel.setState({
+        workspaces: [
+          duplicated,
+          ...cur.workspaces.filter((item) => item.id !== duplicated.id),
+        ],
+        urgentAlert: null,
+        announcement: `Duplicated workspace as ${duplicated.title}.`,
+      });
+      await openWorkspace(duplicated.id);
+    } catch (err) {
+      kernel.setState({
+        urgentAlert: err instanceof Error ? err.message : "Could not duplicate workspace.",
+      });
+    }
+  };
+
+  const deleteWorkspace = async (workspaceId: string): Promise<void> => {
+    try {
+      await api.deleteWorkspace(workspaceId);
+      const cur = kernel.getState();
+      const remaining = cur.workspaces.filter((item) => item.id !== workspaceId);
+      const deletingActive = cur.activeWorkspace?.id === workspaceId;
+      kernel.setState({
+        workspaces: remaining,
+        ...(deletingActive
+          ? {
+              activeWorkspace: null,
+              messages: [],
+              files: {},
+              fileTree: [],
+              selectedFilePath: null,
+              inspectorEnabled: false,
+              selectedElement: null,
+              snapshotHistory: DEFAULT_SNAPSHOT_HISTORY,
+              autoRepair: DEFAULT_REPAIR,
+            }
+          : {}),
+        urgentAlert: null,
+        announcement: "Deleted workspace.",
+      });
+      if (deletingActive) {
+        kernel.returnHome();
+      }
+    } catch (err) {
+      kernel.setState({
+        urgentAlert: err instanceof Error ? err.message : "Could not delete workspace.",
+      });
+    }
+  };
+
+  return { renameWorkspace, duplicateWorkspace, deleteWorkspace };
 }
 
 export function createWorkspaceParityActions(
@@ -379,6 +485,7 @@ export function createWorkspaceParityActions(
     openWorkspaceWithTab(workspaceId, tab);
 
   const ideActions = createStudioIdeFileAndTerminalActions(api, kernel);
+  const crudActions = createWorkspaceCrudActions(api, kernel, openWorkspace);
 
   return {
     openWorkspace,
@@ -388,5 +495,6 @@ export function createWorkspaceParityActions(
     restoreSnapshot,
     saveEnvVars,
     ...ideActions,
+    ...crudActions,
   };
 }

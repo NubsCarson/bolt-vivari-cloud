@@ -256,7 +256,7 @@ describe("Multimodal image attachments and prompt enhancer", () => {
           return Promise.resolve(
             new Response(
               JSON.stringify({
-                model: "google/gemini-2.5-flash",
+                model: "google/gemini-3.1-flash-lite",
                 choices: [
                   {
                     message: {
@@ -277,7 +277,7 @@ describe("Multimodal image attachments and prompt enhancer", () => {
     });
     expect(liveResult.mode).toBe("live");
     expect(liveResult.provider).toBe("openrouter");
-    expect(capturedModel).toBe("google/gemini-2.5-flash");
+    expect(capturedModel).toBe("google/gemini-3.1-flash-lite");
     expect(liveResult.enhancedPrompt).toContain("KPI totals");
 
     const fallbackResult = await enhancePrompt({

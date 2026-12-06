@@ -11,8 +11,11 @@ import {
   isByokProvider,
   isElizaCloudComingSoonError,
   maskAccountLabel,
+  pushWorkspaceToGitHub,
   resolveVibeCloudApiUrl,
   sanitizeProjectName,
+  validateGitHubToken,
+  validateVibeCloudApiUrl,
   VIBECLOUD_DEFAULT_ESTIMATE,
   type ByokKeyVault,
   type CloudProviderToken,
@@ -27,6 +30,7 @@ import {
   type CloudConnectionProvider,
   type CloudConnectionRecord,
   type CloudConnectionSummary,
+  type CreditSummary,
   type DatabaseBinding,
   type DeploymentEvent,
   type SubscriptionTier,
@@ -36,6 +40,7 @@ import {
 import type { DbRepositories, DbStore, FieldCipher } from "@repo/db";
 import { z } from "zod";
 import { jsonResponse, type AuthenticatedSession } from "../middleware/index.ts";
+import { validateRelativeWorkspacePath } from "./snapshot-utils.ts";
 import {
   handleVibeCloudBackendOverview,
   handleVibeCloudBackendProvision,
@@ -51,6 +56,35 @@ const CLOUD_CIPHER_PURPOSE_PREFIX = "cloud_connection";
 const MAX_LOGS_TAIL_LINES = 40;
 const MAX_DEPLOY_FILES = 500;
 const MAX_DEPLOY_BYTES = 8 * 1024 * 1024;
+const PAID_PLAN_REQUIRED_ERROR = "Active paid Pro or Scale plan with settled usage balance required.";
+const MANAGED_PROVISIONING_DISABLED_ERROR =
+  "Managed cloud provisioning and deployment is disabled pending launch approval.";
+const BYOK_DISABLED_ERROR = "Bring Your Own Key (BYOK) inference is disabled.";
+
+const CLOUD_PAID_MUTATION_POST_PATHS = new Set([
+  "/api/cloud/vibecloud/connect",
+  "/api/cloud/vibecloud/deploy",
+  "/api/cloud/vibecloud/backend/provision",
+  "/api/cloud/byok",
+  "/api/cloud/github/connect",
+  "/api/cloud/github/push",
+  "/api/cloud/supabase/connect",
+  "/api/cloud/supabase/projects",
+  "/api/cloud/supabase/bind",
+  "/api/cloud/supabase/migrations/apply",
+  "/api/cloud/vercel/connect",
+  "/api/cloud/vercel/deploy",
+  "/api/cloud/eliza/provision",
+]);
+
+const MANAGED_PROVISIONING_POST_PATHS = new Set([
+  "/api/cloud/vibecloud/deploy",
+  "/api/cloud/vibecloud/backend/provision",
+  "/api/cloud/supabase/projects",
+  "/api/cloud/vercel/deploy",
+  "/api/cloud/github/push",
+  "/api/cloud/eliza/provision",
+]);
 
 const connectSupabaseSchema = z.object({
   token: z.string().trim().min(1).max(4096).optional(),
@@ -131,6 +165,22 @@ const deployVibeCloudSchema = z.object({
   apiUrl: z.string().trim().url().max(512).optional(),
 });
 
+const connectGitHubSchema = z.object({
+  token: z.string().trim().min(1).max(4096),
+  accountLabel: z.string().trim().min(1).max(120).optional(),
+});
+
+const pushGitHubSchema = z.object({
+  workspaceId: z.string().trim().min(1).max(128),
+  repoName: z.string().trim().min(1).max(100).optional(),
+  owner: z.string().trim().min(1).max(100).optional(),
+  private: z.boolean().optional(),
+  description: z.string().trim().max(350).optional(),
+  commitMessage: z.string().trim().min(1).max(200).optional(),
+  branch: z.string().trim().min(1).max(100).optional(),
+  files: z.record(z.string().min(1).max(512), z.string()).optional(),
+});
+
 export interface CloudRouteDeps {
   readonly db: DbStore;
   readonly repos: DbRepositories;
@@ -140,7 +190,17 @@ export interface CloudRouteDeps {
   readonly elizaAdapter?: ElizaCloudAdapterStub;
   readonly vibeCloudAdapter?: VibeCloudBridgeAdapter;
   readonly resolveUserTier?: (userId: string) => SubscriptionTier;
+  readonly getCreditSummary?: (
+    userId: string,
+    options?: { readonly isDemo?: boolean },
+  ) => CreditSummary | Promise<CreditSummary>;
   readonly isLocalZeroKeyMode?: () => boolean;
+  readonly allowDemoMode?: boolean;
+  readonly byokEnabled?: boolean;
+  readonly freeOpenRouterByok?: boolean;
+  readonly managedProvisioningEnabled?: boolean;
+  readonly githubBaseUrl?: string;
+  readonly fetchImpl?: typeof fetch;
 }
 
 export interface CloudRoutesHandler {
@@ -164,7 +224,75 @@ interface ResolvedCloudContext {
   readonly elizaAdapter: ElizaCloudAdapterStub;
   readonly vibeCloudAdapter: VibeCloudBridgeAdapter;
   readonly resolveUserTier: (userId: string) => SubscriptionTier;
+  readonly getCreditSummary?: CloudRouteDeps["getCreditSummary"];
   readonly isLocalZeroKeyMode: () => boolean;
+  readonly allowDemoMode: boolean;
+  readonly byokEnabled: boolean;
+  readonly freeOpenRouterByok: boolean;
+  readonly managedProvisioningEnabled: boolean;
+  readonly githubBaseUrl?: string;
+  readonly fetchImpl?: typeof fetch;
+}
+
+function isFreeOpenRouterSession(ctx: ResolvedCloudContext, session: AuthenticatedSession): boolean {
+  return ctx.freeOpenRouterByok && !session.user.isDemo && ctx.resolveUserTier(session.user.id) === "free";
+}
+
+async function checkCloudMutationGates(
+  ctx: ResolvedCloudContext,
+  pathname: string,
+  method: string,
+  session: AuthenticatedSession,
+): Promise<Response | null> {
+  const isByokWrite = pathname === "/api/cloud/byok" && (method === "POST" || method === "PUT");
+  if (isByokWrite && isFreeOpenRouterSession(ctx, session)) return null;
+  const requiresPaid = (method === "POST" && CLOUD_PAID_MUTATION_POST_PATHS.has(pathname)) || isByokWrite;
+  if (requiresPaid && !session.user.isDemo) {
+    if (!ctx.getCreditSummary) {
+      return jsonResponse(
+        { error: PAID_PLAN_REQUIRED_ERROR, code: "PAID_PLAN_REQUIRED" },
+        402,
+      );
+    }
+    const summary = await ctx.getCreditSummary(session.user.id, { isDemo: false });
+    if (summary.paidEntitlementActive !== true) {
+      return jsonResponse(
+        { error: PAID_PLAN_REQUIRED_ERROR, code: "PAID_PLAN_REQUIRED" },
+        402,
+      );
+    }
+  }
+  if (isByokWrite && !ctx.byokEnabled) {
+    return jsonResponse(
+      { code: "BYOK_DISABLED", error: BYOK_DISABLED_ERROR },
+      403,
+    );
+  }
+  if (
+    method === "POST" &&
+    MANAGED_PROVISIONING_POST_PATHS.has(pathname) &&
+    !ctx.managedProvisioningEnabled
+  ) {
+    return jsonResponse(
+      {
+        code: "FEATURE_DISABLED_PENDING_APPROVAL",
+        error: MANAGED_PROVISIONING_DISABLED_ERROR,
+      },
+      403,
+    );
+  }
+  return null;
+}
+
+function safeDecodeParam(raw: string | undefined): string | null {
+  if (!raw) {
+    return null;
+  }
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
 }
 
 function defaultIsLocalZeroKeyMode(): boolean {
@@ -191,7 +319,10 @@ function handleByokList(
     isLocalZeroKeyMode: ctx.isLocalZeroKeyMode(),
   });
   const providers = ctx.byokVault.list(session.user.id);
-  return jsonResponse({ providers, byokAllowed: access.allowed, tier: access.tier }, 200);
+  return jsonResponse(
+    { providers, byokAllowed: isFreeOpenRouterSession(ctx, session) || (ctx.byokEnabled && access.allowed), tier: access.tier },
+    200,
+  );
 }
 
 async function handleByokUpsert(
@@ -204,7 +335,8 @@ async function handleByokUpsert(
     isDemo: session.user.isDemo,
     isLocalZeroKeyMode: ctx.isLocalZeroKeyMode(),
   });
-  if (!access.allowed) {
+  const freeOnly = isFreeOpenRouterSession(ctx, session);
+  if (!freeOnly && !access.allowed) {
     return jsonResponse(
       {
         code: "UPGRADE_REQUIRED",
@@ -228,6 +360,13 @@ async function handleByokUpsert(
     );
   }
 
+  if (freeOnly && parsed.data.provider !== "openrouter") {
+    return jsonResponse({
+      code: "FREE_OPENROUTER_ONLY",
+      error: "The free plan supports only your own OpenRouter key.",
+    }, 403);
+  }
+
   const result = ctx.byokVault.upsert({
     userId: session.user.id,
     provider: parsed.data.provider,
@@ -238,7 +377,7 @@ async function handleByokUpsert(
     {
       provider: result.provider,
       providers: result.providers,
-      byokAllowed: access.allowed,
+      byokAllowed: isFreeOpenRouterSession(ctx, session) || (ctx.byokEnabled && access.allowed),
     },
     200,
   );
@@ -270,7 +409,7 @@ function handleByokDelete(
       provider: rawProvider,
       disconnected: removed.disconnected,
       providers: removed.providers,
-      byokAllowed: access.allowed,
+      byokAllowed: isFreeOpenRouterSession(ctx, session) || (ctx.byokEnabled && access.allowed),
     },
     200,
   );
@@ -417,6 +556,7 @@ function handleCloudStatus(
   const summaries = records.map(toConnectionSummary);
   const supabaseRecord = records.find((item) => item.provider === "supabase");
   const vercelRecord = records.find((item) => item.provider === "vercel");
+  const githubRecord = records.find((item) => item.provider === "github");
   const vibeCloudRecord = records.find((item) => item.provider === "vibecloud");
   const vibeCloudApiUrl =
     typeof vibeCloudRecord?.metadata.apiUrl === "string"
@@ -472,6 +612,14 @@ function handleCloudStatus(
           accountLabel:
             vercelRecord?.accountLabel ??
             (session.user.isDemo ? "Maya Studio Sandbox" : null),
+        },
+        github: {
+          connected: Boolean(githubRecord),
+          mode: githubRecord ? "live" : "disconnected",
+          accountLabel: githubRecord?.accountLabel ?? null,
+          login: typeof githubRecord?.metadata.login === "string" ? githubRecord.metadata.login : null,
+          htmlUrl:
+            typeof githubRecord?.metadata.htmlUrl === "string" ? githubRecord.metadata.htmlUrl : null,
         },
       },
       elizaCloud: ctx.elizaAdapter.getRoadmapMetadata("overview"),
@@ -818,12 +966,19 @@ async function handleVercelDeploy(
     return jsonResponse({ error: "Deployment exceeds 500 file limit" }, 413);
   }
   let totalBytes = 0;
-  for (const [, content] of entries) {
+  const sanitizedFiles = Object.create(null) as Record<string, string>;
+  for (const [filePath, content] of entries) {
+    const validatedPath = validateRelativeWorkspacePath(filePath);
+    if (!validatedPath) {
+      return jsonResponse({ error: `Invalid relative file path: ${filePath}` }, 400);
+    }
     totalBytes += Buffer.byteLength(content, "utf8");
     if (totalBytes > MAX_DEPLOY_BYTES) {
       return jsonResponse({ error: "Deployment exceeds 8 MB payload limit" }, 413);
     }
+    sanitizedFiles[validatedPath] = content;
   }
+  files = { ...sanitizedFiles };
 
   let mergedEnv: Record<string, string> = { ...(parsed.data.env ?? {}) };
   let supabaseBinding: DatabaseBinding | null = null;
@@ -975,7 +1130,6 @@ async function handleVibeCloudStatus(
 ): Promise<Response> {
   const userId = session.user.id;
   const stored = readStoredVibeCloudState(ctx, userId);
-  const probe = await ctx.vibeCloudAdapter.probe(stored.apiUrl);
   const workspaceId = url.searchParams.get("workspaceId")?.trim();
   const deployments = workspaceId
     ? ctx.repos.deployments
@@ -983,6 +1137,23 @@ async function handleVibeCloudStatus(
         .filter((item) => item.provider === "vibecloud")
     : [];
   const binding = workspaceId ? stored.workspaceBackends[workspaceId] : undefined;
+
+  let probe;
+  if (!stored.record && !ctx.allowDemoMode) {
+    probe = {
+      reachable: false,
+      mode: "sandbox" as const,
+      apiUrl: "",
+      cacheEnabled: false,
+      cacheQuotaGb: 20,
+      checkedAt: Date.now(),
+    };
+  } else {
+    const validatedApiUrl = validateVibeCloudApiUrl(stored.apiUrl, {
+      allowLocalhost: ctx.allowDemoMode,
+    });
+    probe = await ctx.vibeCloudAdapter.probe(validatedApiUrl);
+  }
 
   return jsonResponse(
     {
@@ -1017,7 +1188,8 @@ async function handleVibeCloudConnect(
   }
   const userId = session.user.id;
   const existing = readStoredVibeCloudState(ctx, userId);
-  const apiUrl = resolveVibeCloudApiUrl(parsed.data.apiUrl);
+  const rawApiUrl = resolveVibeCloudApiUrl(parsed.data.apiUrl);
+  const apiUrl = validateVibeCloudApiUrl(rawApiUrl, { allowLocalhost: ctx.allowDemoMode });
   const probe = await ctx.vibeCloudAdapter.probe(apiUrl);
   if (!probe.reachable && !session.user.isDemo) {
     return jsonResponse(
@@ -1107,12 +1279,19 @@ async function handleVibeCloudDeploy(
   }
   const encoder = new TextEncoder();
   let totalBytes = 0;
-  for (const [, content] of entries) {
+  const sanitizedFiles = Object.create(null) as Record<string, string>;
+  for (const [filePath, content] of entries) {
+    const validatedPath = validateRelativeWorkspacePath(filePath);
+    if (!validatedPath) {
+      return jsonResponse({ error: `Invalid relative file path: ${filePath}` }, 400);
+    }
     totalBytes += encoder.encode(content).byteLength;
     if (totalBytes > MAX_DEPLOY_BYTES) {
       return jsonResponse({ error: "Deployment exceeds 8 MB payload limit" }, 413);
     }
+    sanitizedFiles[validatedPath] = content;
   }
+  files = { ...sanitizedFiles };
 
   let mergedEnv: Record<string, string> = { ...(parsed.data.env ?? {}) };
   if (parsed.data.includeSupabaseEnv || parsed.data.supabaseProjectId) {
@@ -1143,7 +1322,8 @@ async function handleVibeCloudDeploy(
   }
 
   const stored = readStoredVibeCloudState(ctx, userId);
-  const apiUrl = resolveVibeCloudApiUrl(parsed.data.apiUrl ?? stored.apiUrl);
+  const rawApiUrl = resolveVibeCloudApiUrl(parsed.data.apiUrl ?? stored.apiUrl);
+  const apiUrl = validateVibeCloudApiUrl(rawApiUrl, { allowLocalhost: ctx.allowDemoMode });
   const existingBinding = stored.workspaceBackends[workspace.id];
   let backendResult: VibeCloudBackendProvisionResult | null = null;
   if (parsed.data.provisionBackend === true) {
@@ -1223,6 +1403,138 @@ function createDefaultTokenResolver(
   };
 }
 
+async function handleGitHubConnect(
+  ctx: ResolvedCloudContext,
+  request: Request,
+  session: AuthenticatedSession,
+): Promise<Response> {
+  const raw = await readJsonBody(request);
+  const parsed = connectGitHubSchema.safeParse(raw ?? {});
+  if (!parsed.success) {
+    return jsonResponse({ error: "GitHub personal access token is required" }, 400);
+  }
+  const verified = await validateGitHubToken(parsed.data.token, {
+    ...(ctx.githubBaseUrl ? { baseUrl: ctx.githubBaseUrl } : {}),
+    ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
+    signal: request.signal,
+  });
+  const userId = session.user.id;
+  const encrypted = ctx.cipher.encrypt(
+    JSON.stringify({ accessToken: parsed.data.token }),
+    cipherPurpose(userId, "github"),
+  );
+  const accountLabel = parsed.data.accountLabel
+    ? maskAccountLabel(parsed.data.accountLabel)
+    : verified.accountLabel;
+  const saved = ctx.repos.cloudConnections.upsert({
+    userId,
+    provider: "github",
+    accountLabel,
+    credentialsEnc: encrypted,
+    metadata: {
+      mode: "live",
+      login: verified.user.login,
+      htmlUrl: verified.user.htmlUrl,
+    },
+  });
+  return jsonResponse(
+    {
+      connection: toConnectionSummary(saved),
+      user: verified.user,
+      mode: "live",
+    },
+    200,
+  );
+}
+
+async function handleGitHubPush(
+  ctx: ResolvedCloudContext,
+  request: Request,
+  session: AuthenticatedSession,
+): Promise<Response> {
+  const raw = await readJsonBody(request);
+  const parsed = pushGitHubSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonResponse({ error: "Invalid GitHub push payload" }, 400);
+  }
+  const userId = session.user.id;
+  const workspace = ctx.repos.workspaces.findByIdForUser(parsed.data.workspaceId, userId);
+  if (!workspace) {
+    return jsonResponse({ error: "Workspace not found" }, 404);
+  }
+  const githubRecord = ctx.repos.cloudConnections.getByUserAndProvider(userId, "github");
+  if (!githubRecord) {
+    return jsonResponse(
+      {
+        code: "CLOUD_NOT_CONNECTED",
+        error: "Connect your GitHub personal access token before pushing a repository.",
+      },
+      400,
+    );
+  }
+  let storedToken: StoredTokenPayload;
+  try {
+    const decrypted = ctx.cipher.decrypt(githubRecord.credentialsEnc, cipherPurpose(userId, "github"));
+    storedToken = JSON.parse(decrypted) as StoredTokenPayload;
+  } catch {
+    return jsonResponse({ code: "INVALID_TOKEN", error: "Stored GitHub token could not be decrypted" }, 400);
+  }
+  let files: Readonly<Record<string, string>> | undefined = parsed.data.files;
+  if (!files || Object.keys(files).length === 0) {
+    const latestSnap = ctx.repos.snapshots.getLatest(workspace.id);
+    if (latestSnap) {
+      files = ctx.repos.snapshots.getFilesBySnapshotId(latestSnap.id);
+    }
+  }
+  if (!files || Object.keys(files).length === 0) {
+    return jsonResponse({ error: "Workspace has no files to push to GitHub" }, 400);
+  }
+  const entries = Object.entries(files);
+  if (entries.length > MAX_DEPLOY_FILES) {
+    return jsonResponse({ error: "GitHub push exceeds 500 file limit" }, 413);
+  }
+  const encoder = new TextEncoder();
+  let totalBytes = 0;
+  const sanitizedFiles = Object.create(null) as Record<string, string>;
+  for (const [filePath, content] of entries) {
+    const validatedPath = validateRelativeWorkspacePath(filePath);
+    if (!validatedPath) {
+      return jsonResponse({ error: `Invalid relative file path: ${filePath}` }, 400);
+    }
+    totalBytes += encoder.encode(content).byteLength;
+    if (totalBytes > MAX_DEPLOY_BYTES) {
+      return jsonResponse({ error: "GitHub push exceeds 8 MB payload limit" }, 413);
+    }
+    sanitizedFiles[validatedPath] = content;
+  }
+  const repoName = parsed.data.repoName ?? sanitizeProjectName(workspace.title);
+  const result = await pushWorkspaceToGitHub({
+    token: storedToken.accessToken,
+    repoName,
+    ...(parsed.data.owner ? { owner: parsed.data.owner } : {}),
+    ...(parsed.data.private !== undefined ? { isPrivate: parsed.data.private } : {}),
+    ...(parsed.data.description !== undefined ? { description: parsed.data.description } : {}),
+    ...(parsed.data.commitMessage ? { commitMessage: parsed.data.commitMessage } : {}),
+    ...(parsed.data.branch ? { branch: parsed.data.branch } : {}),
+    files: { ...sanitizedFiles },
+    ...(ctx.githubBaseUrl ? { baseUrl: ctx.githubBaseUrl } : {}),
+    ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
+    signal: request.signal,
+  });
+  const deployment = ctx.repos.deployments.create({
+    workspaceId: workspace.id,
+    userId,
+    provider: "github",
+    externalProjectId: result.repoFullName,
+    externalDeployId: result.lastCommitSha,
+    status: "ready",
+    liveUrl: result.repoUrl,
+    envKeys: [],
+    logsTail: `Pushed ${String(result.filesPushed)} files to ${result.repoFullName} (${result.branch})`,
+  });
+  return jsonResponse({ ...result, deployment }, 201);
+}
+
 export function createCloudRoutes(deps: CloudRouteDeps): CloudRoutesHandler {
   const ctx: ResolvedCloudContext = {
     db: deps.db,
@@ -1241,7 +1553,14 @@ export function createCloudRoutes(deps: CloudRouteDeps): CloudRoutesHandler {
     elizaAdapter: deps.elizaAdapter ?? createElizaCloudAdapterStub(),
     vibeCloudAdapter: deps.vibeCloudAdapter ?? createVibeCloudBridgeAdapter(),
     resolveUserTier: deps.resolveUserTier ?? ((userId) => readUserTier(deps.db, userId)),
+    ...(deps.getCreditSummary ? { getCreditSummary: deps.getCreditSummary } : {}),
     isLocalZeroKeyMode: deps.isLocalZeroKeyMode ?? defaultIsLocalZeroKeyMode,
+    allowDemoMode: deps.allowDemoMode !== false,
+    byokEnabled: deps.byokEnabled === true,
+    freeOpenRouterByok: deps.freeOpenRouterByok === true,
+    managedProvisioningEnabled: deps.managedProvisioningEnabled === true,
+    ...(deps.githubBaseUrl ? { githubBaseUrl: deps.githubBaseUrl } : {}),
+    ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
   };
 
   return {
@@ -1253,6 +1572,11 @@ export function createCloudRoutes(deps: CloudRouteDeps): CloudRoutesHandler {
       const method = request.method.toUpperCase();
 
       try {
+        const gateError = await checkCloudMutationGates(ctx, url.pathname, method, session);
+        if (gateError) {
+          return gateError;
+        }
+
         if (url.pathname === "/api/cloud/status" && method === "GET") {
           return handleCloudStatus(ctx, url, session);
         }
@@ -1289,14 +1613,36 @@ export function createCloudRoutes(deps: CloudRouteDeps): CloudRoutesHandler {
           return handleByokList(ctx, session);
         }
 
-        if (url.pathname === "/api/cloud/byok" && method === "POST") {
+        if (url.pathname === "/api/cloud/byok" && (method === "POST" || method === "PUT")) {
           return await handleByokUpsert(ctx, request, session);
         }
 
         const byokDeleteMatch = /^\/api\/cloud\/byok\/([^/]+)$/.exec(url.pathname);
         if (byokDeleteMatch && method === "DELETE") {
-          const providerParam = decodeURIComponent(byokDeleteMatch[1] ?? "");
+          const providerParam = safeDecodeParam(byokDeleteMatch[1]);
+          if (!providerParam) {
+            return jsonResponse({ error: "Invalid provider parameter" }, 400);
+          }
           return handleByokDelete(ctx, session, providerParam);
+        }
+
+        if (url.pathname === "/api/cloud/github/connect" && method === "POST") {
+          return await handleGitHubConnect(ctx, request, session);
+        }
+
+        if (
+          (url.pathname === "/api/cloud/github/disconnect" && method === "POST") ||
+          (url.pathname === "/api/cloud/github" && method === "DELETE")
+        ) {
+          const deleted = ctx.repos.cloudConnections.deleteByUserAndProvider(
+            session.user.id,
+            "github",
+          );
+          return jsonResponse({ ok: true, provider: "github", disconnected: deleted }, 200);
+        }
+
+        if (url.pathname === "/api/cloud/github/push" && method === "POST") {
+          return await handleGitHubPush(ctx, request, session);
         }
 
         if (url.pathname === "/api/cloud/supabase/connect" && method === "POST") {
@@ -1341,7 +1687,10 @@ export function createCloudRoutes(deps: CloudRouteDeps): CloudRoutesHandler {
 
         const eventsMatch = /^\/api\/cloud\/vercel\/deployments\/([^/]+)\/events$/.exec(url.pathname);
         if (eventsMatch && method === "GET") {
-          const deploymentId = decodeURIComponent(eventsMatch[1] ?? "");
+          const deploymentId = safeDecodeParam(eventsMatch[1]);
+          if (!deploymentId) {
+            return jsonResponse({ error: "Invalid deployment identifier" }, 400);
+          }
           return handleVercelDeploymentEvents(ctx, request, session, deploymentId);
         }
 

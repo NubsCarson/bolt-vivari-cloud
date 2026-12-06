@@ -104,10 +104,26 @@ function readFallbackCreditSummary(
   } catch {
     monthlySpendCapCents = null;
   }
-  const monthlyRemaining = Math.max(0, bal.monthly_allowance - bal.monthly_used);
+  const isPaidTier = sub.tier === "pro" || sub.tier === "scale";
+  const minPeriodGrantCreatedAt = Math.max(0, sub.period_start - 5_000);
+  const hasConfirmedPeriodGrant = Boolean(
+    !isDemo &&
+      isPaidTier &&
+      sub.status === "active" &&
+      db.queryOne<{ readonly id: string }>(
+        "SELECT id FROM credit_ledger WHERE user_id = ? AND entry_type = 'monthly_grant' AND credits_delta > 0 AND idempotency_key LIKE 'stripe:%' AND created_at >= ? LIMIT 1",
+        [userId, minPeriodGrantCreatedAt],
+      ),
+  );
+  const paidEntitlementActive = isDemo
+    ? sub.status === "active"
+    : isPaidTier && sub.status === "active" && hasConfirmedPeriodGrant;
+  const effectiveAllowance = !isDemo && sub.tier === "free" ? 0 : bal.monthly_allowance;
+  const effectiveUsed = !isDemo && sub.tier === "free" ? 0 : Math.min(bal.monthly_used, effectiveAllowance);
+  const monthlyRemaining = Math.max(0, effectiveAllowance - effectiveUsed);
   const totalRemaining = monthlyRemaining + bal.topup_remaining;
   const activeHoldsCredits = holds?.reserved ?? 0;
-  const availableCredits = Math.max(0, totalRemaining - activeHoldsCredits);
+  const availableCredits = paidEntitlementActive ? Math.max(0, totalRemaining - activeHoldsCredits) : 0;
   const monthlySpendCents = Number(spendRow?.total ?? 0);
   const capAlertLevel: CapAlertLevel =
     monthlySpendCapCents === null
@@ -122,8 +138,8 @@ function readFallbackCreditSummary(
   return {
     tier: sub.tier,
     status: sub.status,
-    monthlyAllowance: bal.monthly_allowance,
-    monthlyUsed: bal.monthly_used,
+    monthlyAllowance: effectiveAllowance,
+    monthlyUsed: effectiveUsed,
     monthlyRemaining,
     topupRemaining: bal.topup_remaining,
     totalRemaining,
@@ -132,8 +148,9 @@ function readFallbackCreditSummary(
     resetAt: bal.reset_at,
     billingMode: isDemo || !hasLiveStripe ? "demo_sandbox" : "stripe_live",
     cancelAtPeriodEnd: sub.cancel_at_period_end === 1,
-    includedUsageCents: bal.monthly_allowance,
-    includedUsedCents: bal.monthly_used,
+    paidEntitlementActive,
+    includedUsageCents: effectiveAllowance,
+    includedUsedCents: effectiveUsed,
     includedRemainingCents: monthlyRemaining,
     walletBalanceCents: bal.topup_remaining,
     availableBalanceCents: availableCredits,

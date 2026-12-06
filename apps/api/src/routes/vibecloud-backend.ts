@@ -1,6 +1,7 @@
 import {
   DEFAULT_VIBECLOUD_BACKEND_CAPABILITIES,
   resolveVibeCloudApiUrl,
+  validateVibeCloudApiUrl,
   type VibeCloudBridgeAdapter,
 } from "@repo/cloud-integrations";
 import type {
@@ -73,6 +74,8 @@ export interface VibeCloudBackendRouteContext {
   readonly repos: DbRepositories;
   readonly cipher: FieldCipher;
   readonly vibeCloudAdapter: VibeCloudBridgeAdapter;
+  readonly allowDemoMode?: boolean;
+  readonly managedProvisioningEnabled?: boolean;
 }
 
 function vibeCloudCipherPurpose(userId: string): string {
@@ -214,7 +217,10 @@ export async function provisionAndStoreWorkspaceBackend(params: {
   readonly allowSandboxFallback: boolean;
 }): Promise<VibeCloudBackendProvisionResult> {
   const existing = readStoredVibeCloudState(params.ctx, params.userId);
-  const apiUrl = resolveVibeCloudApiUrl(params.apiUrlOverride ?? existing.apiUrl);
+  const rawApiUrl = resolveVibeCloudApiUrl(params.apiUrlOverride ?? existing.apiUrl);
+  const apiUrl = validateVibeCloudApiUrl(rawApiUrl, {
+    allowLocalhost: params.ctx.allowDemoMode !== false,
+  });
   const currentBinding = existing.workspaceBackends[params.workspaceId];
 
   const provisioned = await params.ctx.vibeCloudAdapter.provisionBackend({
@@ -267,6 +273,15 @@ export async function handleVibeCloudBackendProvision(
   request: Request,
   session: AuthenticatedSession,
 ): Promise<Response> {
+  if (ctx.managedProvisioningEnabled === false) {
+    return jsonResponse(
+      {
+        code: "FEATURE_DISABLED_PENDING_APPROVAL",
+        error: "Managed cloud provisioning and deployment is disabled pending launch approval.",
+      },
+      403,
+    );
+  }
   const raw: unknown = await request.json().catch(() => null);
   const parsed = provisionVibeCloudBackendSchema.safeParse(raw);
   if (!parsed.success) {
@@ -321,9 +336,12 @@ export async function handleVibeCloudBackendOverview(
     );
   }
 
+  const validatedApiUrl = validateVibeCloudApiUrl(stored.apiUrl, {
+    allowLocalhost: ctx.allowDemoMode !== false,
+  });
   const overview: VibeCloudBackendOverview = await ctx.vibeCloudAdapter.getBackendOverview({
     projectId: binding.projectId,
-    baseUrl: stored.apiUrl,
+    baseUrl: validatedApiUrl,
     token: stored.accessToken,
     allowSandboxFallback: session.user.isDemo,
   });

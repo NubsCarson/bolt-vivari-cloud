@@ -1,7 +1,20 @@
-import { ArrowRight, RefreshCw, ShieldCheck, X } from "lucide-react";
-import { Button, Spinner } from "@repo/ui";
+import { useState } from "react";
+import {
+  ArrowRight,
+  Check,
+  Copy,
+  FolderGit2,
+  Pencil,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+  X,
+} from "lucide-react";
+import { Button, Input, Spinner } from "@repo/ui";
 import type { PlatformSnapshot, PlatformStore } from "../state/platform-store.ts";
 import { QUICK_BUILD_STARTERS } from "../state/starters.ts";
+import { hasOpenRouterKey, isFreeOpenRouterAccount } from "../state/types.ts";
+import { ChatMarkdown } from "./ChatMarkdown.tsx";
 import { PortfolioPulseSection } from "./PortfolioPulseSection.tsx";
 import { PromptComposer } from "./PromptComposer.tsx";
 
@@ -12,9 +25,232 @@ export interface ChatHomeProps {
 
 const DEFAULT_VIBECLOUD_SITE_URL = "https://github.com/lalalune/vibecloud";
 
+function formatProjectUpdatedAt(timestamp: number): string {
+  const diffMs = Math.max(0, Date.now() - timestamp);
+  const minutes = Math.floor(diffMs / 60_000);
+  if (minutes < 1) return "Just now";
+  if (minutes < 60) return `${String(minutes)}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${String(hours)}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${String(days)}d ago`;
+  return new Date(timestamp).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
+
+function RecentProjectsSection({
+  workspaces,
+  onOpenWorkspace,
+  onRenameWorkspace,
+  onDuplicateWorkspace,
+  onDeleteWorkspace,
+}: {
+  readonly workspaces: PlatformSnapshot["workspaces"];
+  readonly onOpenWorkspace: (id: string) => void;
+  readonly onRenameWorkspace: (id: string, title: string) => void;
+  readonly onDuplicateWorkspace: (id: string) => void;
+  readonly onDeleteWorkspace: (id: string) => void;
+}) {
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  const recentProjects = workspaces.slice(0, 6);
+  if (recentProjects.length === 0) return null;
+
+  return (
+    <section aria-labelledby="recent-projects-heading" className="flex flex-col gap-3">
+      <div className="flex items-center justify-between gap-2">
+        <h2 id="recent-projects-heading" className="text-xs font-medium text-foreground">
+          Recent projects
+        </h2>
+        <span className="font-mono text-xs text-muted-foreground tabular-nums">
+          {workspaces.length}
+        </span>
+      </div>
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+        {recentProjects.map((ws) => {
+          const isRenaming = renamingId === ws.id;
+          const isConfirmingDelete = confirmDeleteId === ws.id;
+          return (
+            <div
+              key={ws.id}
+              className="group flex flex-col justify-between gap-2 rounded-xl border border-border bg-card px-3.5 py-3 transition-colors hover:border-foreground/30 hover:bg-accent/40"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <FolderGit2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span className="font-mono text-xs text-muted-foreground">
+                    {formatProjectUpdatedAt(ws.updatedAt)}
+                  </span>
+                </div>
+                {isConfirmingDelete ? (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmDeleteId(null);
+                        onDeleteWorkspace(ws.id);
+                      }}
+                      className="rounded px-1.5 py-0.5 text-xs font-medium text-destructive hover:bg-destructive/15"
+                    >
+                      Delete?
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Cancel delete"
+                      onClick={() => setConfirmDeleteId(null)}
+                      className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:text-foreground"
+                    >
+                      <X className="size-3" aria-hidden="true" />
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+                    <button
+                      type="button"
+                      aria-label={`Rename ${ws.title}`}
+                      title="Rename"
+                      onClick={() => {
+                        setConfirmDeleteId(null);
+                        setRenamingId(ws.id);
+                        setRenameDraft(ws.title);
+                      }}
+                      className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-background hover:text-foreground"
+                    >
+                      <Pencil className="size-3" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Duplicate ${ws.title}`}
+                      title="Duplicate"
+                      onClick={() => onDuplicateWorkspace(ws.id)}
+                      className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-background hover:text-foreground"
+                    >
+                      <Copy className="size-3" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Delete ${ws.title}`}
+                      title="Delete"
+                      onClick={() => {
+                        setRenamingId(null);
+                        setConfirmDeleteId(ws.id);
+                      }}
+                      className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-background hover:text-destructive"
+                    >
+                      <Trash2 className="size-3" aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {isRenaming ? (
+                <form
+                  className="flex items-center gap-1"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const trimmed = renameDraft.trim();
+                    if (!trimmed) return;
+                    onRenameWorkspace(ws.id, trimmed);
+                    setRenamingId(null);
+                    setRenameDraft("");
+                  }}
+                >
+                  <Input
+                    id={`home-rename-ws-${ws.id}`}
+                    name="workspaceTitle"
+                    aria-label={`Rename ${ws.title}`}
+                    value={renameDraft}
+                    onChange={(event) => setRenameDraft(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape") {
+                        setRenamingId(null);
+                        setRenameDraft("");
+                      }
+                    }}
+                    className="h-7 flex-1 text-xs"
+                  />
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="icon"
+                    aria-label="Save workspace name"
+                    disabled={renameDraft.trim().length === 0}
+                    className="size-7 shrink-0"
+                  >
+                    <Check className="size-3" aria-hidden="true" />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Cancel rename"
+                    onClick={() => {
+                      setRenamingId(null);
+                      setRenameDraft("");
+                    }}
+                    className="size-7 shrink-0"
+                  >
+                    <X className="size-3" aria-hidden="true" />
+                  </Button>
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onOpenWorkspace(ws.id)}
+                  className="flex items-center justify-between gap-2 text-left"
+                >
+                  <span className="truncate text-sm font-medium text-foreground">{ws.title}</span>
+                  <ArrowRight
+                    className="size-3.5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
+                    aria-hidden="true"
+                  />
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function HomeConversation({ snapshot }: Pick<ChatHomeProps, "snapshot">) {
+  if (snapshot.activeWorkspace?.mode !== "chat") return null;
+  const turns = snapshot.messages.filter((message) =>
+    message.content.text && (message.role === "user" || message.role === "assistant")
+  );
+  const draft = snapshot.streamingDraft?.text;
+  if (turns.length === 0 && !draft) return null;
+
+  return (
+    <section aria-label="Current conversation" className="flex flex-col gap-3">
+      {turns.map((message) => (
+        <div key={message.id} className={message.role === "user" ? "self-end rounded-xl bg-muted px-3 py-2 text-sm" : "min-w-0 text-sm"}>
+          {message.role === "user"
+            ? <p className="whitespace-pre-wrap">{message.content.text}</p>
+            : <ChatMarkdown content={message.content.text ?? ""} />}
+        </div>
+      ))}
+      {draft && <ChatMarkdown content={draft} />}
+    </section>
+  );
+}
+
 export function ChatHome({ snapshot, store }: ChatHomeProps) {
-  const { auth, context, busyContext, busyAuth, busyChat, busyEnhance, selectedLane, health } = snapshot;
+  const {
+    auth,
+    context,
+    workspaces,
+    busyContext,
+    busyAuth,
+    busyChat,
+    busyEnhance,
+    selectedLane,
+    health,
+  } = snapshot;
   const allowDemoMode = health?.allowDemoMode !== false;
+  const freeByok = isFreeOpenRouterAccount(snapshot);
   const tier = auth.billing?.tier ?? "free";
   const activeSuggestions = context.suggestions.filter((item) => item.status === "active").slice(0, 4);
   const firstName = auth.user?.name.split(" ")[0] ?? null;
@@ -36,11 +272,14 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
             {firstName ? `What should we build, ${firstName}?` : "What would you like to build?"}
           </h1>
           <p className="max-w-lg text-sm text-muted-foreground">
-            Describe an app in plain English, drop in a screenshot, or run a /goal to publish and grow live.
+            {freeByok
+              ? "Build and preview an app in your browser using your own OpenRouter key."
+              : "Describe an app in plain English, drop in a screenshot, or run a /goal to publish and grow live."}
           </p>
         </section>
 
         <section className="mx-auto flex w-full max-w-2xl flex-col gap-3.5">
+          <HomeConversation snapshot={snapshot} />
           <PromptComposer
             lane={selectedLane}
             tier={tier}
@@ -49,7 +288,7 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
             placeholder="Describe an app to build, attach a screenshot, or run '/goal ...'..."
             onLaneChange={(lane) => store.setLane(lane)}
             onSubmit={(prompt, attachments) => void store.sendPrompt(prompt, false, attachments)}
-            onEnhance={(prompt) => store.enhancePrompt(prompt)}
+            onEnhance={auth.authenticated ? (prompt) => store.enhancePrompt(prompt) : undefined}
             onStop={() => store.stopStreaming()}
           />
 
@@ -70,34 +309,42 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
             ))}
           </div>
 
-          {!auth.authenticated && (
-            <div className="flex flex-wrap items-center justify-center gap-3 pt-1 text-xs text-muted-foreground">
-              <button
-                type="button"
-                data-auth-url="/api/auth/google/start?mode=signin"
-                onClick={() => void store.startGoogleAuth("signin")}
-                className="font-medium text-foreground underline decoration-border underline-offset-4 transition-colors hover:decoration-foreground"
-              >
-                Sign in with Google
-              </button>
-              {allowDemoMode && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <button
-                    type="button"
-                    disabled={busyAuth}
-                    onClick={() => void store.startDemoMode()}
-                    className="transition-colors hover:text-foreground disabled:opacity-50"
-                  >
-                    {busyAuth ? "Starting sandbox..." : "Try sandbox demo"}
-                  </button>
-                </>
-              )}
-            </div>
+          {freeByok && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="self-center"
+              onClick={() => store.openModal("billing")}
+            >
+              {hasOpenRouterKey(snapshot)
+                ? "Manage your OpenRouter key"
+                : "Connect an OpenRouter key for free AI"}
+            </Button>
+          )}
+
+          {!auth.authenticated && allowDemoMode && (
+            <button
+              type="button"
+              disabled={busyAuth}
+              onClick={() => void store.startDemoMode()}
+              className="self-center pt-1 text-xs text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
+            >
+              {busyAuth ? "Starting sandbox..." : "Try sandbox demo"}
+            </button>
           )}
         </section>
 
-        {auth.authenticated && !context.connected && (
+        {auth.authenticated && (
+          <RecentProjectsSection
+            workspaces={workspaces}
+            onOpenWorkspace={(id) => void store.openWorkspace(id)}
+            onRenameWorkspace={(id, title) => void store.renameWorkspace(id, title)}
+            onDuplicateWorkspace={(id) => void store.duplicateWorkspace(id)}
+            onDeleteWorkspace={(id) => void store.deleteWorkspace(id)}
+          />
+        )}
+
+        {auth.authenticated && !freeByok && !context.connected && (
           <section className="mx-auto flex w-full max-w-2xl flex-wrap items-center justify-between gap-3 border-t border-border/70 pt-4 text-xs text-muted-foreground">
             <span>
               Connect read-only Gmail &amp; Calendar for tailored ideas — raw emails are never stored.

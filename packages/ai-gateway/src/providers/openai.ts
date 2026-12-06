@@ -32,7 +32,13 @@ interface OpenAiChunkPayload {
 
 function isReasoningModel(model: string): boolean {
   const lower = model.toLowerCase();
-  return lower === "o3" || lower.startsWith("o3-") || lower.startsWith("o1") || lower.startsWith("o4");
+  return (
+    lower === "o3" ||
+    lower.startsWith("o3-") ||
+    lower.startsWith("o1") ||
+    lower.startsWith("o4") ||
+    lower.startsWith("gpt-5")
+  );
 }
 
 function buildOpenAiBody(req: ProviderCallRequest, stream: boolean): Record<string, unknown> {

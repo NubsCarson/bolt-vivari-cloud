@@ -100,6 +100,8 @@ export function EnvVarsDialog({ snapshot, store }: EnvVarsDialogProps) {
                   </span>
                   <div className="flex items-center gap-1.5 sm:col-span-8">
                     <Input
+                      id={`env-var-value-${row.key}`}
+                      name={`envVar_${row.key}`}
                       type={revealed ? "text" : "password"}
                       aria-label={`Value for ${row.key}`}
                       value={row.value}
@@ -146,6 +148,8 @@ export function EnvVarsDialog({ snapshot, store }: EnvVarsDialogProps) {
         >
           <div className="sm:col-span-4">
             <Input
+              id="env-var-new-key"
+              name="newEnvKey"
               aria-label="New environment variable key"
               placeholder="VITE_API_KEY"
               value={newKey}
@@ -155,6 +159,8 @@ export function EnvVarsDialog({ snapshot, store }: EnvVarsDialogProps) {
           </div>
           <div className="sm:col-span-6">
             <Input
+              id="env-var-new-value"
+              name="newEnvValue"
               aria-label="New environment variable value"
               placeholder="Value"
               value={newValue}

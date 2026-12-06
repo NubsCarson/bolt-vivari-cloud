@@ -16,7 +16,7 @@ export type CloudErrorCode =
   | "VIBECLOUD_UNAVAILABLE"
   | "VALIDATION_ERROR";
 
-export type CloudProviderId = "supabase" | "vercel" | "vibecloud" | "eliza_cloud" | "demo";
+export type CloudProviderId = "supabase" | "vercel" | "github" | "vibecloud" | "eliza_cloud" | "demo";
 
 export class CloudIntegrationError extends Error {
   readonly code: CloudErrorCode;

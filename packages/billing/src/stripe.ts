@@ -266,20 +266,30 @@ function handleCheckoutCompletedEvent(
   const targetId = metadata.targetId ?? metadata.packId ?? metadata.tier;
 
   if (kind === "topup" && isTopUpPackId(targetId)) {
+    if (session.payment_status !== "paid") {
+      return { handled: false, userId };
+    }
     if (stripeCustomerId) {
       ctx.metering.linkStripeCustomer(userId, stripeCustomerId);
     }
     const pack = getTopUpPack(targetId);
+    const idempotencyKey =
+      typeof session.id === "string" && session.id.length > 0
+        ? `stripe:checkout:${session.id}`
+        : `stripe:event:${event.id}`;
     ctx.metering.grantTopUpCredits({
       userId,
       credits: pack.credits,
       costMicroUsd: pack.priceUsdCents * 10_000,
-      idempotencyKey: `stripe:event:${event.id}`,
+      idempotencyKey,
     });
     return { handled: true, userId };
   }
 
   if (kind === "subscription" && isPaidSubscriptionTier(targetId)) {
+    if (session.payment_status !== "paid") {
+      return { handled: false, userId };
+    }
     const now = ctx.clock();
     ctx.metering.applySubscriptionChange({
       userId,
@@ -293,7 +303,9 @@ function handleCheckoutCompletedEvent(
       grantMonthlyCredits: true,
       idempotencyKey: stripeSubscriptionId
         ? `stripe:sub_initial:${stripeSubscriptionId}`
-        : `stripe:event:${event.id}`,
+        : typeof session.id === "string" && session.id.length > 0
+          ? `stripe:checkout:${session.id}`
+          : `stripe:event:${event.id}`,
     });
     return { handled: true, userId };
   }
@@ -320,19 +332,23 @@ function handleInvoicePaidEvent(
     return { handled: false, userId: null };
   }
 
+  const invoicePaid = invoice.status === "paid" || rawRecord.paid === true;
+  if (!invoicePaid) {
+    return { handled: false, userId };
+  }
+
   const existingSub = ctx.metering.getSubscription(userId);
   const firstLine = invoice.lines?.data?.[0];
   const linePriceId = extractStripeId(
     (firstLine?.pricing as { readonly price_details?: { readonly price?: unknown } } | undefined)
       ?.price_details?.price ?? (firstLine as unknown as { readonly price?: unknown } | undefined)?.price,
   );
-  const resolvedTier: SubscriptionTier =
+  const resolvedTier: PaidSubscriptionTier | null =
     (isPaidSubscriptionTier(metadata.tier) ? metadata.tier : null) ??
     resolveTierFromPriceId(linePriceId, ctx.prices) ??
-    existingSub?.tier ??
-    "pro";
+    (existingSub && isPaidSubscriptionTier(existingSub.tier) ? existingSub.tier : null);
 
-  if (resolvedTier === "free") {
+  if (!resolvedTier) {
     return { handled: false, userId };
   }
 
@@ -361,6 +377,42 @@ function handleInvoicePaidEvent(
     periodEnd,
     grantMonthlyCredits: true,
     idempotencyKey,
+  });
+  return { handled: true, userId };
+}
+
+function handleInvoicePaymentFailedEvent(
+  event: Stripe.Event,
+  ctx: WebhookDispatchContext,
+): { readonly handled: boolean; readonly userId: string | null } {
+  const invoice = event.data.object as Stripe.Invoice;
+  const rawRecord = invoice as unknown as Record<string, unknown>;
+  const stripeCustomerId = extractStripeId(invoice.customer);
+  const parentSubDetails = invoice.parent?.subscription_details ?? null;
+  const stripeSubscriptionId =
+    extractStripeId(parentSubDetails?.subscription) ?? extractStripeId(rawRecord.subscription);
+  const metadata = parentSubDetails?.metadata ?? invoice.metadata ?? {};
+  const userId =
+    metadata.userId ??
+    ctx.metering.findUserIdByStripeIdentifiers({ stripeCustomerId, stripeSubscriptionId });
+
+  if (!userId) {
+    return { handled: false, userId: null };
+  }
+
+  const existingSub = ctx.metering.getSubscription(userId);
+  ctx.metering.applySubscriptionChange({
+    userId,
+    tier: existingSub?.tier ?? "free",
+    status: "past_due",
+    stripeCustomerId: stripeCustomerId ?? existingSub?.stripeCustomerId ?? null,
+    stripeSubscriptionId: stripeSubscriptionId ?? existingSub?.stripeSubscriptionId ?? null,
+    seatCount: existingSub?.seatCount ?? 1,
+    periodStart: existingSub?.periodStart,
+    periodEnd: existingSub?.periodEnd,
+    cancelAtPeriodEnd: existingSub?.cancelAtPeriodEnd ?? false,
+    grantMonthlyCredits: false,
+    idempotencyKey: `stripe:invoice_failed:${invoice.id ?? event.id}`,
   });
   return { handled: true, userId };
 }
@@ -535,8 +587,7 @@ export function createBillingService(
       );
     }
 
-    const useDemo = Boolean(input.isDemo) || !stripeClient;
-    if (useDemo) {
+    if (input.isDemo) {
       const now = clock();
       if (input.kind === "subscription") {
         const tier = input.targetId as PaidSubscriptionTier;
@@ -563,6 +614,14 @@ export function createBillingService(
         mode: "demo_instant",
         summary: metering.getCreditSummary(input.userId, { isDemo: true }),
       };
+    }
+
+    if (!stripeClient) {
+      throw new BillingError(
+        "STRIPE_NOT_CONFIGURED",
+        "Live Stripe billing is not configured on this server.",
+        503,
+      );
     }
 
     const priceId = resolveStripePriceId(input.kind, input.targetId, prices);
@@ -613,13 +672,19 @@ export function createBillingService(
   const createBillingPortalSession = async (
     input: CreateBillingPortalSessionInput,
   ): Promise<BillingPortalResponse> => {
-    const useDemo = Boolean(input.isDemo) || !stripeClient;
-    if (useDemo) {
+    if (input.isDemo) {
       return {
         mode: "demo_sandbox",
         url: buildDemoPortalUrl(input.returnUrl),
         message: "Demo Billing Sandbox is active. Plan upgrades and top-ups apply immediately.",
       };
+    }
+    if (!stripeClient) {
+      throw new BillingError(
+        "STRIPE_NOT_CONFIGURED",
+        "Live Stripe billing is not configured on this server.",
+        503,
+      );
     }
 
     const subscription = metering.getSubscription(input.userId);
@@ -678,11 +743,19 @@ export function createBillingService(
         handled: false,
         userId: null,
       };
-      if (event.type === "checkout.session.completed") {
+      if (
+        event.type === "checkout.session.completed" ||
+        event.type === "checkout.session.async_payment_succeeded"
+      ) {
         outcome = handleCheckoutCompletedEvent(event, dispatchCtx);
       } else if (event.type === "invoice.paid") {
         outcome = handleInvoicePaidEvent(event, dispatchCtx);
-      } else if (event.type === "customer.subscription.updated") {
+      } else if (event.type === "invoice.payment_failed") {
+        outcome = handleInvoicePaymentFailedEvent(event, dispatchCtx);
+      } else if (
+        event.type === "customer.subscription.created" ||
+        event.type === "customer.subscription.updated"
+      ) {
         outcome = handleSubscriptionUpdatedEvent(event, dispatchCtx);
       } else if (event.type === "customer.subscription.deleted") {
         outcome = handleSubscriptionDeletedEvent(event, dispatchCtx);

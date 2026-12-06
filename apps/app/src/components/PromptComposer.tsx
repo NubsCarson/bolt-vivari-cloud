@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { ArrowUp, ChevronDown, ImagePlus, Square, Wand2, X } from "lucide-react";
+import { ArrowUp, ChevronDown, Crosshair, ImagePlus, Square, Wand2, X } from "lucide-react";
 import {
   ALLOWED_IMAGE_ATTACHMENT_MEDIA_TYPES,
   MAX_CHAT_IMAGE_ATTACHMENTS,
@@ -8,6 +8,7 @@ import {
   type ImageAttachment,
   type ImageAttachmentMediaType,
   type SubscriptionTier,
+  type VivariSelectedElement,
 } from "@repo/contracts";
 import { Button, Input, Popover, Spinner, Textarea } from "@repo/ui";
 import type { LaneSelection } from "../state/platform-store.ts";
@@ -19,6 +20,8 @@ export interface PromptComposerProps {
   readonly busyEnhance?: boolean;
   readonly placeholder: string;
   readonly compact?: boolean;
+  readonly selectedElement?: VivariSelectedElement | null;
+  readonly onClearSelectedElement?: () => void;
   readonly onLaneChange: (lane: LaneSelection) => void;
   readonly onSubmit: (prompt: string, attachments?: readonly ImageAttachment[]) => void;
   readonly onEnhance?: (prompt: string) => Promise<EnhancePromptResponse | null>;
@@ -31,8 +34,8 @@ const LANE_OPTIONS: ReadonlyArray<{
   readonly detail: string;
 }> = [
   { value: "auto", label: "Auto", detail: "Smart cloud routing" },
-  { value: "fast", label: "Fast", detail: "Flash / Haiku" },
-  { value: "frontier_code", label: "Frontier", detail: "Sonnet / GPT-4.1" },
+  { value: "fast", label: "Fast", detail: "Quick questions and edits" },
+  { value: "frontier_code", label: "Frontier", detail: "Build and revise apps" },
   { value: "reasoning", label: "Reasoning", detail: "Extended thinking (Scale)" },
 ];
 
@@ -150,6 +153,8 @@ export function PromptComposer({
   busyEnhance = false,
   placeholder,
   compact = false,
+  selectedElement = null,
+  onClearSelectedElement,
   onLaneChange,
   onSubmit,
   onEnhance,
@@ -207,10 +212,17 @@ export function PromptComposer({
     const clean = draft.trim();
     if (!clean || busy) return;
     const outgoingAttachments = attachments.length > 0 ? [...attachments] : undefined;
+    const snippet = selectedElement?.textSnippet.trim() ?? "";
+    const outgoingPrompt = selectedElement
+      ? `[Target element: ${selectedElement.selector} (<${selectedElement.tagName}>)${snippet ? ` "${snippet}"` : ""}]\n\n${clean}`
+      : clean;
     setDraft("");
     setAttachments([]);
     setAttachmentError(null);
-    onSubmit(clean, outgoingAttachments);
+    if (selectedElement) {
+      onClearSelectedElement?.();
+    }
+    onSubmit(outgoingPrompt, outgoingAttachments);
   };
 
   const triggerEnhance = async () => {
@@ -246,6 +258,32 @@ export function PromptComposer({
     >
       <AttachmentStrip attachments={attachments} onRemove={removeAttachment} />
 
+      {selectedElement && (
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/50 px-2.5 py-1.5 text-xs">
+          <span className="inline-flex min-w-0 items-center gap-1.5 text-foreground">
+            <Crosshair className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span className="font-mono font-medium">
+              Target: &lt;{selectedElement.tagName}&gt;
+            </span>
+            {selectedElement.textSnippet.trim() && (
+              <span className="truncate text-muted-foreground">
+                &ldquo;{selectedElement.textSnippet.trim().slice(0, 48)}&rdquo;
+              </span>
+            )}
+          </span>
+          {onClearSelectedElement && (
+            <button
+              type="button"
+              aria-label="Clear selected element"
+              onClick={onClearSelectedElement}
+              className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <X className="size-3" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
+
       {attachmentError && (
         <p role="alert" className="px-1 text-xs text-destructive">
           {attachmentError}
@@ -253,6 +291,8 @@ export function PromptComposer({
       )}
 
       <Textarea
+        id={compact ? "studio-prompt-input" : "home-prompt-input"}
+        name="prompt"
         aria-label="Ask or describe what to build"
         placeholder={placeholder}
         value={draft}
@@ -282,6 +322,8 @@ export function PromptComposer({
         <div className="flex items-center gap-1">
           <Input
             ref={fileInputRef}
+            id={compact ? "studio-image-upload" : "home-image-upload"}
+            name="attachments"
             type="file"
             accept="image/png,image/jpeg,image/webp"
             multiple

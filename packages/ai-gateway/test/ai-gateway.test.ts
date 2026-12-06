@@ -39,9 +39,9 @@ async function collectEvents(stream: AsyncIterable<AgentStreamEvent>): Promise<A
 
 describe("@repo/ai-gateway", () => {
   test("routes lanes to hosted cloud models and enforces tier caps", () => {
-    expect(DEFAULT_CLOUD_LANE_MODELS.fast).toBe("google/gemini-2.5-flash");
-    expect(DEFAULT_CLOUD_LANE_MODELS.frontier_code).toBe("anthropic/claude-sonnet-4");
-    expect(DEFAULT_CLOUD_LANE_MODELS.reasoning).toBe("anthropic/claude-opus-4");
+    expect(DEFAULT_CLOUD_LANE_MODELS.fast).toBe("google/gemini-3.1-flash-lite");
+    expect(DEFAULT_CLOUD_LANE_MODELS.frontier_code).toBe("anthropic/claude-sonnet-5.5");
+    expect(DEFAULT_CLOUD_LANE_MODELS.reasoning).toBe("anthropic/claude-opus-5.5");
 
     expect(resolveEffectiveLane("reasoning", "free")).toBe("frontier_code");
     expect(resolveEffectiveLane("reasoning", "pro")).toBe("frontier_code");
@@ -49,7 +49,7 @@ describe("@repo/ai-gateway", () => {
 
     expect(
       calculateCostMicroUsd({
-        model: "anthropic/claude-sonnet-4",
+        model: "anthropic/claude-sonnet-5.5",
         inputTokens: 1000,
         outputTokens: 500,
         reportedUsdCost: 0.012345,
@@ -58,12 +58,29 @@ describe("@repo/ai-gateway", () => {
 
     expect(
       calculateCostMicroUsd({
-        model: "anthropic/claude-sonnet-4",
+        model: "anthropic/claude-sonnet-5.5",
+        inputTokens: 1000,
+        outputTokens: 500,
+        reportedUsdCost: 0,
+      }),
+    ).toBe(0);
+
+    expect(
+      calculateCostMicroUsd({
+        model: "anthropic/claude-sonnet-5.5",
         inputTokens: 1_000_000,
         outputTokens: 1_000_000,
         cachedTokens: 500_000,
       }),
-    ).toBe(16_650_000);
+    ).toBe(11_050_000);
+
+    expect(
+      calculateCostMicroUsd({
+        model: "openai/o3",
+        inputTokens: 1_000_000,
+        outputTokens: 1_000_000,
+      }),
+    ).toBe(10_000_000);
 
     expect(detectBuildIntent([{ role: "user", content: "Hello, explain credits" }]).mode).toBe("chat");
     expect(
@@ -263,7 +280,7 @@ describe("@repo/ai-gateway", () => {
     expect(calledUrls[2]).toContain("generativelanguage.googleapis.com");
     expect(byokEvents.find((e) => e.type === "usage")).toMatchObject({
       provider: "gemini",
-      model: "gemini-2.5-flash",
+      model: "gemini-3.1-flash-lite",
       inputTokens: 250,
       outputTokens: 60,
     });
@@ -343,7 +360,7 @@ describe("@repo/ai-gateway", () => {
       return Promise.resolve(
         new Response(
           JSON.stringify({
-            model: "gpt-4.1-mini",
+            model: "gpt-5-mini",
             choices: [{ message: { content: JSON.stringify(extractionJson) } }],
             usage: { prompt_tokens: 600, completion_tokens: 300 },
           }),
@@ -367,7 +384,7 @@ describe("@repo/ai-gateway", () => {
       }),
     );
 
-    expect(requests[0]?.body.max_completion_tokens).toBe(8192);
+    expect(requests[0]?.body.max_completion_tokens).toBe(16384);
     expect(events.find((e) => e.type === "usage")).toMatchObject({
       provider: "openai",
       model: "o3",
@@ -549,7 +566,70 @@ describe("VibeCloud Managed Backend prompting", () => {
     expect(prompt).toContain("VIBECLOUD_AUTH_URL");
     expect(prompt).toContain("VIBECLOUD_STORAGE_URL");
     expect(prompt).toContain("VIBECLOUD_AI_BASE_URL");
+    expect(prompt).toContain("You are vibecel");
+    expect(prompt).not.toContain("Bolt Vivari Cloud");
     expect(prompt).toContain("VIBECLOUD_BILLING_URL");
     expect(prompt).toContain("vibeCloudBackendBound=true");
+  });
+
+  test("PlatformGatewayAdapter.planRepair honors BYOK credentials and 16384 max_completion_tokens on gpt-5.4", async () => {
+    const requests: { readonly url: string; readonly auth: string | null; readonly body: Record<string, unknown> }[] =
+      [];
+    const mockFetch: typeof fetch = (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const headers = new Headers(init?.headers);
+      const rawBody = typeof init?.body === "string" ? init.body : "{}";
+      const body = JSON.parse(rawBody) as Record<string, unknown>;
+      requests.push({ url, auth: headers.get("authorization"), body });
+
+      const sse = makeSseStream([
+        `data: ${JSON.stringify({
+          choices: [
+            {
+              delta: {
+                content:
+                  '<bolt_file op="write" path="src/App.tsx">\nexport const App = () => <div>Fixed</div>;\n</bolt_file>',
+              },
+            },
+          ],
+        })}\n\n`,
+        `data: ${JSON.stringify({
+          model: "gpt-5.4",
+          choices: [{ delta: {}, finish_reason: "stop" }],
+          usage: { prompt_tokens: 100, completion_tokens: 40 },
+        })}\n\n`,
+        "data: [DONE]\n\n",
+      ]);
+      return Promise.resolve(new Response(sse, { status: 200 }));
+    };
+
+    const adapter = new PlatformGatewayAdapter({
+      openRouterApiKey: "platform-or-key",
+      fetchFn: mockFetch,
+    });
+    const events = await collectEvents(
+      adapter.planRepair({
+        workspaceId: "ws-repair",
+        attempt: 1,
+        errorTrace: "ReferenceError: x is not defined",
+        relevantFiles: { "src/App.tsx": "export const App = () => x;" },
+        byok: { provider: "openai", apiKey: "sk-user-byok" },
+      }),
+    );
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.url).toBe("https://api.openai.com/v1/chat/completions");
+    expect(requests[0]?.auth).toBe("Bearer sk-user-byok");
+    expect(requests[0]?.body.model).toBe("gpt-5.4");
+    expect(requests[0]?.body.max_completion_tokens).toBe(16384);
+    expect(requests[0]?.body.max_tokens).toBeUndefined();
+    expect(events.find((event) => event.type === "file_op")).toMatchObject({
+      type: "file_op",
+      path: "src/App.tsx",
+    });
+
+    expect(calculateCostMicroUsd({ model: "gpt-4.1", inputTokens: 1_000_000, outputTokens: 0 })).toBe(2_000_000);
+    expect(calculateCostMicroUsd({ model: "anthropic/claude-haiku-5.5", inputTokens: 1_000_000, outputTokens: 1_000_000 })).toBe(600_000);
+    expect(calculateCostMicroUsd({ model: "openai/gpt-5-mini", inputTokens: 1_000_000, outputTokens: 1_000_000 })).toBe(2_250_000);
   });
 });

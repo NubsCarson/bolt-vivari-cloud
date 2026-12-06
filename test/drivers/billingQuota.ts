@@ -35,8 +35,23 @@ function ensureUser(store: DbStore, metering: CreditMeteringEngine, key: string)
        VALUES (?, ?, ?, ?, NULL, 0, ?, ?)`,
       [key, `sub_${key}`, `${key}@conformance.local`, `User ${key}`, FIXED_CLOCK, FIXED_CLOCK],
     );
+    metering.applySubscriptionChange({
+      userId: key,
+      tier: "pro",
+      status: "active",
+      stripeCustomerId: `cus_conf_${key}`,
+      stripeSubscriptionId: `sub_conf_${key}`,
+      periodStart: FIXED_CLOCK,
+      periodEnd: FIXED_CLOCK + 30 * 24 * 60 * 60 * 1000,
+      cancelAtPeriodEnd: false,
+      grantMonthlyCredits: true,
+      idempotencyKey: `stripe:sub_initial:sub_conf_${key}`,
+    });
+    store.run(
+      `UPDATE credit_balances SET monthly_allowance = 150, monthly_used = 0 WHERE user_id = ?`,
+      [key],
+    );
   }
-  metering.ensureAccount(key, { tier: "free" });
 }
 
 function listOpenHolds(store: DbStore, userId: string): readonly OpenHoldRow[] {
@@ -131,14 +146,10 @@ export const driver: Driver<QuotaAccount> & Disposable = {
         return reserved.ok ? "accepted" : "refused";
       }
       case "settleHold": {
-        const openHolds = listOpenHolds(runtime.db, key);
-        const totalHeld = openHolds.reduce((sum, row) => sum + row.reserved_credits, 0);
-        const summary = runtime.engine.getCreditSummary(key);
-        const totalBalance = summary.monthlyRemaining + summary.topupRemaining;
-        const otherHeld = totalHeld - event.heldAmount;
-        if (event.charge < 0 || event.charge > totalBalance - otherHeld) {
+        if (event.charge < 0) {
           return "refused";
         }
+        const openHolds = listOpenHolds(runtime.db, key);
         const targetHoldId = selectHoldIdForAmount(runtime.db, openHolds, event.heldAmount);
         if (!targetHoldId) {
           return "refused";
@@ -149,12 +160,14 @@ export const driver: Driver<QuotaAccount> & Disposable = {
             ? {
                 exactCostMicroUsd: 0,
                 meter: "OwnInference",
+                strictCapacity: true,
                 idempotencyKey: `conf_settle_${key}_${String(eventSeq)}`,
               }
             : {
                 exactCostMicroUsd: event.charge * CREDIT_MICRO_USD_UNIT,
                 marginMultiplier: 1,
                 meter: "MeteredInference",
+                strictCapacity: true,
                 idempotencyKey: `conf_settle_${key}_${String(eventSeq)}`,
               },
         );

@@ -4,12 +4,13 @@ export type CloudConnectionProvider =
   | "vibecloud"
   | "supabase"
   | "vercel"
+  | "github"
   | "byok_openrouter"
   | "byok_anthropic"
   | "byok_openai"
   | "byok_gemini";
 
-export type DeploymentProvider = "vibecloud" | "vercel" | "supabase" | "eliza_cloud" | "demo";
+export type DeploymentProvider = "vibecloud" | "vercel" | "supabase" | "github" | "eliza_cloud" | "demo";
 
 export type DeploymentStatus = "queued" | "building" | "ready" | "error";
 
@@ -238,4 +239,22 @@ export interface VibeCloudBackendProvisionResult {
   readonly capabilities: readonly VibeCloudBackendCapability[];
   readonly overview: VibeCloudBackendOverview;
   readonly provisionedAt: number;
+}
+
+export interface GitHubUserSummary {
+  readonly login: string;
+  readonly name: string | null;
+  readonly email: string | null;
+  readonly avatarUrl: string | null;
+  readonly htmlUrl: string;
+}
+
+export interface GitHubPushWorkspaceResult {
+  readonly repoFullName: string;
+  readonly repoUrl: string;
+  readonly branch: string;
+  readonly filesPushed: number;
+  readonly created: boolean;
+  readonly skippedFiles: readonly string[];
+  readonly lastCommitSha: string | null;
 }

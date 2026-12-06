@@ -32,6 +32,15 @@ export interface VivariTerminalChunk {
 
 export type VivariRuntimeStatus = "idle" | "booting" | "ready" | "error";
 
+export interface VivariSelectedElement {
+  readonly tagName: string;
+  readonly id: string;
+  readonly className: string;
+  readonly selector: string;
+  readonly textSnippet: string;
+  readonly outerHtmlSnippet: string;
+}
+
 export type VivariPreviewBridgeMessage =
   | { readonly type: "BOLT_PREVIEW_READY"; readonly url: string }
   | { readonly type: "BOLT_PREVIEW_ERROR"; readonly message: string; readonly stack?: string }
@@ -41,4 +50,7 @@ export type VivariPreviewBridgeMessage =
       readonly requestId: string;
       readonly result: VivariPreviewCheckResult;
     }
-  | { readonly type: "BOLT_PREVIEW_THEME"; readonly theme: "light" | "dark" };
+  | { readonly type: "BOLT_PREVIEW_THEME"; readonly theme: "light" | "dark" }
+  | { readonly type: "BOLT_INSPECTOR_MODE"; readonly enabled: boolean }
+  | { readonly type: "BOLT_ELEMENT_SELECTED"; readonly element: VivariSelectedElement }
+  | { readonly type: "BOLT_INSPECTOR_CANCELLED" };

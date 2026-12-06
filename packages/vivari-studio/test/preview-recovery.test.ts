@@ -5,7 +5,9 @@ import {
   createVivariStudioController,
   isTrustedPreviewMessage,
   isTrustedPreviewOrigin,
+  parsePreviewBridgeMessage,
   resolvePreviewOrigin,
+  sendInspectorMode,
   type VivariWorkspaceRuntime,
 } from "../src/index.ts";
 
@@ -276,5 +278,103 @@ describe("Preview crash recovery (Bug B) and strict Origin validation", () => {
     expect(buildReloadedPreviewUrl("http://bolt-preview.localhost:5173/preview/4177/", 2)).toBe(
       "http://bolt-preview.localhost:5173/preview/4177/?_vv_reload=2",
     );
+  });
+
+  test("defers theme/inspector postMessage until BOLT_PREVIEW_READY and handles Element Inspector events", async () => {
+    const previewOrigin = "https://preview.vibecel.dev";
+    const fake = createFakeRuntime(previewOrigin);
+    const posted: { readonly msg: unknown; readonly targetOrigin: string }[] = [];
+    const messageListeners = new Set<(event: MessageEvent) => void>();
+    const fakeHostWindow = {
+      addEventListener(type: string, listener: (event: MessageEvent) => void) {
+        if (type === "message") messageListeners.add(listener);
+      },
+      removeEventListener(type: string, listener: (event: MessageEvent) => void) {
+        if (type === "message") messageListeners.delete(listener);
+      },
+    };
+    const fakeContentWindow = {
+      postMessage(msg: unknown, targetOrigin: string) {
+        posted.push({ msg, targetOrigin });
+      },
+    } as unknown as Window;
+    const fakeFrame = { contentWindow: fakeContentWindow } as HTMLIFrameElement;
+
+    vi.stubGlobal("window", fakeHostWindow);
+    try {
+      const controller = createVivariStudioController({
+        explicitPreviewOrigin: previewOrigin,
+        currentOrigin: "https://vibecel.dev",
+        bootRuntime: () => Promise.resolve(fake.runtime),
+      });
+      await controller.boot();
+      controller.attachVisiblePreviewIframe(fakeFrame);
+      fake.emitServerReady(5173, `${previewOrigin}/preview/5173/`);
+
+      const selectedEvents: unknown[] = [];
+      controller.onElementSelected?.((element) => {
+        selectedEvents.push(element);
+      });
+
+      controller.syncPreviewTheme("dark");
+      controller.setInspectorMode?.(true);
+      expect(controller.getSnapshot().inspectorEnabled).toBe(true);
+      expect(posted).toEqual([]);
+
+      const dispatchFromPreview = (data: unknown) => {
+        const event = { origin: previewOrigin, source: fakeContentWindow, data } as unknown as MessageEvent;
+        for (const listener of messageListeners) listener(event);
+      };
+
+      dispatchFromPreview({ type: "BOLT_PREVIEW_READY", url: `${previewOrigin}/preview/5173/` });
+      expect(posted).toEqual([
+        { msg: { type: "BOLT_PREVIEW_THEME", theme: "dark" }, targetOrigin: previewOrigin },
+        { msg: { type: "BOLT_INSPECTOR_MODE", enabled: true }, targetOrigin: previewOrigin },
+      ]);
+
+      controller.syncPreviewTheme("light");
+      expect(posted[2]).toEqual({ msg: { type: "BOLT_PREVIEW_THEME", theme: "light" }, targetOrigin: previewOrigin });
+
+      const sampleElement = {
+        tagName: "button",
+        id: "cta-btn",
+        className: "btn primary",
+        selector: "main > button#cta-btn",
+        textSnippet: "Publish Now",
+        outerHtmlSnippet: '<button id="cta-btn" class="btn primary">Publish Now</button>',
+      };
+      dispatchFromPreview({ type: "BOLT_ELEMENT_SELECTED", element: sampleElement });
+      expect(controller.getSnapshot().inspectorEnabled).toBe(false);
+      expect(controller.getSnapshot().selectedElement).toEqual(sampleElement);
+      expect(selectedEvents).toEqual([sampleElement]);
+
+      controller.setInspectorMode?.(true);
+      expect(controller.getSnapshot().inspectorEnabled).toBe(true);
+      dispatchFromPreview({ type: "BOLT_INSPECTOR_CANCELLED" });
+      expect(controller.getSnapshot().inspectorEnabled).toBe(false);
+
+      sendInspectorMode(fakeFrame, previewOrigin, false);
+      expect(posted[posted.length - 1]).toEqual({
+        msg: { type: "BOLT_INSPECTOR_MODE", enabled: false },
+        targetOrigin: previewOrigin,
+      });
+
+      expect(
+        parsePreviewBridgeMessage({
+          type: "BOLT_ELEMENT_SELECTED",
+          element: sampleElement,
+        }),
+      ).toEqual({
+        type: "BOLT_ELEMENT_SELECTED",
+        element: sampleElement,
+      });
+      expect(parsePreviewBridgeMessage({ type: "BOLT_INSPECTOR_CANCELLED" })).toEqual({
+        type: "BOLT_INSPECTOR_CANCELLED",
+      });
+
+      controller.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -6,8 +6,16 @@ import type {
   TopUpPackId,
   VibeCloudBackendCapability,
 } from "@repo/contracts";
-import type { PlatformApiClient, VibeCloudConnectInput } from "../api/client.ts";
-import { DEFAULT_VIBECLOUD_CAPABILITIES, type StoreKernel } from "./types.ts";
+import type {
+  CloudStatusResponse,
+  PlatformApiClient,
+  VibeCloudConnectInput,
+} from "../api/client.ts";
+import {
+  DEFAULT_VIBECLOUD_CAPABILITIES,
+  type GitHubDeployState,
+  type StoreKernel,
+} from "./types.ts";
 
 function createBillingActions(api: PlatformApiClient, kernel: StoreKernel) {
   const refreshBilling = async (): Promise<void> => {
@@ -454,6 +462,173 @@ function createVibeCloudActions(
   };
 }
 
+export function deriveGitHubDeployState(
+  status: CloudStatusResponse,
+  prev: GitHubDeployState,
+): GitHubDeployState {
+  const providerSummary = status.providers?.github;
+  if (providerSummary) {
+    const connected = providerSummary.connected;
+    return {
+      connected,
+      accountLabel: providerSummary.accountLabel ?? providerSummary.login ?? null,
+      busy: false,
+      error: null,
+      lastPush: connected ? prev.lastPush : null,
+    };
+  }
+  const connection = status.connections.find((item) => item.provider === "github");
+  const connected = Boolean(connection);
+  return {
+    connected,
+    accountLabel: connection?.accountLabel ?? null,
+    busy: false,
+    error: null,
+    lastPush: connected ? prev.lastPush : null,
+  };
+}
+
+function createGitHubActions(
+  api: PlatformApiClient,
+  kernel: StoreKernel,
+  refreshCloud: () => Promise<void>,
+) {
+  const connectGitHub = async (token: string): Promise<void> => {
+    const trimmed = token.trim();
+    if (!trimmed) {
+      const cur = kernel.getState().cloud;
+      kernel.setState({
+        cloud: {
+          ...cur,
+          github: { ...cur.github, error: "Enter a GitHub personal access token." },
+        },
+      });
+      return;
+    }
+    if (!api.connectGitHub) return;
+    const cur = kernel.getState().cloud;
+    kernel.setState({
+      cloud: { ...cur, github: { ...cur.github, busy: true, error: null } },
+      urgentAlert: null,
+    });
+    try {
+      const connection = await api.connectGitHub(trimmed);
+      const after = kernel.getState().cloud;
+      kernel.setState({
+        cloud: {
+          ...after,
+          github: {
+            ...after.github,
+            connected: true,
+            accountLabel: connection.accountLabel,
+            busy: false,
+            error: null,
+          },
+        },
+        announcement: `Connected GitHub account (${connection.accountLabel}).`,
+      });
+      await refreshCloud();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Failed to connect GitHub.";
+      const after = kernel.getState().cloud;
+      kernel.setState({
+        cloud: { ...after, github: { ...after.github, busy: false, error: message } },
+        urgentAlert: message,
+      });
+    }
+  };
+
+  const disconnectGitHub = async (): Promise<void> => {
+    if (!api.disconnectGitHub) return;
+    const cur = kernel.getState().cloud;
+    kernel.setState({
+      cloud: { ...cur, github: { ...cur.github, busy: true, error: null } },
+    });
+    try {
+      await api.disconnectGitHub();
+      const after = kernel.getState().cloud;
+      kernel.setState({
+        cloud: {
+          ...after,
+          github: {
+            connected: false,
+            accountLabel: null,
+            busy: false,
+            error: null,
+            lastPush: null,
+          },
+        },
+        announcement: "Disconnected GitHub account.",
+      });
+      await refreshCloud();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Failed to disconnect GitHub.";
+      const after = kernel.getState().cloud;
+      kernel.setState({
+        cloud: { ...after, github: { ...after.github, busy: false, error: message } },
+      });
+    }
+  };
+
+  const pushToGitHub = async (input: {
+    readonly repoName: string;
+    readonly isPrivate?: boolean;
+    readonly description?: string;
+    readonly commitMessage?: string;
+  }): Promise<void> => {
+    if (!api.pushToGitHub) return;
+    const repoName = input.repoName.trim();
+    if (!repoName) {
+      const cur = kernel.getState().cloud;
+      kernel.setState({
+        cloud: { ...cur, github: { ...cur.github, error: "Enter a repository name." } },
+      });
+      return;
+    }
+    const snap = kernel.getState();
+    const workspaceId = snap.activeWorkspace?.id ?? "sandbox";
+    kernel.setState({
+      cloud: { ...snap.cloud, github: { ...snap.cloud.github, busy: true, error: null } },
+      urgentAlert: null,
+    });
+    try {
+      const controller = kernel.getStudioController();
+      const files = controller ? (await controller.exportSnapshot()).files : kernel.getState().files;
+      const result = await api.pushToGitHub({
+        workspaceId,
+        repoName,
+        ...(input.isPrivate !== undefined ? { isPrivate: input.isPrivate } : {}),
+        ...(input.description !== undefined ? { description: input.description } : {}),
+        ...(input.commitMessage !== undefined ? { commitMessage: input.commitMessage } : {}),
+        files,
+      });
+      const current = kernel.getState();
+      kernel.setState({
+        cloud: {
+          ...current.cloud,
+          github: {
+            ...current.cloud.github,
+            connected: true,
+            busy: false,
+            error: null,
+            lastPush: result,
+          },
+        },
+        announcement: `Pushed ${String(result.filesPushed)} files to ${result.repoFullName}.`,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "GitHub push failed.";
+      const current = kernel.getState();
+      kernel.setState({
+        cloud: { ...current.cloud, github: { ...current.cloud.github, busy: false, error: message } },
+        urgentAlert: message,
+      });
+    }
+  };
+
+  return { connectGitHub, disconnectGitHub, pushToGitHub };
+}
+
 function createCloudActions(api: PlatformApiClient, kernel: StoreKernel) {
   const refreshCloud = async (): Promise<void> => {
     if (!kernel.getState().auth.authenticated) return;
@@ -472,6 +647,7 @@ function createCloudActions(api: PlatformApiClient, kernel: StoreKernel) {
           ...cur,
           connections: status.connections,
           demoMode: status.demoMode,
+          github: deriveGitHubDeployState(status, cur.github),
           supabaseProjects: projects,
           vibecloud: vibecloudStatus
             ? {
@@ -657,6 +833,7 @@ function createCloudActions(api: PlatformApiClient, kernel: StoreKernel) {
 
   const vibeCloudActions = createVibeCloudActions(api, kernel, refreshCloud);
   const vibeCloudBackendActions = createVibeCloudBackendActions(api, kernel);
+  const githubActions = createGitHubActions(api, kernel, refreshCloud);
 
   return {
     refreshCloud,
@@ -668,6 +845,7 @@ function createCloudActions(api: PlatformApiClient, kernel: StoreKernel) {
     connectVercel,
     disconnectVercel,
     deployToVercel,
+    ...githubActions,
     ...vibeCloudActions,
     ...vibeCloudBackendActions,
   };

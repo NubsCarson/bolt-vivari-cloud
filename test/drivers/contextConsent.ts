@@ -1,4 +1,6 @@
 // spec/contextConsent.md, "Story: Protect personal email and calendar context with explicit consent"
+import { confirmTestPlan } from "../../apps/api/test/fixtures/settled-plan.ts";
+import { createBillingService, type BillingService } from "../../packages/billing/src/index.ts";
 import type { Driver, Options } from "../../gen/contextConsent.conformance.ts";
 import type { ConsentState, Event } from "../../gen/contextConsent.ts";
 import {
@@ -33,6 +35,7 @@ interface ContextTestRuntime {
   readonly googleOAuth: GoogleOAuthConfig;
   readonly authRoutes: ReturnType<typeof createAuthRoutes>;
   readonly contextRoutes: ContextRoutesHandler;
+  readonly billing: BillingService;
   readonly cookiesByKey: Map<string, string>;
   readonly suggestionRef: { count: number };
   seq: number;
@@ -96,7 +99,7 @@ function createMockGoogleFetch(): typeof fetch {
     if (url.includes("openidconnect.googleapis.com/v1/userinfo")) {
       const authHeader = new Headers(init?.headers).get("authorization") ?? "";
       const token = authHeader.replace(/^Bearer\s+/i, "");
-      const key = token.split("_").slice(3).join("_") || "user";
+      const key = token.replace(/^emu_access_(?:signin|connect_context)_/, "") || "user";
       return Promise.resolve(
         new Response(
           JSON.stringify({
@@ -165,6 +168,7 @@ function getRuntime(): ContextTestRuntime {
   }
   const db = createNodeSqliteDbStore(":memory:");
   const repos = createDbRepositories(db);
+  const billing = createBillingService(db);
   const cipher = createFieldCipher(MASTER_KEY);
   const fetchImpl = createMockGoogleFetch();
   const googleOAuth: GoogleOAuthConfig = {
@@ -183,6 +187,7 @@ function getRuntime(): ContextTestRuntime {
     cipher,
     googleOAuth,
     authRoutes,
+    billing,
     contextRoutes: null as unknown as ContextRoutesHandler,
     cookiesByKey: new Map<string, string>(),
     suggestionRef,
@@ -208,6 +213,7 @@ function getRuntime(): ContextTestRuntime {
   };
 
   const contextRoutes = createContextRoutes({
+    billing,
     authenticate: (request) => {
       const session = resolveSession(request, repos);
       if (!session) {
@@ -369,7 +375,14 @@ export const driver: Driver<ConsentState> & Disposable = {
         if (res.status !== 302) {
           return "refused";
         }
-        rt.cookiesByKey.set(key, extractSessionCookieHeader(res));
+        const cookie = extractSessionCookieHeader(res);
+        const session = resolveSession(
+          new Request("http://localhost:4325/api/auth/me", { headers: { cookie } }),
+          rt.repos,
+        );
+        if (!session) return "refused";
+        await confirmTestPlan(rt.billing, session.user.id);
+        rt.cookiesByKey.set(key, cookie);
         return "accepted";
       }
       case "grantContext": {

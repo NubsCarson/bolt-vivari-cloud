@@ -11,7 +11,7 @@ import {
   loadVivariStudioModule,
 } from "../vivari/bridge.ts";
 import { createChatAndRepairActions } from "./chat-actions.ts";
-import { createCloudAndBillingActions } from "./cloud-billing-actions.ts";
+import { createCloudAndBillingActions, deriveGitHubDeployState } from "./cloud-billing-actions.ts";
 import { createGrowthActions } from "./growth-actions.ts";
 import { createWorkspaceParityActions } from "./parity-actions.ts";
 import {
@@ -22,6 +22,8 @@ import {
   DEFAULT_GROWTH,
   DEFAULT_REPAIR,
   DEFAULT_SNAPSHOT_HISTORY,
+  hasOpenRouterKey,
+  isFreeOpenRouterAccount,
   type PlatformSnapshot,
   type PlatformStore,
   type StoreKernel,
@@ -32,6 +34,7 @@ export type {
   AutoRepairState,
   ByokState,
   CloudDeployState,
+  GitHubDeployState,
   GrowthState,
   LaneSelection,
   ModalKind,
@@ -143,6 +146,8 @@ function createInitialSnapshot(): PlatformSnapshot {
     terminal: [],
     previewState: null,
     activePreviewUrl: null,
+    inspectorEnabled: false,
+    selectedElement: null,
     runtimeStatus: "idle",
     snapshotHistory: DEFAULT_SNAPSHOT_HISTORY,
     autoRepair: DEFAULT_REPAIR,
@@ -288,7 +293,11 @@ async function fetchAuthenticatedData(
     cloud: {
       ...cur.cloud,
       ...(nextCloudStatus
-        ? { connections: nextCloudStatus.connections, demoMode: nextCloudStatus.demoMode }
+        ? {
+            connections: nextCloudStatus.connections,
+            demoMode: nextCloudStatus.demoMode,
+            github: deriveGitHubDeployState(nextCloudStatus, cur.cloud.github),
+          }
         : {}),
       ...(nextVibeCloud
         ? {
@@ -306,34 +315,78 @@ async function fetchAuthenticatedData(
 }
 
 const PENDING_PROMPT_STORAGE_KEY = "vibecel_pending_prompt";
+const PENDING_PROMPT_TTL_MS = 5 * 60 * 1000;
 
 interface PendingPromptRecord {
   readonly prompt: string;
   readonly forceStudio: boolean;
 }
 
+function clearPendingPrompt(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(PENDING_PROMPT_STORAGE_KEY);
+  } catch {
+    return;
+  }
+}
+
+function consumeOAuthErrorFromLocation(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const errorCode = params.get("auth_error") ?? params.get("error");
+    if (!errorCode) {
+      return null;
+    }
+    clearPendingPrompt();
+    const description = params.get("error_description")?.trim();
+    for (const key of ["error", "auth_error", "error_description", "code", "state"]) {
+      params.delete(key);
+    }
+    const nextSearch = params.toString();
+    const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
+    window.history.replaceState({}, "", nextUrl);
+    return description || `Google sign-in did not complete (${errorCode}).`;
+  } catch {
+    return null;
+  }
+}
+
 function consumePendingPrompt(): PendingPromptRecord | null {
   if (typeof window === "undefined") return null;
   try {
     const raw = window.sessionStorage.getItem(PENDING_PROMPT_STORAGE_KEY);
+    clearPendingPrompt();
     if (!raw) return null;
-    window.sessionStorage.removeItem(PENDING_PROMPT_STORAGE_KEY);
-    const parsed = JSON.parse(raw) as { readonly prompt?: unknown; readonly forceStudio?: unknown };
+    const parsed = JSON.parse(raw) as {
+      readonly prompt?: unknown;
+      readonly forceStudio?: unknown;
+      readonly savedAt?: unknown;
+    };
     if (typeof parsed.prompt !== "string" || !parsed.prompt.trim()) {
       return null;
+    }
+    if (typeof parsed.savedAt === "number") {
+      const age = Date.now() - parsed.savedAt;
+      if (!Number.isFinite(age) || age < 0 || age > PENDING_PROMPT_TTL_MS) {
+        return null;
+      }
     }
     return {
       prompt: parsed.prompt.trim(),
       forceStudio: Boolean(parsed.forceStudio),
     };
   } catch {
-    try {
-      window.sessionStorage.removeItem(PENDING_PROMPT_STORAGE_KEY);
-    } catch {
-      return null;
-    }
+    clearPendingPrompt();
     return null;
   }
+}
+
+function hasActivePaidEntitlement(state: PlatformSnapshot): boolean {
+  const summary = state.billing?.summary ?? state.auth.billing;
+  if (!summary) return true;
+  return summary.paidEntitlementActive !== false;
 }
 
 async function startGoogleAuthFlow(
@@ -418,6 +471,7 @@ function syncControllerSnapshot(
     terminal,
     previewState: snap.activePreview,
     activePreviewUrl: snap.activePreviewUrl,
+    inspectorEnabled: snap.inspectorEnabled ?? state.inspectorEnabled,
     runtimeStatus: snap.status,
     viewState:
       state.route.kind === "studio" && snap.status === "ready" && state.viewState === "STUDIO_BOOTING"
@@ -429,6 +483,131 @@ function syncControllerSnapshot(
   }
 }
 
+function attachWindowStoreHandlers(
+  getState: () => PlatformSnapshot,
+  setState: (patch: Partial<PlatformSnapshot>) => void,
+  openWorkspace: (workspaceId: string) => Promise<void>,
+): () => void {
+  if (typeof window === "undefined") {
+    return () => undefined;
+  }
+  const onPopState = () => {
+    const nextRoute = parseRouteFromLocation();
+    const cur = getState();
+    if (nextRoute.kind === "home") {
+      setState({ route: nextRoute, viewState: deriveHomeViewState(cur.auth, cur.context) });
+    } else {
+      void openWorkspace(nextRoute.workspaceId);
+    }
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      const cur = getState();
+      setState({ openModal: cur.openModal === "command" ? null : "command" });
+    }
+  };
+  window.addEventListener("popstate", onPopState);
+  window.addEventListener("keydown", onKeyDown);
+  return () => {
+    window.removeEventListener("popstate", onPopState);
+    window.removeEventListener("keydown", onKeyDown);
+  };
+}
+
+async function runStartDemoFlow(
+  api: PlatformApiClient,
+  getState: () => PlatformSnapshot,
+  setState: (patch: Partial<PlatformSnapshot>) => void,
+  startGoogleAuth: (mode: "signin" | "connect_context") => Promise<void>,
+): Promise<void> {
+  if (getState().health?.allowDemoMode === false) {
+    await startGoogleAuth("signin");
+    return;
+  }
+  setState({ busyAuth: true, urgentAlert: null, announcement: "Starting interactive demo sandbox." });
+  try {
+    const auth = await api.startDemoSession();
+    setState({ auth, busyAuth: false, busyContext: true, viewState: "CONTEXT_SYNCING" });
+    const context = await api.syncContext();
+    setState({
+      context,
+      busyContext: false,
+      viewState: deriveHomeViewState(auth, context),
+      announcement: "Demo sandbox ready with personalized build ideas.",
+    });
+    await fetchAuthenticatedData(api, getState, setState);
+  } catch (err) {
+    setState({
+      busyAuth: false,
+      busyContext: false,
+      urgentAlert: err instanceof Error ? err.message : "Unable to start demo mode.",
+    });
+  }
+}
+
+async function runHydrateFlow(
+  api: PlatformApiClient,
+  getState: () => PlatformSnapshot,
+  setState: (patch: Partial<PlatformSnapshot>) => void,
+  openWorkspace: (workspaceId: string) => Promise<void>,
+  sendPrompt: (prompt: string, forceStudio?: boolean) => Promise<void>,
+): Promise<void> {
+  const oauthError = consumeOAuthErrorFromLocation();
+  try {
+    const [auth, health] = await Promise.all([api.getAuthMe(), api.getHealth()]);
+    setState({
+      auth,
+      health,
+      initialized: true,
+      ...(oauthError ? { urgentAlert: oauthError } : {}),
+      viewState: auth.authenticated ? "CHAT_HOME" : "ANON_HOME",
+    });
+    if (auth.authenticated) {
+      await fetchAuthenticatedData(api, getState, setState);
+      const cur = getState();
+      if (cur.route.kind === "studio") {
+        await openWorkspace(cur.route.workspaceId);
+      } else if (!auth.isDemo && !oauthError) {
+        const pending = consumePendingPrompt();
+        if (pending) {
+          if (!hasActivePaidEntitlement(cur) && !isFreeOpenRouterAccount(cur)) {
+            setState({
+              openModal: "billing",
+              announcement: "Choose a paid Pro or Scale plan to build your app.",
+            });
+          } else {
+            await sendPrompt(pending.prompt, pending.forceStudio);
+          }
+        }
+      }
+    }
+  } catch {
+    setState({
+      initialized: true,
+      auth: DEFAULT_AUTH,
+      ...(oauthError ? { urgentAlert: oauthError } : {}),
+      viewState: "ANON_HOME",
+    });
+  }
+}
+
+async function saveKeyAndResumePendingPrompt(
+  save: () => Promise<void>,
+  provider: string,
+  getState: () => PlatformSnapshot,
+  setState: (patch: Partial<PlatformSnapshot>) => void,
+  sendPrompt: PlatformStore["sendPrompt"],
+): Promise<void> {
+  await save();
+  const state = getState();
+  if (provider !== "openrouter" || !isFreeOpenRouterAccount(state) || !hasOpenRouterKey(state) || state.urgentAlert) return;
+  const pending = consumePendingPrompt();
+  if (!pending) return;
+  setState({ openModal: null });
+  await sendPrompt(pending.prompt, pending.forceStudio);
+}
+
 export function createPlatformStore(
   api: PlatformApiClient = createPlatformApiClient(),
   options?: { readonly autoHydrate?: boolean; readonly controllerFactory?: () => VivariStudioController },
@@ -437,6 +616,8 @@ export function createPlatformStore(
   let hydrated = false;
   let studioController: VivariStudioController | null = null;
   let studioUnsubscribe: (() => void) | null = null;
+  let studioElementUnsubscribe: (() => void) | null = null;
+  let detachWindowHandlers: (() => void) | null = null;
   let attachedIframe: HTMLIFrameElement | null = null;
   let detachIframeFromController: (() => void) | null = null;
   let clearedTerminalCount = 0;
@@ -467,6 +648,14 @@ export function createPlatformStore(
       : (await loadVivariStudioModule()).createVivariStudioController();
     studioController = next;
     studioUnsubscribe = next.subscribe(() => syncFromController(next));
+    studioElementUnsubscribe =
+      next.onElementSelected?.((element) => {
+        setState({
+          selectedElement: element,
+          inspectorEnabled: false,
+          announcement: `Selected <${element.tagName}> element.`,
+        });
+      }) ?? null;
     if (attachedIframe) detachIframeFromController = next.attachVisiblePreviewIframe(attachedIframe);
     await next.boot();
     next.syncPreviewTheme(state.resolvedTheme);
@@ -481,34 +670,24 @@ export function createPlatformStore(
     }, "studio-heading");
   };
 
+  const returnHome = () => {
+    studioController?.setInspectorMode?.(false);
+    pushBrowserPath("/");
+    runWithViewTransition(() => {
+      setState({
+        route: { kind: "home" },
+        viewState: deriveHomeViewState(state.auth, state.context),
+        inspectorEnabled: false,
+        announcement: "Returned to chat home.",
+      });
+    }, "home-heading");
+  };
+
   const startGoogleAuth = (mode: "signin" | "connect_context") =>
     startGoogleAuthFlow(api, mode, setState);
 
-  const startDemoMode = async (): Promise<void> => {
-    if (state.health?.allowDemoMode === false) {
-      await startGoogleAuth("signin");
-      return;
-    }
-    setState({ busyAuth: true, urgentAlert: null, announcement: "Starting interactive demo sandbox." });
-    try {
-      const auth = await api.startDemoSession();
-      setState({ auth, busyAuth: false, busyContext: true, viewState: "CONTEXT_SYNCING" });
-      const context = await api.syncContext();
-      setState({
-        context,
-        busyContext: false,
-        viewState: deriveHomeViewState(auth, context),
-        announcement: "Demo sandbox ready with personalized build ideas.",
-      });
-      await fetchAuthenticatedData(api, () => state, setState);
-    } catch (err) {
-      setState({
-        busyAuth: false,
-        busyContext: false,
-        urgentAlert: err instanceof Error ? err.message : "Unable to start demo mode.",
-      });
-    }
-  };
+  const startDemoMode = (): Promise<void> =>
+    runStartDemoFlow(api, () => state, setState, startGoogleAuth);
 
   const kernel: StoreKernel = {
     getState: () => state,
@@ -517,6 +696,7 @@ export function createPlatformStore(
     getStudioController: () => studioController,
     startDemoMode,
     startGoogleAuth,
+    returnHome,
     transitionToStudio,
     applyEnvToWorkspace: async (env) => {
       const controller = await ensureStudioController();
@@ -541,52 +721,14 @@ export function createPlatformStore(
     growthActions.refreshWorkspaceGrowth,
   );
 
-  const hydrate = async (): Promise<void> => {
-    try {
-      const [auth, health] = await Promise.all([api.getAuthMe(), api.getHealth()]);
-      setState({
-        auth,
-        health,
-        initialized: true,
-        viewState: auth.authenticated ? "CHAT_HOME" : "ANON_HOME",
-      });
-      if (auth.authenticated) {
-        await fetchAuthenticatedData(api, () => state, setState);
-        if (state.route.kind === "studio") {
-          await parityActions.openWorkspace(state.route.workspaceId);
-        } else if (!auth.isDemo) {
-          const pending = consumePendingPrompt();
-          if (pending) {
-            await chatActions.sendPrompt(pending.prompt, pending.forceStudio);
-          }
-        }
-      }
-    } catch {
-      setState({ initialized: true, auth: DEFAULT_AUTH, viewState: "ANON_HOME" });
-    }
-  };
+  const hydrate = (): Promise<void> =>
+    runHydrateFlow(api, () => state, setState, parityActions.openWorkspace, chatActions.sendPrompt);
 
   return {
     subscribe: (listener) => {
       listeners.add(listener);
-      const isFirst = listeners.size === 1;
-      const onPopState = () => {
-        const nextRoute = parseRouteFromLocation();
-        if (nextRoute.kind === "home") {
-          setState({ route: nextRoute, viewState: deriveHomeViewState(state.auth, state.context) });
-        } else {
-          void parityActions.openWorkspace(nextRoute.workspaceId);
-        }
-      };
-      const onKeyDown = (event: KeyboardEvent) => {
-        if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-          event.preventDefault();
-          setState({ openModal: state.openModal === "command" ? null : "command" });
-        }
-      };
-      if (isFirst && typeof window !== "undefined") {
-        window.addEventListener("popstate", onPopState);
-        window.addEventListener("keydown", onKeyDown);
+      if (listeners.size === 1) {
+        detachWindowHandlers = attachWindowStoreHandlers(() => state, setState, parityActions.openWorkspace);
       }
       if (!hydrated && options?.autoHydrate !== false) {
         hydrated = true;
@@ -594,9 +736,9 @@ export function createPlatformStore(
       }
       return () => {
         listeners.delete(listener);
-        if (listeners.size === 0 && typeof window !== "undefined") {
-          window.removeEventListener("popstate", onPopState);
-          window.removeEventListener("keydown", onKeyDown);
+        if (listeners.size === 0) {
+          detachWindowHandlers?.();
+          detachWindowHandlers = null;
         }
       };
     },
@@ -609,6 +751,8 @@ export function createPlatformStore(
       await api.logout().catch(() => undefined);
       detachIframeFromController?.();
       detachIframeFromController = null;
+      studioElementUnsubscribe?.();
+      studioElementUnsubscribe = null;
       studioUnsubscribe?.();
       studioUnsubscribe = null;
       studioController?.dispose();
@@ -661,14 +805,7 @@ export function createPlatformStore(
     },
     clearAlert: () => setState({ urgentAlert: null, quotaBlocked: null }),
     returnHome: () => {
-      pushBrowserPath("/");
-      runWithViewTransition(() => {
-        setState({
-          route: { kind: "home" },
-          viewState: deriveHomeViewState(state.auth, state.context),
-          announcement: "Returned to chat home.",
-        });
-      }, "home-heading");
+      returnHome();
       void growthActions.refreshPortfolio();
     },
     ...parityActions,
@@ -690,10 +827,25 @@ export function createPlatformStore(
       studioController?.reloadVisiblePreview(state.previewState?.port);
       setState({ announcement: "Reloading live preview." });
     },
+    toggleInspectorMode: (enabled) => {
+      const next = enabled ?? !state.inspectorEnabled;
+      studioController?.setInspectorMode?.(next);
+      setState({
+        inspectorEnabled: next,
+        announcement: next
+          ? "Element inspector enabled. Click an element in the preview."
+          : "Element inspector disabled.",
+      });
+    },
+    clearSelectedElement: () => setState({ selectedElement: null }),
     exportWorkspaceZip: () => downloadZipFromController(studioController, state.activeWorkspace?.title, setState),
     ...contextActions,
     ...chatActions,
     ...cloudBillingActions,
     ...growthActions,
+    saveByokKey: (provider, apiKey, label) => saveKeyAndResumePendingPrompt(
+      () => cloudBillingActions.saveByokKey(provider, apiKey, label), provider,
+      () => state, setState, chatActions.sendPrompt,
+    ),
   };
 }

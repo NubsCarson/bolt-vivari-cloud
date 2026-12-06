@@ -1,7 +1,10 @@
 import { useState } from "react";
 import {
+  Copy,
   CreditCard,
+  Crosshair,
   FolderGit2,
+  GitBranch,
   KeyRound,
   Moon,
   Plus,
@@ -25,15 +28,29 @@ interface PaletteItem {
   readonly group: "Workspaces" | "Starters" | "Actions";
   readonly label: string;
   readonly hint?: string;
-  readonly icon: "workspace" | "new" | "starter" | "publish" | "env" | "billing" | "privacy" | "theme";
+  readonly icon:
+    | "workspace"
+    | "new"
+    | "duplicate"
+    | "starter"
+    | "publish"
+    | "github"
+    | "inspector"
+    | "env"
+    | "billing"
+    | "privacy"
+    | "theme";
   readonly run: () => void;
 }
 
 function PaletteIcon({ kind }: { readonly kind: PaletteItem["icon"] }) {
   if (kind === "workspace") return <FolderGit2 className="size-3.5 text-muted-foreground" aria-hidden="true" />;
   if (kind === "new") return <Plus className="size-3.5 text-muted-foreground" aria-hidden="true" />;
+  if (kind === "duplicate") return <Copy className="size-3.5 text-muted-foreground" aria-hidden="true" />;
   if (kind === "starter") return <Sparkles className="size-3.5 text-muted-foreground" aria-hidden="true" />;
   if (kind === "publish") return <Upload className="size-3.5 text-muted-foreground" aria-hidden="true" />;
+  if (kind === "github") return <GitBranch className="size-3.5 text-muted-foreground" aria-hidden="true" />;
+  if (kind === "inspector") return <Crosshair className="size-3.5 text-muted-foreground" aria-hidden="true" />;
   if (kind === "env") return <KeyRound className="size-3.5 text-muted-foreground" aria-hidden="true" />;
   if (kind === "billing") return <CreditCard className="size-3.5 text-muted-foreground" aria-hidden="true" />;
   if (kind === "privacy") return <ShieldCheck className="size-3.5 text-muted-foreground" aria-hidden="true" />;
@@ -51,6 +68,9 @@ export function CommandPalette({ snapshot, store }: CommandPaletteProps) {
   };
 
   const nextTheme = snapshot.resolvedTheme === "dark" ? "light" : "dark";
+  const activeWs = snapshot.activeWorkspace;
+  const isAuthenticated = snapshot.auth.authenticated;
+  const healthFlags = snapshot.health;
 
   const items: PaletteItem[] = [
     {
@@ -61,14 +81,28 @@ export function CommandPalette({ snapshot, store }: CommandPaletteProps) {
       icon: "new",
       run: () => closeAnd(() => store.returnHome()),
     },
-    ...snapshot.workspaces.slice(0, 8).map((ws): PaletteItem => ({
-      id: `ws-${ws.id}`,
-      group: "Workspaces",
-      label: ws.title,
-      hint: "Open",
-      icon: "workspace",
-      run: () => closeAnd(() => void store.openWorkspace(ws.id)),
-    })),
+    ...(isAuthenticated && activeWs
+      ? [
+          {
+            id: "action-duplicate",
+            group: "Workspaces" as const,
+            label: "Duplicate current workspace",
+            hint: activeWs.title,
+            icon: "duplicate" as const,
+            run: () => closeAnd(() => void store.duplicateWorkspace(activeWs.id)),
+          },
+        ]
+      : []),
+    ...(isAuthenticated
+      ? snapshot.workspaces.slice(0, 8).map((ws): PaletteItem => ({
+          id: `ws-${ws.id}`,
+          group: "Workspaces",
+          label: ws.title,
+          hint: "Open",
+          icon: "workspace",
+          run: () => closeAnd(() => void store.openWorkspace(ws.id)),
+        }))
+      : []),
     ...QUICK_BUILD_STARTERS.map((starter): PaletteItem => ({
       id: `starter-${starter.id}`,
       group: "Starters",
@@ -77,38 +111,69 @@ export function CommandPalette({ snapshot, store }: CommandPaletteProps) {
       icon: "starter",
       run: () => closeAnd(() => void store.sendPrompt(starter.prompt, true)),
     })),
-    {
-      id: "action-publish",
-      group: "Actions",
-      label: "Publish app",
-      hint: "VibeCloud & Integrations",
-      icon: "publish",
-      run: () => closeAnd(() => store.openModal("publish")),
-    },
-    {
-      id: "action-env",
-      group: "Actions",
-      label: "Environment variables",
-      hint: ".env.local",
-      icon: "env",
-      run: () => closeAnd(() => store.openModal("env")),
-    },
-    {
-      id: "action-billing",
-      group: "Actions",
-      label: "Plans & Billing",
-      hint: "Dollars-only & BYOK",
-      icon: "billing",
-      run: () => closeAnd(() => store.openModal("billing")),
-    },
-    {
-      id: "action-privacy",
-      group: "Actions",
-      label: "Context & Privacy",
-      hint: "Inspect or purge",
-      icon: "privacy",
-      run: () => closeAnd(() => store.openModal("privacy")),
-    },
+    ...(isAuthenticated && snapshot.route.kind === "studio"
+      ? [
+          {
+            id: "action-inspector",
+            group: "Actions" as const,
+            label: "Toggle element inspector",
+            hint: snapshot.inspectorEnabled ? "Active" : "Preview target",
+            icon: "inspector" as const,
+            run: () => closeAnd(() => store.toggleInspectorMode()),
+          },
+        ]
+      : []),
+    ...(isAuthenticated
+      ? [
+          ...(healthFlags?.managedProvisioningEnabled !== false
+            ? [
+                {
+                  id: "action-github",
+                  group: "Actions" as const,
+                  label: "Push to GitHub",
+                  hint: "Publish & GitHub",
+                  icon: "github" as const,
+                  run: () => closeAnd(() => store.openModal("publish")),
+                },
+              ]
+            : []),
+          {
+            id: "action-publish",
+            group: "Actions" as const,
+            label: "Publish app",
+            hint:
+              healthFlags?.managedProvisioningEnabled === false
+                ? "Export runnable ZIP"
+                : "Vercel, GitHub & VibeCloud",
+            icon: "publish" as const,
+            run: () => closeAnd(() => store.openModal("publish")),
+          },
+          {
+            id: "action-env",
+            group: "Actions" as const,
+            label: "Environment variables",
+            hint: ".env.local",
+            icon: "env" as const,
+            run: () => closeAnd(() => store.openModal("env")),
+          },
+          {
+            id: "action-billing",
+            group: "Actions" as const,
+            label: "Plans & Billing",
+            hint: healthFlags?.byokEnabled === false ? "Plans & usage" : "Dollars-only & BYOK",
+            icon: "billing" as const,
+            run: () => closeAnd(() => store.openModal("billing")),
+          },
+          {
+            id: "action-privacy",
+            group: "Actions" as const,
+            label: "Context & Privacy",
+            hint: "Inspect or purge",
+            icon: "privacy" as const,
+            run: () => closeAnd(() => store.openModal("privacy")),
+          },
+        ]
+      : []),
     {
       id: "action-theme",
       group: "Actions",
@@ -149,6 +214,8 @@ export function CommandPalette({ snapshot, store }: CommandPaletteProps) {
             aria-hidden="true"
           />
           <Input
+            id="command-palette-search"
+            name="commandSearch"
             aria-label="Search commands and workspaces"
             placeholder="Search workspaces, starters, or actions..."
             value={query}
@@ -179,19 +246,23 @@ export function CommandPalette({ snapshot, store }: CommandPaletteProps) {
                         <button
                           type="button"
                           onClick={item.run}
-                          className="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-xs text-foreground transition-colors hover:bg-accent"
+                          className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-foreground transition-colors hover:bg-accent sm:items-center"
                         >
-                          <span className="inline-flex min-w-0 items-center gap-2">
+                          <span className="mt-0.5 shrink-0 sm:mt-0">
                             {item.icon === "theme" && snapshot.resolvedTheme === "light" ? (
                               <Moon className="size-3.5 text-muted-foreground" aria-hidden="true" />
                             ) : (
                               <PaletteIcon kind={item.icon} />
                             )}
-                            <span className="truncate font-medium">{item.label}</span>
                           </span>
-                          {item.hint && (
-                            <span className="shrink-0 truncate text-muted-foreground">{item.hint}</span>
-                          )}
+                          <span className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+                            <span className="font-medium text-foreground sm:shrink-0">
+                              {item.label}
+                            </span>
+                            {item.hint && (
+                              <span className="truncate text-muted-foreground">{item.hint}</span>
+                            )}
+                          </span>
                         </button>
                       </li>
                     ))}

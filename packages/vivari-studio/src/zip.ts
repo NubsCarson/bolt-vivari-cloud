@@ -31,6 +31,28 @@ function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
   return out;
 }
 
+const FORBIDDEN_ZIP_SEGMENTS = new Set(["", ".", "..", "__proto__", "constructor", "prototype"]);
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function sanitizeZipEntryPath(rawPath: string): string | null {
+  const clean = rawPath.replace(/^\/+/, "");
+  if (!clean || clean.includes("\\") || hasControlChar(clean) || /^[a-zA-Z]:/.test(clean)) {
+    return null;
+  }
+  const segments = clean.split("/");
+  if (segments.some((segment) => FORBIDDEN_ZIP_SEGMENTS.has(segment))) {
+    return null;
+  }
+  return segments.join("/");
+}
+
 export function buildZipArchive(files: Readonly<Record<string, string | Uint8Array>>): Uint8Array {
   const encoder = new TextEncoder();
   const entries = Object.entries(files).sort(([a], [b]) => a.localeCompare(b));
@@ -39,7 +61,7 @@ export function buildZipArchive(files: Readonly<Record<string, string | Uint8Arr
   let offset = 0;
 
   for (const [rawPath, content] of entries) {
-    const cleanPath = rawPath.replace(/^\/+/, "");
+    const cleanPath = sanitizeZipEntryPath(rawPath);
     if (!cleanPath) continue;
     const nameBytes = encoder.encode(cleanPath);
     const dataBytes = typeof content === "string" ? encoder.encode(content) : content;

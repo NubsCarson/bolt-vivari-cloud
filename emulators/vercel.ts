@@ -1,8 +1,14 @@
 import {
-  sendEmulatorJson,
-  startLoopbackEmulator,
-  type RunningLoopbackEmulator,
-} from "./http-helper.ts";
+  asRecord,
+  asString,
+  bearerToken,
+  createEmulatorServer,
+  ownGet,
+  pruneRecordCap,
+  sendJson,
+  type EmulatorOptions,
+  type RunningEmulator,
+} from "vibestack/emulate";
 
 export interface EmulatedVercelDeployment {
   readonly id: string;
@@ -18,20 +24,15 @@ export interface EmulatedVercelDeployment {
 
 export interface VercelEmulatorState {
   readonly validTokens: Set<string>;
-  readonly deployments: Map<string, EmulatedVercelDeployment>;
+  readonly deployments: Record<string, EmulatedVercelDeployment>;
+  nextDeploySeq: number;
 }
 
-export interface VercelEmulatorOptions {
+export interface VercelEmulatorOptions extends EmulatorOptions {
   readonly validToken?: string;
 }
 
-function isAuthorized(headers: Readonly<Record<string, string>>, validTokens: Set<string>): boolean {
-  const auth = headers.authorization ?? "";
-  if (!auth.startsWith("Bearer ")) {
-    return false;
-  }
-  return validTokens.has(auth.slice(7).trim());
-}
+export type RunningVercelEmulator = RunningEmulator<VercelEmulatorState>;
 
 function readyStateForPoll(deployment: EmulatedVercelDeployment): string {
   if (deployment.pollCount <= 1) {
@@ -45,54 +46,93 @@ function readyStateForPoll(deployment: EmulatedVercelDeployment): string {
 
 export async function startVercelEmulator(
   options: VercelEmulatorOptions = {},
-): Promise<RunningLoopbackEmulator<VercelEmulatorState>> {
-  const token = options.validToken ?? "vrc_emulator_test_token";
+): Promise<RunningVercelEmulator> {
+  const initialToken = options.validToken ?? "vrc_emulator_test_token";
 
-  return startLoopbackEmulator<VercelEmulatorState>({
-    createInitialState: () => ({
-      validTokens: new Set([token]),
-      deployments: new Map<string, EmulatedVercelDeployment>(),
+  return createEmulatorServer<VercelEmulatorState>({
+    options,
+    createInitial: () => ({
+      validTokens: new Set<string>([initialToken]),
+      deployments: Object.create(null) as Record<string, EmulatedVercelDeployment>,
+      nextDeploySeq: 0,
     }),
-    handleRequest: (ctx, res) => {
-      if (!isAuthorized(ctx.headers, ctx.state.validTokens)) {
-        sendEmulatorJson(res, 401, { error: { message: "Invalid Vercel token" } });
+    serializeState: (state) => ({
+      validTokens: [...state.validTokens].sort(),
+      deployments: state.deployments,
+      nextDeploySeq: state.nextDeploySeq,
+    }),
+    deserializeState: (raw) => {
+      const rec = asRecord(raw);
+      const tokens = Array.isArray(rec?.validTokens)
+        ? rec.validTokens.filter((item): item is string => typeof item === "string")
+        : [initialToken];
+      return {
+        validTokens: new Set<string>(tokens.length > 0 ? tokens : [initialToken]),
+        deployments: {
+          ...((asRecord(rec?.deployments) as Record<string, EmulatedVercelDeployment> | undefined) ?? {}),
+        },
+        nextDeploySeq: typeof rec?.nextDeploySeq === "number" ? rec.nextDeploySeq : 0,
+      };
+    },
+    defaultFaultBody: (fault) => ({
+      error: {
+        code: fault.status === 429 ? "rate_limited" : "internal_server_error",
+        message: `Injected Vercel emulator fault (${String(fault.status ?? 503)})`,
+      },
+    }),
+    onRequest: (req, res, ctx) => {
+      const state = ctx.getState();
+      const token = bearerToken(req.headers);
+      if (!token || !state.validTokens.has(token)) {
+        sendJson(res, 401, { error: { message: "Invalid Vercel token" } });
         return;
       }
 
-      if (ctx.method === "GET" && ctx.pathname === "/v2/user") {
-        sendEmulatorJson(res, 200, {
+      if (req.method === "GET" && req.pathname === "/v2/user") {
+        sendJson(res, 200, {
           user: {
             id: "usr_vercel_emu_01",
-            username: "maya-studio",
-            email: "maya@studio.example",
-            name: "Maya Lin",
+            username: "vibecel-emu",
+            email: "builder@vibecel.example",
+            name: "Vibecel Builder",
             defaultTeamId: "team_emu_01",
           },
         });
         return;
       }
 
-      if (ctx.method === "POST" && ctx.pathname === "/v13/deployments") {
-        const rec = (ctx.body ?? {}) as Record<string, unknown>;
-        const name = typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : "app";
-        const files = Array.isArray(rec.files) ? rec.files : [];
-        const settings = (rec.projectSettings ?? {}) as Record<string, unknown>;
-        const env = (rec.env ?? {}) as Record<string, string>;
-        const id = `dpl_emu_${String(ctx.state.deployments.size + 1).padStart(4, "0")}`;
+      if (req.method === "POST" && req.pathname === "/v13/deployments") {
+        const body = asRecord(req.body);
+        const name = asString(body?.name)?.trim() || "app";
+        const files = Array.isArray(body?.files) ? body.files : [];
+        const settings = asRecord(body?.projectSettings);
+        const envRaw = asRecord(body?.env);
+        const env: Record<string, string> = {};
+        if (envRaw) {
+          for (const [key, value] of Object.entries(envRaw)) {
+            if (typeof value === "string") {
+              env[key] = value;
+            }
+          }
+        }
+        state.nextDeploySeq += 1;
+        const id = `dpl_emu_${ctx.namespace}_${String(state.nextDeploySeq).padStart(4, "0")}`;
         const projectId = `prj_emu_${name}`;
         const deployment: EmulatedVercelDeployment = {
           id,
           projectId,
           name,
           url: `${name}-${id}.emulator.vercel.local`,
-          framework: typeof settings.framework === "string" ? settings.framework : null,
+          framework: asString(settings?.framework) ?? null,
           env,
           fileCount: files.length,
           pollCount: 0,
           failOnBuild: name.includes("fail-build"),
         };
-        ctx.state.deployments.set(id, deployment);
-        sendEmulatorJson(res, 200, {
+        state.deployments[id] = deployment;
+        pruneRecordCap(state.deployments, 100);
+        ctx.save();
+        sendJson(res, 200, {
           id: deployment.id,
           projectId: deployment.projectId,
           name: deployment.name,
@@ -102,17 +142,18 @@ export async function startVercelEmulator(
         return;
       }
 
-      const detailMatch = /^\/v13\/deployments\/([^/]+)$/.exec(ctx.pathname);
-      if (ctx.method === "GET" && detailMatch) {
+      const detailMatch = /^\/v13\/deployments\/([^/]+)$/.exec(req.pathname);
+      if (req.method === "GET" && detailMatch) {
         const deployId = decodeURIComponent(detailMatch[1] ?? "");
-        const deployment = ctx.state.deployments.get(deployId);
+        const deployment = ownGet(state.deployments, deployId);
         if (!deployment) {
-          sendEmulatorJson(res, 404, { error: { message: "Deployment not found" } });
+          sendJson(res, 404, { error: { message: "Deployment not found" } });
           return;
         }
         deployment.pollCount += 1;
+        ctx.save();
         const readyState = readyStateForPoll(deployment);
-        sendEmulatorJson(res, 200, {
+        sendJson(res, 200, {
           id: deployment.id,
           projectId: deployment.projectId,
           name: deployment.name,
@@ -125,12 +166,12 @@ export async function startVercelEmulator(
         return;
       }
 
-      const eventsMatch = /^\/v3\/deployments\/([^/]+)\/events$/.exec(ctx.pathname);
-      if (ctx.method === "GET" && eventsMatch) {
+      const eventsMatch = /^\/v3\/deployments\/([^/]+)\/events$/.exec(req.pathname);
+      if (req.method === "GET" && eventsMatch) {
         const deployId = decodeURIComponent(eventsMatch[1] ?? "");
-        const deployment = ctx.state.deployments.get(deployId);
+        const deployment = ownGet(state.deployments, deployId);
         if (!deployment) {
-          sendEmulatorJson(res, 404, { error: { message: "Deployment not found" } });
+          sendJson(res, 404, { error: { message: "Deployment not found" } });
           return;
         }
         const events: Array<{ readonly id: string; readonly created: number; readonly text: string }> = [
@@ -154,8 +195,11 @@ export async function startVercelEmulator(
             text: `Build completed -> https://${deployment.url}`,
           });
         }
-        sendEmulatorJson(res, 200, events);
+        sendJson(res, 200, events);
+        return;
       }
+
+      sendJson(res, 404, { error: { message: `Unmatched Vercel emulator route: ${req.method} ${req.pathname}` } });
     },
   });
 }

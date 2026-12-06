@@ -166,12 +166,28 @@ describe("VivariStudioController, MCP tools, and ZIP export", () => {
     controller.dispose();
   });
 
-  test("buildZipArchive produces well-formed PKZIP end-of-central-directory record", () => {
-    const archive = buildZipArchive({ "a.txt": "alpha", "dir/b.txt": "beta" });
+  test("buildZipArchive produces well-formed PKZIP end-of-central-directory record and skips Zip Slip paths", () => {
+    const archive = buildZipArchive({
+      "a.txt": "alpha",
+      "dir/b.txt": "beta",
+      "../escape.txt": "bad",
+      "dir/../traversal.txt": "bad",
+      "C:\\evil.txt": "bad",
+      "dir\\backslash.txt": "bad",
+      "null\0byte.txt": "bad",
+      "__proto__/pollute.js": "bad",
+    });
     const view = new DataView(archive.buffer, archive.byteOffset, archive.byteLength);
     expect(view.getUint32(0, true)).toBe(0x04034b50);
     expect(view.getUint32(archive.byteLength - 22, true)).toBe(0x06054b50);
     expect(view.getUint16(archive.byteLength - 12, true)).toBe(2);
+    const decoded = new TextDecoder("latin1").decode(archive);
+    expect(decoded).toContain("a.txt");
+    expect(decoded).toContain("dir/b.txt");
+    expect(decoded).not.toContain("escape.txt");
+    expect(decoded).not.toContain("traversal.txt");
+    expect(decoded).not.toContain("evil.txt");
+    expect(decoded).not.toContain("pollute.js");
   });
 
   test("runShell resolves dev-server commands on server-ready without killing the background process and handles early crashes", async () => {

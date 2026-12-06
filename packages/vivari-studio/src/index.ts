@@ -57,6 +57,7 @@ export {
   probePreviewIframe,
   resolvePreviewOrigin,
   runFreshPreviewCheck,
+  sendInspectorMode,
   sendPreviewTheme,
   type FreshPreviewCheckOptions,
   type PreviewAttachable,

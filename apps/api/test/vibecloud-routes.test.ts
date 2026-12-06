@@ -1,3 +1,4 @@
+import { createBillingService } from "@repo/billing";
 import { createVibeCloudBridgeAdapter, type FetchLike } from "@repo/cloud-integrations";
 import type {
   CloudConnectionSummary,
@@ -10,6 +11,7 @@ import { createDbRepositories, createFieldCipher, createNodeSqliteDbStore } from
 import { describe, expect, test } from "vitest";
 import type { AuthenticatedSession } from "../src/middleware/index.ts";
 import { createCloudRoutes } from "../src/routes/cloud.ts";
+import { confirmTestPlan } from "./fixtures/settled-plan.ts";
 
 describe("VibeCloud cloud routes (/api/cloud/vibecloud/*)", () => {
   test("probes status, encrypts optional connection token, deploys to live VibeCloud, and disconnects cleanly", async () => {
@@ -82,6 +84,7 @@ describe("VibeCloud cloud routes (/api/cloud/vibecloud/*)", () => {
       db,
       repos,
       cipher,
+      managedProvisioningEnabled: true,
       vibeCloudAdapter: createVibeCloudBridgeAdapter({
         baseUrl: "http://127.0.0.1:4326",
         appUrl: "http://127.0.0.1:5174",
@@ -312,6 +315,7 @@ describe("VibeCloud 4-Pack Managed Backend API routes", () => {
       db,
       repos,
       cipher,
+      managedProvisioningEnabled: true,
       vibeCloudAdapter: createVibeCloudBridgeAdapter({
         baseUrl: "http://127.0.0.1:4326",
         appUrl: "http://127.0.0.1:5174",
@@ -432,10 +436,14 @@ describe("VibeCloud 4-Pack Managed Backend API routes", () => {
       mode: "studio",
     });
 
+    const billing = createBillingService(db);
+    await confirmTestPlan(billing, realUser.id);
     const routes = createCloudRoutes({
       db,
       repos,
       cipher,
+      managedProvisioningEnabled: true,
+      getCreditSummary: (userId, options) => billing.getCreditSummary(userId, options),
       vibeCloudAdapter: createVibeCloudBridgeAdapter({
         baseUrl: "http://127.0.0.1:4396",
         fetchImpl: () => Promise.reject(new Error("connect ECONNREFUSED")),

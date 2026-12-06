@@ -1,3 +1,4 @@
+import { isBillingError } from "@repo/billing";
 import {
   GOOGLE_CONTEXT_SCOPES,
   type AgentRuntimeAdapter,
@@ -7,8 +8,13 @@ import {
   type ContextProfileResponse,
   type ContextSourceMode,
   type ContextSourceStats,
+  type CreditSummary,
+  type ModelLane,
   type PersonalContextProfile,
+  type QuotaExceededPayload,
+  type SubscriptionTier,
   type SuggestionStatus,
+  type UsageMeter,
   type UserProfile,
 } from "@repo/contracts";
 import {
@@ -41,6 +47,53 @@ export interface SaveContextDataInput {
   readonly expiresAt: number | null;
 }
 
+export interface ContextBillingPort {
+  getCreditSummary(
+    userId: string,
+    options?: { readonly isDemo?: boolean },
+  ): CreditSummary | Promise<CreditSummary>;
+  reserveHold(
+    userId: string,
+    workspaceId: string,
+    lane: ModelLane,
+    options?: { readonly meter?: UsageMeter; readonly isDemo?: boolean },
+  ):
+    | { readonly ok: true; readonly holdId: string; readonly reservedCredits: number }
+    | {
+        readonly ok: false;
+        readonly code: "QUOTA_EXCEEDED";
+        readonly message?: string;
+        readonly requiredCredits: number;
+        readonly availableCredits: number;
+        readonly tier?: SubscriptionTier;
+        readonly payload?: QuotaExceededPayload;
+      }
+    | Promise<
+        | { readonly ok: true; readonly holdId: string; readonly reservedCredits: number }
+        | {
+            readonly ok: false;
+            readonly code: "QUOTA_EXCEEDED";
+            readonly message?: string;
+            readonly requiredCredits: number;
+            readonly availableCredits: number;
+            readonly tier?: SubscriptionTier;
+            readonly payload?: QuotaExceededPayload;
+          }
+      >;
+  settleHold(
+    holdId: string,
+    usage: {
+      readonly exactCostMicroUsd: number;
+      readonly provider?: string | null;
+      readonly model?: string | null;
+      readonly modelId?: string | null;
+      readonly meter?: UsageMeter;
+      readonly idempotencyKey?: string;
+    },
+  ): unknown;
+  releaseHold(holdId: string): unknown;
+}
+
 export interface ContextRouteDeps {
   readonly authenticate?: (
     request: Request,
@@ -59,6 +112,7 @@ export interface ContextRouteDeps {
   ) => BuildSuggestion | null | Promise<BuildSuggestion | null>;
   readonly revokeAndPurge: (userId: string) => void | Promise<void>;
   readonly resolveRuntimeAdapter: (session: ContextRouteSession) => AgentRuntimeAdapter;
+  readonly billing?: ContextBillingPort;
   readonly revokeGoogleToken?: (token: string, signal?: AbortSignal) => Promise<void>;
   readonly fetchFn?: typeof fetch;
   readonly now?: () => number;
@@ -86,6 +140,8 @@ const patchBodySchema = z.object({
 });
 
 const PROFILE_TTL_MS = 30 * 86_400_000;
+const PAID_PLAN_REQUIRED_ERROR = "Active paid Pro or Scale plan with settled usage balance required.";
+const MIN_CONTEXT_SYNC_MICRO_USD = 10_000;
 
 function jsonResponse(payload: unknown, status: number, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(payload), {
@@ -130,6 +186,146 @@ function buildProfileResponse(
   };
 }
 
+async function executeContextSync(
+  deps: ContextRouteDeps,
+  request: Request,
+  session: ContextRouteSession,
+): Promise<Response> {
+  const rawBody: unknown = await request.json().catch(() => ({}));
+  const parsed = syncBodySchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return jsonResponse(
+      { code: "INVALID_CONTEXT_SYNC_INPUT", error: "Invalid context sync payload." },
+      400,
+    );
+  }
+
+  const requestedMode = parsed.data?.mode;
+  const sourceMode: ContextSourceMode =
+    requestedMode ?? (session.user.isDemo ? "demo_seed" : "google_live");
+
+  if (sourceMode === "demo_seed" && !session.user.isDemo) {
+    return jsonResponse(
+      { code: "DEMO_MODE_REQUIRED", error: "Demo context sync is only available in Demo mode." },
+      403,
+    );
+  }
+
+  let accessToken: string | null = null;
+  let holdId: string | null = null;
+  if (sourceMode === "google_live") {
+    if (!session.user.isDemo) {
+      if (!deps.billing) {
+        return jsonResponse(
+          { error: PAID_PLAN_REQUIRED_ERROR, code: "PAID_PLAN_REQUIRED" },
+          402,
+        );
+      }
+      const summary = await deps.billing.getCreditSummary(session.user.id, { isDemo: false });
+      if (summary.paidEntitlementActive !== true) {
+        return jsonResponse(
+          { error: PAID_PLAN_REQUIRED_ERROR, code: "PAID_PLAN_REQUIRED" },
+          402,
+        );
+      }
+    }
+    if (!hasRequiredContextScopes(session)) {
+      return jsonResponse(
+        {
+          code: "CONTEXT_SCOPE_REQUIRED",
+          error: "Grant read-only Gmail and Calendar permissions before syncing personal context.",
+        },
+        403,
+      );
+    }
+    accessToken = await deps.getGoogleAccessToken(session.user.id);
+    if (!accessToken) {
+      return jsonResponse(
+        {
+          code: "GOOGLE_TOKEN_MISSING",
+          error: "Google OAuth token unavailable. Reconnect Gmail and Calendar access.",
+        },
+        403,
+      );
+    }
+    if (!session.user.isDemo && deps.billing) {
+      try {
+        const hold = await deps.billing.reserveHold(session.user.id, "context_sync", "fast", {
+          meter: "MeteredInference",
+          isDemo: false,
+        });
+        if (!hold.ok) {
+          return jsonResponse(
+            hold.payload ?? {
+              code: "QUOTA_EXCEEDED",
+              error: hold.message ?? "Insufficient usage balance for context sync.",
+            },
+            402,
+          );
+        }
+        holdId = hold.holdId;
+      } catch (err) {
+        if (isBillingError(err)) {
+          return jsonResponse({ error: err.message, code: err.code }, err.statusCode);
+        }
+        throw err;
+      }
+    }
+  }
+
+  const nowMs = deps.now ? deps.now() : Date.now();
+  try {
+    const result = await syncPersonalContext({
+      userId: session.user.id,
+      sourceMode,
+      accessToken,
+      runtimeAdapter: deps.resolveRuntimeAdapter(session),
+      ...(typeof parsed.data?.windowDays === "number"
+        ? { windowDays: parsed.data.windowDays }
+        : {}),
+      ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
+      signal: request.signal,
+      now: nowMs,
+    });
+
+    if (holdId && deps.billing) {
+      await deps.billing.settleHold(holdId, {
+        exactCostMicroUsd: Math.max(MIN_CONTEXT_SYNC_MICRO_USD, result.usage.exactCostMicroUsd),
+        provider: result.usage.provider,
+        model: result.usage.model,
+        modelId: result.usage.model,
+        meter: "MeteredInference",
+        idempotencyKey: `hold:${holdId}`,
+      });
+    }
+
+    const saved = await deps.saveStoredContext({
+      userId: session.user.id,
+      sourceMode: result.sourceMode,
+      profile: result.profile,
+      sourceStats: result.sourceStats,
+      suggestions: result.suggestions,
+      expiresAt: result.sourceMode === "google_live" ? nowMs + PROFILE_TTL_MS : null,
+    });
+
+    return jsonResponse(buildProfileResponse(session, saved), 200);
+  } catch (err) {
+    if (holdId && deps.billing) {
+      try {
+        await deps.billing.releaseHold(holdId);
+      } catch {
+        void 0;
+      }
+    }
+    if (err instanceof GoogleContextAuthError) {
+      const status = err.status === 401 || err.status === 403 ? err.status : 502;
+      return jsonResponse({ code: err.code, error: err.message }, status);
+    }
+    const message = err instanceof Error ? err.message : "Failed to sync personal context.";
+    return jsonResponse({ code: "CONTEXT_SYNC_FAILED", error: message }, 502);
+  }
+}
+
 export function createContextRoutes(deps: ContextRouteDeps): ContextRoutesHandler {
   async function resolveAuth(
     request: Request,
@@ -149,84 +345,8 @@ export function createContextRoutes(deps: ContextRouteDeps): ContextRoutesHandle
     return jsonResponse(buildProfileResponse(session, stored), 200);
   }
 
-  async function syncContext(request: Request, session: ContextRouteSession): Promise<Response> {
-    const rawBody: unknown = await request.json().catch(() => ({}));
-    const parsed = syncBodySchema.safeParse(rawBody);
-    if (!parsed.success) {
-      return jsonResponse(
-        { code: "INVALID_CONTEXT_SYNC_INPUT", error: "Invalid context sync payload." },
-        400,
-      );
-    }
-
-    const requestedMode = parsed.data?.mode;
-    const sourceMode: ContextSourceMode =
-      requestedMode ?? (session.user.isDemo ? "demo_seed" : "google_live");
-
-    if (sourceMode === "demo_seed" && !session.user.isDemo) {
-      return jsonResponse(
-        { code: "DEMO_MODE_REQUIRED", error: "Demo context sync is only available in Demo mode." },
-        403,
-      );
-    }
-
-    let accessToken: string | null = null;
-    if (sourceMode === "google_live") {
-      if (!hasRequiredContextScopes(session)) {
-        return jsonResponse(
-          {
-            code: "CONTEXT_SCOPE_REQUIRED",
-            error: "Grant read-only Gmail and Calendar permissions before syncing personal context.",
-          },
-          403,
-        );
-      }
-      accessToken = await deps.getGoogleAccessToken(session.user.id);
-      if (!accessToken) {
-        return jsonResponse(
-          {
-            code: "GOOGLE_TOKEN_MISSING",
-            error: "Google OAuth token unavailable. Reconnect Gmail and Calendar access.",
-          },
-          403,
-        );
-      }
-    }
-
-    const nowMs = deps.now ? deps.now() : Date.now();
-    try {
-      const result = await syncPersonalContext({
-        userId: session.user.id,
-        sourceMode,
-        accessToken,
-        runtimeAdapter: deps.resolveRuntimeAdapter(session),
-        ...(typeof parsed.data?.windowDays === "number"
-          ? { windowDays: parsed.data.windowDays }
-          : {}),
-        ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
-        signal: request.signal,
-        now: nowMs,
-      });
-
-      const saved = await deps.saveStoredContext({
-        userId: session.user.id,
-        sourceMode: result.sourceMode,
-        profile: result.profile,
-        sourceStats: result.sourceStats,
-        suggestions: result.suggestions,
-        expiresAt: result.sourceMode === "google_live" ? nowMs + PROFILE_TTL_MS : null,
-      });
-
-      return jsonResponse(buildProfileResponse(session, saved), 200);
-    } catch (err) {
-      if (err instanceof GoogleContextAuthError) {
-        const status = err.status === 401 || err.status === 403 ? err.status : 502;
-        return jsonResponse({ code: err.code, error: err.message }, status);
-      }
-      const message = err instanceof Error ? err.message : "Failed to sync personal context.";
-      return jsonResponse({ code: "CONTEXT_SYNC_FAILED", error: message }, 502);
-    }
-  }
+  const syncContext: ContextRoutesHandler["syncContext"] = (request, session) =>
+    executeContextSync(deps, request, session);
 
   async function patchProfile(request: Request, session: ContextRouteSession): Promise<Response> {
     const rawBody: unknown = await request.json().catch(() => null);

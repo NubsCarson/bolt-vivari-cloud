@@ -293,9 +293,14 @@ describe("Studio IDE file/terminal actions, error detection, and production auth
     await anonStore.sendPrompt("Build a minimalist habit tracker", true);
 
     expect(demoStarted).toBe(false);
-    expect(window.sessionStorage.getItem("vibecel_pending_prompt")).toBe(
-      JSON.stringify({ prompt: "Build a minimalist habit tracker", forceStudio: true }),
-    );
+    const savedPending = JSON.parse(
+      window.sessionStorage.getItem("vibecel_pending_prompt") ?? "{}",
+    ) as { readonly prompt?: string; readonly forceStudio?: boolean; readonly savedAt?: number };
+    expect(savedPending).toMatchObject({
+      prompt: "Build a minimalist habit tracker",
+      forceStudio: true,
+    });
+    expect(typeof savedPending.savedAt).toBe("number");
 
     const sentPrompts: string[] = [];
     const authedApi = makeStudioTestApi({
