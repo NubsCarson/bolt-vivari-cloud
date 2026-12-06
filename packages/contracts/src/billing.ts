@@ -208,6 +208,14 @@ export interface SpendCapUpdateRequest {
   readonly monthlyCapCents: number | null;
 }
 
+export interface FreeStarterStatus {
+  readonly enabled: boolean;
+  readonly dailyLimit: number;
+  readonly usedToday: number;
+  readonly remainingToday: number;
+  readonly globalExhausted: boolean;
+}
+
 export interface CreditSummary {
   readonly tier: SubscriptionTier;
   readonly status: SubscriptionStatus;
@@ -223,6 +231,7 @@ export interface CreditSummary {
   readonly cancelAtPeriodEnd: boolean;
   readonly paidEntitlementActive?: boolean;
   readonly disputeFrozen?: boolean;
+  readonly freeStarter?: FreeStarterStatus;
   readonly includedUsageCents?: number;
   readonly includedUsedCents?: number;
   readonly includedRemainingCents?: number;
@@ -242,6 +251,7 @@ export interface BillingSummaryResponse {
   readonly usageTotals?: BillingUsageTotals;
   readonly plans: readonly TierDefinition[];
   readonly topUpPacks: readonly TopUpPack[];
+  readonly freeStarter?: FreeStarterStatus;
 }
 
 export type CheckoutRequest =

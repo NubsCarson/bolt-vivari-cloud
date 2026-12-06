@@ -12,6 +12,8 @@ import type {
   DatabaseSummary,
   DeploymentStatus,
   EnhancePromptResponse,
+  FreeStarterStatus,
+  FreeWorkspaceMode,
   GitHubPushWorkspaceResult,
   ImageAttachment,
   ModelLane,
@@ -34,13 +36,21 @@ import type {
   WorkspaceSnapshotSummary,
 } from "@repo/contracts";
 import type { ApiHealthResponse, ByokProviderStatus } from "../api/client.ts";
+import { isPuterPresetId, type PuterPresetId } from "../lib/puter-ai.ts";
 import type { VivariStudioController } from "../vivari/bridge.ts";
 
 export type ThemePreference = "system" | "light" | "dark";
-export type LaneSelection = "auto" | ModelLane;
+export type LaneSelection = "auto" | "free_starter" | PuterPresetId | ModelLane;
 export type StudioTab = "preview" | "code" | "console";
 export type PreviewViewport = "desktop" | "tablet" | "mobile";
 export type ModalKind = "billing" | "privacy" | "publish" | "env" | "command" | null;
+export type StarterBlockReason = "limit_reached" | "pool_exhausted" | "disabled" | null;
+
+export interface PuterAuthState {
+  readonly signedIn: boolean;
+  readonly username: string | null;
+  readonly busy: boolean;
+}
 
 export interface SnapshotHistoryState {
   readonly snapshots: readonly WorkspaceSnapshotSummary[];
@@ -120,6 +130,96 @@ export function hasOpenRouterKey({ byok }: Pick<PlatformSnapshot, "byok">): bool
   return byok.providers.some((entry) => entry.provider === "openrouter" && entry.connected);
 }
 
+export function getFreeStarterStatus(
+  snapshot: Pick<PlatformSnapshot, "auth" | "billing">,
+): FreeStarterStatus | null {
+  return (
+    snapshot.billing?.freeStarter ??
+    snapshot.billing?.summary.freeStarter ??
+    snapshot.auth.freeStarter ??
+    snapshot.auth.billing?.freeStarter ??
+    null
+  );
+}
+
+export function isRealFreeTierAccount(
+  snapshot: Pick<PlatformSnapshot, "auth" | "billing">,
+): boolean {
+  if (!snapshot.auth.authenticated || snapshot.auth.isDemo) return false;
+  const tier = snapshot.billing?.summary.tier ?? snapshot.auth.billing?.tier ?? "free";
+  return tier === "free";
+}
+
+export function isFreePlatformStarterEnabled(
+  snapshot: Pick<PlatformSnapshot, "auth" | "billing" | "health">,
+): boolean {
+  const status = getFreeStarterStatus(snapshot);
+  if (status) return status.enabled;
+  return snapshot.health?.freePlatformStarterEnabled === true;
+}
+
+export function hasFreeStarterRemaining(
+  snapshot: Pick<PlatformSnapshot, "auth" | "billing" | "health">,
+): boolean {
+  const status = getFreeStarterStatus(snapshot);
+  if (status) {
+    return status.enabled && !status.globalExhausted && status.remainingToday > 0;
+  }
+  return snapshot.health?.freePlatformStarterEnabled === true;
+}
+
+export function isHybridFreeModeAvailable(
+  snapshot: Pick<PlatformSnapshot, "auth" | "billing" | "health" | "puter">,
+): boolean {
+  return (
+    snapshot.puter.signedIn ||
+    snapshot.health?.puterFreeEnabled === true ||
+    isFreePlatformStarterEnabled(snapshot)
+  );
+}
+
+export function resolveActiveFreeWorkspaceMode(
+  snapshot: Pick<PlatformSnapshot, "auth" | "billing" | "health" | "puter" | "byok" | "selectedLane">,
+): FreeWorkspaceMode | undefined {
+  if (!isRealFreeTierAccount(snapshot)) return undefined;
+  if (isPuterPresetId(snapshot.selectedLane)) return "puter";
+  if (snapshot.selectedLane === "free_starter") return "starter";
+  if (snapshot.puter.signedIn && snapshot.byok.preferredProvider !== "openrouter") {
+    return "puter";
+  }
+  if (hasOpenRouterKey(snapshot)) return undefined;
+  if (hasFreeStarterRemaining(snapshot)) return "starter";
+  return undefined;
+}
+
+export function isUsingFreeStarterLane(
+  snapshot: Pick<PlatformSnapshot, "auth" | "billing" | "health" | "puter" | "byok" | "selectedLane">,
+): boolean {
+  if (!isRealFreeTierAccount(snapshot)) return false;
+  if (snapshot.selectedLane === "free_starter") return true;
+  if (isPuterPresetId(snapshot.selectedLane)) return false;
+  if (snapshot.puter.signedIn && snapshot.byok.preferredProvider !== "openrouter") return false;
+  if (hasOpenRouterKey(snapshot)) return false;
+  return hasFreeStarterRemaining(snapshot);
+}
+
+export function shouldShowFreeAiContinueCard(
+  snapshot: Pick<
+    PlatformSnapshot,
+    "auth" | "billing" | "health" | "puter" | "byok" | "starterNotice"
+  >,
+): boolean {
+  if (!isRealFreeTierAccount(snapshot)) return false;
+  if (snapshot.puter.signedIn || hasOpenRouterKey(snapshot)) return false;
+  if (snapshot.starterNotice !== null) return true;
+  if (!isHybridFreeModeAvailable(snapshot)) return false;
+  const status = getFreeStarterStatus(snapshot);
+  if (status && status.enabled) {
+    return status.globalExhausted || status.remainingToday <= 0;
+  }
+  return !hasFreeStarterRemaining(snapshot) && snapshot.health?.puterFreeEnabled === true;
+}
+
 export interface PlatformSnapshot {
   readonly initialized: boolean;
   readonly busyAuth: boolean;
@@ -128,7 +228,10 @@ export interface PlatformSnapshot {
   readonly busyEnhance: boolean;
   readonly busyBilling: boolean;
   readonly viewState: StudioViewState;
-  readonly route: { readonly kind: "home" } | { readonly kind: "studio"; readonly workspaceId: string };
+  readonly route:
+    | { readonly kind: "home" }
+    | { readonly kind: "studio"; readonly workspaceId: string }
+    | { readonly kind: "puter_auth" };
   readonly auth: AuthMeResponse;
   readonly context: ContextProfileResponse;
   readonly workspaces: readonly Workspace[];
@@ -153,9 +256,12 @@ export interface PlatformSnapshot {
   readonly billing: BillingSummaryResponse | null;
   readonly quotaBlocked: QuotaExceededPayload | null;
   readonly health: ApiHealthResponse | null;
+  readonly puter: PuterAuthState;
+  readonly starterNotice: StarterBlockReason;
   readonly byok: ByokState;
   readonly cloud: CloudDeployState;
   readonly openModal: ModalKind;
+  readonly billingTab: "plans" | "models" | null;
   readonly theme: ThemePreference;
   readonly resolvedTheme: "light" | "dark";
   readonly announcement: string;
@@ -196,7 +302,7 @@ export interface PlatformStore {
   readonly runTerminalCommand: (command: string) => Promise<void>;
   readonly clearTerminal: () => void;
   readonly setTheme: (pref: ThemePreference) => void;
-  readonly openModal: (modal: ModalKind) => void;
+  readonly openModal: (modal: ModalKind, billingTab?: "plans" | "models") => void;
   readonly clearAlert: () => void;
   readonly returnHome: () => void;
   readonly openWorkspace: (workspaceId: string) => Promise<void>;
@@ -259,6 +365,10 @@ export interface PlatformStore {
   readonly setVibeCloudBackendEnabled: (enabled: boolean) => void;
   readonly provisionVibeCloudBackend: (projectName?: string) => Promise<void>;
   readonly refreshVibeCloudBackendOverview: () => Promise<void>;
+  readonly refreshPuterAuth: () => Promise<void>;
+  readonly disconnectPuter: () => Promise<void>;
+  readonly openPuterAuthBridge: (pendingPrompt?: { readonly prompt: string; readonly forceStudio: boolean }) => void;
+  readonly dismissStarterNotice: () => void;
   readonly reportPreviewCrash: (message: string) => void;
 }
 
@@ -276,6 +386,12 @@ export const DEFAULT_CONTEXT: ContextProfileResponse = {
   sourceMode: null,
   profile: null,
   suggestions: [],
+};
+
+export const DEFAULT_PUTER: PuterAuthState = {
+  signedIn: false,
+  username: null,
+  busy: false,
 };
 
 export const DEFAULT_BYOK: ByokState = {

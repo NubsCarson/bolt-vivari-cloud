@@ -6,11 +6,19 @@ import type {
 } from "@repo/contracts";
 import { type PlatformApiClient, createPlatformApiClient } from "../api/client.ts";
 import {
+  buildPuterAuthBridgeUrl,
+  getPuterUser,
+  isPuterPresetId,
+  isPuterSignedIn,
+  type PuterSdkClient,
+  signOutPuter,
+} from "../lib/puter-ai.ts";
+import {
   type VivariStudioController,
   buildLocalFileTree,
   loadVivariStudioModule,
 } from "../vivari/bridge.ts";
-import { createChatAndRepairActions } from "./chat-actions.ts";
+import { createChatAndRepairActions, savePendingPrompt } from "./chat-actions.ts";
 import { createCloudAndBillingActions, deriveGitHubDeployState } from "./cloud-billing-actions.ts";
 import { createWorkspaceParityActions } from "./parity-actions.ts";
 import {
@@ -18,10 +26,14 @@ import {
   DEFAULT_BYOK,
   DEFAULT_CLOUD,
   DEFAULT_CONTEXT,
+  DEFAULT_PUTER,
   DEFAULT_REPAIR,
   DEFAULT_SNAPSHOT_HISTORY,
+  hasFreeStarterRemaining,
   hasOpenRouterKey,
   isFreeOpenRouterAccount,
+  isHybridFreeModeAvailable,
+  isRealFreeTierAccount,
   type PlatformSnapshot,
   type PlatformStore,
   type StoreKernel,
@@ -38,7 +50,9 @@ export type {
   PlatformSnapshot,
   PlatformStore,
   PreviewViewport,
+  PuterAuthState,
   SnapshotHistoryState,
+  StarterBlockReason,
   StreamingAssistantDraft,
   StudioTab,
   ThemePreference,
@@ -64,7 +78,11 @@ function applyThemeToDocument(pref: ThemePreference): "light" | "dark" {
 
 function parseRouteFromLocation(): PlatformSnapshot["route"] {
   if (typeof window === "undefined") return { kind: "home" };
-  const match = /^\/w\/([^/?#]+)/.exec(window.location.pathname);
+  const pathname = window.location.pathname;
+  if (pathname === "/auth/puter" || pathname === "/auth/puter/") {
+    return { kind: "puter_auth" };
+  }
+  const match = /^\/w\/([^/?#]+)/.exec(pathname);
   return match?.[1] ? { kind: "studio", workspaceId: decodeURIComponent(match[1]) } : { kind: "home" };
 }
 
@@ -151,9 +169,12 @@ function createInitialSnapshot(): PlatformSnapshot {
     billing: null,
     quotaBlocked: null,
     health: null,
+    puter: DEFAULT_PUTER,
+    starterNotice: null,
     byok: DEFAULT_BYOK,
     cloud: DEFAULT_CLOUD,
     openModal: null,
+    billingTab: null,
     theme: initialTheme,
     resolvedTheme: applyThemeToDocument(initialTheme),
     announcement: "",
@@ -275,11 +296,19 @@ async function fetchAuthenticatedData(
   const nextCloudStatus = cloudResult.status === "fulfilled" ? cloudResult.value : null;
   const nextByok = byokResult.status === "fulfilled" ? byokResult.value : null;
   const nextVibeCloud = vibeCloudResult.status === "fulfilled" ? vibeCloudResult.value : null;
+  const nextFreeStarter =
+    nextBilling?.freeStarter ?? nextBilling?.summary.freeStarter ?? cur.auth.freeStarter;
   setState({
     context: nextContext,
     workspaces: nextWorkspaces,
     billing: nextBilling,
-    auth: nextBilling ? { ...cur.auth, billing: nextBilling.summary } : cur.auth,
+    auth: nextBilling
+      ? {
+          ...cur.auth,
+          billing: nextBilling.summary,
+          ...(nextFreeStarter ? { freeStarter: nextFreeStarter } : {}),
+        }
+      : cur.auth,
     byok: nextByok
       ? { ...cur.byok, providers: nextByok.providers, byokAllowed: nextByok.byokAllowed }
       : cur.byok,
@@ -488,6 +517,8 @@ function attachWindowStoreHandlers(
     const cur = getState();
     if (nextRoute.kind === "home") {
       setState({ route: nextRoute, viewState: deriveHomeViewState(cur.auth, cur.context) });
+    } else if (nextRoute.kind === "puter_auth") {
+      setState({ route: nextRoute });
     } else {
       void openWorkspace(nextRoute.workspaceId);
     }
@@ -544,10 +575,15 @@ async function runHydrateFlow(
   setState: (patch: Partial<PlatformSnapshot>) => void,
   openWorkspace: (workspaceId: string) => Promise<void>,
   sendPrompt: (prompt: string, forceStudio?: boolean) => Promise<void>,
+  refreshPuterAuth: () => Promise<void>,
 ): Promise<void> {
+  if (getState().route.kind === "puter_auth") {
+    setState({ initialized: true });
+    return;
+  }
   const oauthError = consumeOAuthErrorFromLocation();
   try {
-    const [auth, health] = await Promise.all([api.getAuthMe(), api.getHealth()]);
+    const [auth, health] = await Promise.all([api.getAuthMe(), api.getHealth(), refreshPuterAuth()]);
     setState({
       auth,
       health,
@@ -560,14 +596,33 @@ async function runHydrateFlow(
       const cur = getState();
       if (cur.route.kind === "studio") {
         await openWorkspace(cur.route.workspaceId);
+        const afterOpen = getState();
+        if (!auth.isDemo && !oauthError && afterOpen.puter.signedIn) {
+          const pending = consumePendingPrompt();
+          if (pending) {
+            await sendPrompt(pending.prompt, pending.forceStudio);
+          }
+        }
       } else if (!auth.isDemo && !oauthError) {
         const pending = consumePendingPrompt();
         if (pending) {
-          if (!hasActivePaidEntitlement(cur) && !isFreeOpenRouterAccount(cur)) {
-            setState({
-              openModal: "billing",
-              announcement: "Choose a paid Pro or Scale plan to build your app.",
-            });
+          const canRunNow =
+            hasActivePaidEntitlement(cur) ||
+            cur.puter.signedIn ||
+            hasFreeStarterRemaining(cur) ||
+            isFreeOpenRouterAccount(cur);
+          if (!canRunNow) {
+            if (isHybridFreeModeAvailable(cur)) {
+              setState({
+                starterNotice: "limit_reached",
+                announcement: "Continue free with Puter or upgrade to Pro.",
+              });
+            } else {
+              setState({
+                openModal: "billing",
+                announcement: "Choose a paid Pro or Scale plan to build your app.",
+              });
+            }
           } else {
             await sendPrompt(pending.prompt, pending.forceStudio);
           }
@@ -593,16 +648,80 @@ async function saveKeyAndResumePendingPrompt(
 ): Promise<void> {
   await save();
   const state = getState();
-  if (provider !== "openrouter" || !isFreeOpenRouterAccount(state) || !hasOpenRouterKey(state) || state.urgentAlert) return;
+  const eligible = isFreeOpenRouterAccount(state) || isRealFreeTierAccount(state);
+  if (provider !== "openrouter" || !eligible || !hasOpenRouterKey(state) || state.urgentAlert) return;
+  setState({ starterNotice: null });
   const pending = consumePendingPrompt();
   if (!pending) return;
   setState({ openModal: null });
   await sendPrompt(pending.prompt, pending.forceStudio);
 }
 
+function defaultBrowserNavigate(path: string): void {
+  if (typeof window !== "undefined") {
+    window.location.assign(path);
+  }
+}
+
+function createPuterAuthActions(
+  getState: () => PlatformSnapshot,
+  setState: (patch: Partial<PlatformSnapshot>) => void,
+  navigate: (path: string) => void,
+  puterSdk?: PuterSdkClient,
+) {
+  const refreshPuterAuth = async (): Promise<void> => {
+    try {
+      const signedIn = await isPuterSignedIn(puterSdk);
+      if (!signedIn) {
+        setState({ puter: DEFAULT_PUTER });
+        return;
+      }
+      const user = await getPuterUser(puterSdk);
+      setState({
+        puter: { signedIn: true, username: user?.username ?? "puter-user", busy: false },
+        starterNotice: null,
+      });
+    } catch {
+      setState({ puter: DEFAULT_PUTER });
+    }
+  };
+
+  const disconnectPuter = async (): Promise<void> => {
+    const cur = getState();
+    setState({ puter: { ...cur.puter, busy: true } });
+    await signOutPuter(puterSdk);
+    const latest = getState();
+    setState({
+      puter: DEFAULT_PUTER,
+      selectedLane: isPuterPresetId(latest.selectedLane) ? "auto" : latest.selectedLane,
+      announcement: "Disconnected Puter account.",
+    });
+  };
+
+  const openPuterAuthBridge = (
+    pendingPrompt?: { readonly prompt: string; readonly forceStudio: boolean },
+  ): void => {
+    if (pendingPrompt?.prompt.trim()) {
+      savePendingPrompt(pendingPrompt.prompt.trim(), pendingPrompt.forceStudio);
+    }
+    const returnPath =
+      typeof window !== "undefined"
+        ? `${window.location.pathname}${window.location.search}`
+        : "/";
+    navigate(buildPuterAuthBridgeUrl(returnPath));
+  };
+
+  return { refreshPuterAuth, disconnectPuter, openPuterAuthBridge };
+}
+
 export function createPlatformStore(
   api: PlatformApiClient = createPlatformApiClient(),
-  options?: { readonly autoHydrate?: boolean; readonly controllerFactory?: () => VivariStudioController },
+  options?: {
+    readonly autoHydrate?: boolean;
+    readonly controllerFactory?: () => VivariStudioController;
+    readonly puterSdk?: PuterSdkClient;
+    readonly navigate?: (path: string) => void;
+  },
 ): PlatformStore {
   const listeners = new Set<() => void>();
   let hydrated = false;
@@ -703,13 +822,26 @@ export function createPlatformStore(
     },
   };
 
-  const chatActions = createChatAndRepairActions(api, kernel);
+  const navigate = options?.navigate ?? defaultBrowserNavigate;
+  const puterActions = createPuterAuthActions(() => state, setState, navigate, options?.puterSdk);
+
+  const chatActions = createChatAndRepairActions(api, kernel, {
+    puterSdk: options?.puterSdk,
+    navigate,
+  });
   const cloudBillingActions = createCloudAndBillingActions(api, kernel);
   const contextActions = createContextActions(api, () => state, setState);
   const parityActions = createWorkspaceParityActions(api, kernel);
 
   const hydrate = (): Promise<void> =>
-    runHydrateFlow(api, () => state, setState, parityActions.openWorkspace, chatActions.sendPrompt);
+    runHydrateFlow(
+      api,
+      () => state,
+      setState,
+      parityActions.openWorkspace,
+      chatActions.sendPrompt,
+      puterActions.refreshPuterAuth,
+    );
 
   return {
     subscribe: (listener) => {
@@ -778,8 +910,8 @@ export function createPlatformStore(
       studioController?.syncPreviewTheme(resolvedTheme);
       setState({ theme: pref, resolvedTheme });
     },
-    openModal: (modal) => {
-      setState({ openModal: modal });
+    openModal: (modal, billingTab) => {
+      setState({ openModal: modal, billingTab: modal === "billing" ? (billingTab ?? null) : null });
       if (modal === "billing") {
         void cloudBillingActions.refreshBilling();
         void cloudBillingActions.refreshByok();
@@ -790,6 +922,8 @@ export function createPlatformStore(
       }
     },
     clearAlert: () => setState({ urgentAlert: null, quotaBlocked: null }),
+    dismissStarterNotice: () => setState({ starterNotice: null }),
+    ...puterActions,
     returnHome,
     ...parityActions,
     attachPreviewIframe: (frame) => {

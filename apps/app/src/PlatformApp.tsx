@@ -7,6 +7,7 @@ import { CommandPalette } from "./components/CommandPalette.tsx";
 import { EnvVarsDialog } from "./components/EnvVarsDialog.tsx";
 import { PrivacyDialog } from "./components/PrivacyDialog.tsx";
 import { PublishDialog } from "./components/PublishDialog.tsx";
+import { PuterAuthBridge } from "./components/PuterAuthBridge.tsx";
 import { StudioWorkbench } from "./components/StudioWorkbench.tsx";
 import { TopBar } from "./components/TopBar.tsx";
 import { type PlatformStore, createPlatformStore } from "./state/platform-store.ts";
@@ -27,6 +28,9 @@ export interface PlatformAppProps {
 export function PlatformApp({ store }: PlatformAppProps) {
   const activeStore = store ?? getDefaultStore();
   const snapshot = useSyncExternalStore(activeStore.subscribe, activeStore.getSnapshot, activeStore.getSnapshot);
+  if (snapshot.route.kind === "puter_auth") {
+    return <PuterAuthBridge />;
+  }
   const isStudio = snapshot.route.kind === "studio";
   const showDemoNotice =
     snapshot.auth.authenticated &&

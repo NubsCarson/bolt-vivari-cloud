@@ -1,8 +1,13 @@
 import {
   TIER_DEFINITIONS,
+  type ChatFileAction,
+  type ChatShellAction,
   type CreditSummary,
+  type FreeWorkspaceMode,
   type SubscriptionTier,
+  type SyncWorkspaceMessagesResponse,
   type WorkspaceDetailResponse,
+  type WorkspaceMode,
   type WorkspaceSnapshotDetailResponse,
   type WorkspaceSnapshotListResponse,
   type WorkspaceSnapshotRestoreResponse,
@@ -44,6 +49,8 @@ const createWorkspaceSchema = z.object({
   templateId: z.string().trim().max(80).optional(),
   suggestionId: z.string().trim().max(120).optional(),
   seedPrompt: z.string().trim().min(1).max(8000).optional(),
+  freeMode: z.enum(["starter", "puter"]).optional(),
+  freeStarter: z.boolean().optional(),
 });
 
 const patchWorkspaceSchema = z.object({
@@ -58,8 +65,41 @@ const duplicateWorkspaceSchema = z.object({
 
 const saveSnapshotSchema = z.object({
   files: z.record(z.string().min(1).max(512), z.string()),
+  freeMode: z.enum(["starter", "puter"]).optional(),
+  freeStarter: z.boolean().optional(),
 });
 
+const syncWorkspaceMessagesSchema = z.object({
+  userContent: z.string().trim().min(1).max(16_000),
+  assistantContent: z.string().max(32_000),
+  modelLabel: z.string().trim().min(1).max(120),
+  actions: z
+    .object({
+      fileOps: z
+        .array(
+          z.object({
+            op: z.enum(["write", "patch", "delete"]),
+            path: z.string().min(1).max(512),
+            content: z.string().max(256_000).optional(),
+          }),
+        )
+        .max(50)
+        .optional(),
+      shellOps: z
+        .array(
+          z.object({
+            command: z.string().trim().min(1).max(1024),
+            cwd: z.string().trim().min(1).max(256).optional(),
+          }),
+        )
+        .max(20)
+        .optional(),
+    })
+    .optional(),
+  mode: z.enum(["chat", "studio"]).optional(),
+});
+
+const WORKSPACE_MESSAGES_PATTERN = /^\/api\/workspaces\/([^/]+)\/messages$/;
 const SNAPSHOT_RESTORE_PATTERN = /^\/api\/workspaces\/([^/]+)\/snapshots\/([^/]+)\/restore$/;
 const SNAPSHOT_LATEST_PATTERN = /^\/api\/workspaces\/([^/]+)\/snapshots\/latest$/;
 const SNAPSHOT_ITEM_PATTERN = /^\/api\/workspaces\/([^/]+)\/snapshots\/([^/]+)$/;
@@ -190,6 +230,7 @@ export interface WorkspaceRouteDeps {
   readonly repos: DbRepositories;
   readonly resolveUserTier?: (userId: string) => SubscriptionTier;
   readonly canWriteFreeWorkspace?: (userId: string) => boolean;
+  readonly freePlatformStarterEnabled?: boolean;
   readonly getCreditSummary?: (
     userId: string,
     options?: { readonly isDemo?: boolean },
@@ -197,28 +238,62 @@ export interface WorkspaceRouteDeps {
   readonly storageGuard?: StorageQuotaGuard;
 }
 
+function workspaceHasFreeHybridActivity(db: DbStore, workspaceId: string): boolean {
+  const row = db.queryOne<{ readonly id: string }>(
+    `SELECT id FROM chat_messages
+     WHERE workspace_id = ?
+       AND (model_id = 'openrouter/free' OR model_id LIKE 'puter%')
+     LIMIT 1`,
+    [workspaceId],
+  );
+  return row !== undefined;
+}
+
 async function requirePaidEntitlementForWorkspaceWrite(
   session: AuthenticatedSession,
   deps: WorkspaceRouteDeps,
+  options?: {
+    readonly freeMode?: FreeWorkspaceMode;
+    readonly freeStarter?: boolean;
+    readonly workspaceId?: string;
+    readonly allowFreeAuthenticated?: boolean;
+  },
 ): Promise<Response | null> {
   const { getCreditSummary, canWriteFreeWorkspace } = deps;
-  if (session.user.isDemo || canWriteFreeWorkspace?.(session.user.id)) {
+  if (session.user.isDemo) {
     return null;
   }
-  if (!getCreditSummary) {
+  const summary = getCreditSummary
+    ? await getCreditSummary(session.user.id, { isDemo: false })
+    : null;
+  if (summary?.disputeFrozen === true) {
     return jsonResponse(
-      { error: PAID_PLAN_REQUIRED_ERROR, code: "PAID_PLAN_REQUIRED" },
+      {
+        error: "Account billing is frozen due to an open payment dispute.",
+        code: "ACCOUNT_DISPUTE_FROZEN",
+      },
       402,
     );
   }
-  const summary = await getCreditSummary(session.user.id, { isDemo: false });
-  if (summary.paidEntitlementActive !== true) {
-    return jsonResponse(
-      { error: PAID_PLAN_REQUIRED_ERROR, code: "PAID_PLAN_REQUIRED" },
-      402,
-    );
+  if (summary?.paidEntitlementActive === true) {
+    return null;
   }
-  return null;
+  if (canWriteFreeWorkspace?.(session.user.id)) {
+    return null;
+  }
+  const wantsPuter = options?.freeMode === "puter";
+  const wantsStarter =
+    (options?.freeMode === "starter" || options?.freeStarter === true) &&
+    deps.freePlatformStarterEnabled === true;
+  const hasFreeActivity =
+    Boolean(options?.workspaceId) && workspaceHasFreeHybridActivity(deps.db, options!.workspaceId!);
+  if (options?.allowFreeAuthenticated || wantsPuter || wantsStarter || hasFreeActivity) {
+    return null;
+  }
+  return jsonResponse(
+    { error: PAID_PLAN_REQUIRED_ERROR, code: "PAID_PLAN_REQUIRED" },
+    402,
+  );
 }
 
 function readUserTier(db: DbStore, userId: string): SubscriptionTier {
@@ -237,20 +312,15 @@ function deriveWorkspaceTitle(seedPrompt?: string): string {
   return compact.length <= 48 ? compact : `${compact.slice(0, 45)}...`;
 }
 
-async function handleSaveSnapshot(
-  request: Request,
+function handleSaveSnapshot(
+  filesPayload: Readonly<Record<string, string>>,
   workspaceId: string,
   userId: string,
   tier: SubscriptionTier,
   deps: WorkspaceRouteDeps,
-): Promise<Response> {
+): Response {
   const { db, repos, storageGuard } = deps;
-  const raw: unknown = await request.json().catch(() => null);
-  const parsed = saveSnapshotSchema.safeParse(raw);
-  if (!parsed.success) {
-    return jsonResponse({ error: "Invalid snapshot payload" }, 400);
-  }
-  const entries = Object.entries(parsed.data.files);
+  const entries = Object.entries(filesPayload);
   if (entries.length > MAX_SNAPSHOT_FILES) {
     return jsonResponse({ error: "Snapshot exceeds file count limit", code: "SNAPSHOT_TOO_LARGE" }, 413);
   }
@@ -294,6 +364,120 @@ async function handleSaveSnapshot(
     { maxSnapshots: MAX_SNAPSHOTS_PER_WORKSPACE_BY_TIER[tier] },
   );
   return jsonResponse({ snapshot }, 201);
+}
+
+async function handleSyncWorkspaceMessages(
+  request: Request,
+  workspaceId: string,
+  session: AuthenticatedSession,
+  deps: WorkspaceRouteDeps,
+): Promise<Response> {
+  const userId = session.user.id;
+  const workspace = deps.repos.workspaces.findByIdForUser(workspaceId, userId);
+  if (!workspace) {
+    return jsonResponse({ error: "Workspace not found" }, 404);
+  }
+  const gateError = await requirePaidEntitlementForWorkspaceWrite(session, deps, {
+    allowFreeAuthenticated: true,
+    workspaceId,
+  });
+  if (gateError) {
+    return gateError;
+  }
+  const raw: unknown = await request.json().catch(() => null);
+  const parsed = syncWorkspaceMessagesSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonResponse(
+      { code: "INVALID_WORKSPACE_MESSAGES_PAYLOAD", error: "Invalid workspace messages payload." },
+      400,
+    );
+  }
+  const { userContent, assistantContent, modelLabel, actions, mode } = parsed.data;
+  const cleanFileOps: ChatFileAction[] = [];
+  if (actions?.fileOps) {
+    for (const op of actions.fileOps) {
+      const validated = validateRelativeWorkspacePath(op.path);
+      if (!validated) {
+        return jsonResponse(
+          { code: "INVALID_FILE_PATH", error: `Invalid relative file path: ${op.path}` },
+          400,
+        );
+      }
+      cleanFileOps.push({
+        op: op.op,
+        path: validated,
+        ...(typeof op.content === "string" ? { content: op.content } : {}),
+      });
+    }
+  }
+  const cleanShellOps: readonly ChatShellAction[] = actions?.shellOps
+    ? actions.shellOps.map((op) => ({
+        command: op.command,
+        ...(op.cwd ? { cwd: op.cwd } : {}),
+      }))
+    : [];
+  const assistantContentObj = {
+    text: assistantContent,
+    ...(cleanFileOps.length > 0 ? { fileOps: cleanFileOps } : {}),
+    ...(cleanShellOps.length > 0 ? { shellOps: cleanShellOps } : {}),
+  };
+  const incomingBytes =
+    Buffer.byteLength(JSON.stringify({ text: userContent }), "utf8") +
+    Buffer.byteLength(JSON.stringify(assistantContentObj), "utf8");
+  const tier = deps.resolveUserTier ? deps.resolveUserTier(userId) : readUserTier(deps.db, userId);
+  if (incomingBytes > MAX_SNAPSHOT_BYTES_BY_TIER[tier]) {
+    return jsonResponse(
+      { code: "PAYLOAD_TOO_LARGE", error: "Synced turn exceeds plan message payload limit." },
+      413,
+    );
+  }
+  const quotaCheck = checkStorageQuotaForWrite({
+    db: deps.db,
+    repos: deps.repos,
+    userId,
+    tier,
+    incomingBytes,
+    guard: deps.storageGuard,
+  });
+  if (!quotaCheck.ok) {
+    return jsonResponse({ error: quotaCheck.error, code: quotaCheck.code }, quotaCheck.status);
+  }
+  const nextMode: WorkspaceMode =
+    mode === "studio" || cleanFileOps.length > 0 ? "studio" : workspace.mode;
+  const synced = deps.db.transaction(() => {
+    const userMessage = deps.repos.chatMessages.append({
+      workspaceId: workspace.id,
+      role: "user",
+      content: { text: userContent },
+      modelId: null,
+      lane: null,
+      inputTokens: 0,
+      outputTokens: 0,
+      costMicroUsd: 0,
+      creditsCharged: 0,
+    });
+    const assistantMessage = deps.repos.chatMessages.append({
+      workspaceId: workspace.id,
+      role: "assistant",
+      content: assistantContentObj,
+      modelId: modelLabel,
+      lane: null,
+      inputTokens: 0,
+      outputTokens: 0,
+      costMicroUsd: 0,
+      creditsCharged: 0,
+    });
+    if (nextMode !== workspace.mode) {
+      deps.repos.workspaces.update(workspace.id, userId, { mode: nextMode });
+    }
+    return { userMessage, assistantMessage };
+  });
+  const response: SyncWorkspaceMessagesResponse = {
+    userMessage: synced.userMessage,
+    assistantMessage: synced.assistantMessage,
+    workspaceMode: nextMode,
+  };
+  return jsonResponse(response, 201);
 }
 
 function handleSnapshotDetail(
@@ -389,7 +573,9 @@ async function handleSnapshotRoutes(
     if (method !== "POST") {
       return jsonResponse({ error: "Method not allowed" }, 405);
     }
-    const paidGateError = await requirePaidEntitlementForWorkspaceWrite(session, deps);
+    const paidGateError = await requirePaidEntitlementForWorkspaceWrite(session, deps, {
+      workspaceId,
+    });
     if (paidGateError) {
       return paidGateError;
     }
@@ -454,12 +640,21 @@ async function handleSnapshotRoutes(
       return jsonResponse(response, 200);
     }
     if (method === "POST") {
-      const paidGateError = await requirePaidEntitlementForWorkspaceWrite(session, deps);
+      const raw: unknown = await request.json().catch(() => null);
+      const parsed = saveSnapshotSchema.safeParse(raw);
+      if (!parsed.success) {
+        return jsonResponse({ error: "Invalid snapshot payload" }, 400);
+      }
+      const paidGateError = await requirePaidEntitlementForWorkspaceWrite(session, deps, {
+        freeMode: parsed.data.freeMode,
+        freeStarter: parsed.data.freeStarter,
+        workspaceId,
+      });
       if (paidGateError) {
         return paidGateError;
       }
       const tier = deps.resolveUserTier ? deps.resolveUserTier(userId) : readUserTier(deps.db, userId);
-      return handleSaveSnapshot(request, workspaceId, userId, tier, deps);
+      return handleSaveSnapshot(parsed.data.files, workspaceId, userId, tier, deps);
     }
     return jsonResponse({ error: "Method not allowed" }, 405);
   }
@@ -480,14 +675,17 @@ export function createWorkspaceRoutes(deps: WorkspaceRouteDeps) {
       }
 
       if (url.pathname === "/api/workspaces" && method === "POST") {
-        const paidGateError = await requirePaidEntitlementForWorkspaceWrite(session, deps);
-        if (paidGateError) {
-          return paidGateError;
-        }
         const raw: unknown = await request.json().catch(() => null);
         const parsed = createWorkspaceSchema.safeParse(raw ?? {});
         if (!parsed.success) {
           return jsonResponse({ error: "Invalid workspace creation payload" }, 400);
+        }
+        const paidGateError = await requirePaidEntitlementForWorkspaceWrite(session, deps, {
+          freeMode: parsed.data.freeMode,
+          freeStarter: parsed.data.freeStarter,
+        });
+        if (paidGateError) {
+          return paidGateError;
         }
         const tier = deps.resolveUserTier ? deps.resolveUserTier(userId) : readUserTier(deps.db, userId);
         const maxWorkspaces = TIER_DEFINITIONS[tier].maxWorkspaces;
@@ -556,6 +754,18 @@ export function createWorkspaceRoutes(deps: WorkspaceRouteDeps) {
           },
           201,
         );
+      }
+
+      const messagesMatch = WORKSPACE_MESSAGES_PATTERN.exec(url.pathname);
+      if (messagesMatch) {
+        if (method !== "POST") {
+          return jsonResponse({ error: "Method not allowed" }, 405);
+        }
+        const workspaceId = safeDecodeParam(messagesMatch[1]);
+        if (!workspaceId) {
+          return jsonResponse({ error: "Invalid workspace identifier" }, 400);
+        }
+        return await handleSyncWorkspaceMessages(request, workspaceId, session, deps);
       }
 
       const snapshotResponse = await handleSnapshotRoutes(

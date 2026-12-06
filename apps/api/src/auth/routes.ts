@@ -6,6 +6,7 @@ import {
   type CapAlertLevel,
   type AuthMeResponse,
   type CreditSummary,
+  type FreeStarterStatus,
   type GoogleAuthMode,
   type SubscriptionStatus,
   type SubscriptionTier,
@@ -49,6 +50,7 @@ export interface AuthRouteDeps {
   readonly allowDemoMode?: boolean;
   readonly hasLiveStripe?: boolean;
   readonly getCreditSummary?: (userId: string) => CreditSummary | null;
+  readonly getFreeStarterStatus?: (userId: string) => FreeStarterStatus | null;
   readonly onDemoSeeded?: (userId: string) => Promise<void> | void;
   readonly fetchImpl?: typeof fetch;
 }
@@ -316,6 +318,7 @@ export function createAuthRoutes(deps: AuthRouteDeps) {
             hasContextScopes: false,
             isDemo: false,
             billing: null,
+            freeStarter: null,
           };
           return jsonResponse(payload, 200);
         }
@@ -328,18 +331,27 @@ export function createAuthRoutes(deps: AuthRouteDeps) {
             hasContextScopes: false,
             isDemo: false,
             billing: null,
+            freeStarter: null,
           };
           return jsonResponse(payload, 200, {
             "set-cookie": buildClearSessionCookie(isSecureRequest(request)),
           });
         }
+        const rawBilling = resolveBilling(session.user.id, session.user.isDemo);
+        const freeStarter =
+          session.user.isDemo || !deps.getFreeStarterStatus
+            ? null
+            : deps.getFreeStarterStatus(session.user.id);
+        const billing =
+          rawBilling && freeStarter ? { ...rawBilling, freeStarter } : rawBilling;
         const payload: AuthMeResponse = {
           authenticated: true,
           user: session.user,
           scopes: session.scopes,
           hasContextScopes: session.hasContextScopes,
           isDemo: session.user.isDemo,
-          billing: resolveBilling(session.user.id, session.user.isDemo),
+          billing,
+          freeStarter,
         };
         return jsonResponse(payload, 200);
       }

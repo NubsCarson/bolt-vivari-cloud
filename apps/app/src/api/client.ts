@@ -21,6 +21,8 @@ import type {
   QuotaExceededPayload,
   RepairTurnRequest,
   SqlMigrationInput,
+  SyncWorkspaceMessagesRequest,
+  SyncWorkspaceMessagesResponse,
   UpdateContextProfileInput,
   VibeCloudBackendCapability,
   VibeCloudBackendOverview,
@@ -133,6 +135,8 @@ export interface ApiHealthResponse {
   readonly paidOnlyLaunch?: boolean;
   readonly byokEnabled?: boolean;
   readonly freeOpenRouterByok?: boolean;
+  readonly freePlatformStarterEnabled?: boolean;
+  readonly puterFreeEnabled?: boolean;
   readonly managedProvisioningEnabled?: boolean;
   readonly providers?: {
     readonly openrouter?: boolean;
@@ -174,6 +178,12 @@ export function isQuotaExceededPayload(value: unknown): value is QuotaExceededPa
   return (value as { code?: unknown }).code === "QUOTA_EXCEEDED";
 }
 
+export function getApiErrorCode(value: unknown): string | null {
+  if (!value || typeof value !== "object") return null;
+  const code = (value as { readonly code?: unknown }).code;
+  return typeof code === "string" && code.trim().length > 0 ? code.trim() : null;
+}
+
 export interface PlatformApiClient {
   getHealth(): Promise<ApiHealthResponse | null>;
   getAuthMe(): Promise<AuthMeResponse>;
@@ -205,6 +215,10 @@ export interface PlatformApiClient {
     body: RepairTurnRequest,
     signal?: AbortSignal,
   ): AsyncIterable<WorkspaceSseEvent>;
+  syncWorkspaceMessages?(
+    workspaceId: string,
+    body: SyncWorkspaceMessagesRequest,
+  ): Promise<SyncWorkspaceMessagesResponse>;
   getBillingSummary(): Promise<BillingSummaryResponse>;
   createCheckout(input: CheckoutRequest): Promise<CheckoutResponse>;
   createBillingPortal(returnUrl: string): Promise<BillingPortalResponse>;
@@ -566,6 +580,12 @@ export function createPlatformApiClient(fetchFn: typeof fetch = fetch): Platform
         fetchFn,
         `/api/workspaces/${encodeURIComponent(workspaceId)}/repair`,
         { method: "POST", body: JSON.stringify(body), signal },
+      ),
+    syncWorkspaceMessages: (workspaceId, body) =>
+      requestJson<SyncWorkspaceMessagesResponse>(
+        fetchFn,
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/messages`,
+        { method: "POST", body: JSON.stringify(body) },
       ),
     getBillingSummary: () => requestJson<BillingSummaryResponse>(fetchFn, "/api/billing/summary"),
     createCheckout: (input) =>

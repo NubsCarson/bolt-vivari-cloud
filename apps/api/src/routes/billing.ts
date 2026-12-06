@@ -4,7 +4,7 @@ import {
   type BillingService,
   type PaidSubscriptionTier,
 } from "@repo/billing";
-import type { TopUpPackId } from "@repo/contracts";
+import type { FreeStarterStatus, TopUpPackId } from "@repo/contracts";
 import type { DbRepositories } from "@repo/db";
 import { z } from "zod";
 import {
@@ -77,6 +77,7 @@ export interface BillingRouteDeps {
   readonly resolveSession?: (request: Request) => AuthenticatedSession | null;
   readonly appBaseUrl?: string;
   readonly webhookSecret?: string | null;
+  readonly getFreeStarterStatus?: (userId: string) => FreeStarterStatus | null;
 }
 
 export interface BillingRoutesHandler {
@@ -206,11 +207,22 @@ export function createBillingRoutes(deps: BillingRouteDeps): BillingRoutesHandle
         parsedLimit !== undefined && Number.isInteger(parsedLimit) && parsedLimit > 0
           ? parsedLimit
           : undefined;
-      const summary = deps.billingService.getBillingSummary(session.user.id, {
+      const rawSummary = deps.billingService.getBillingSummary(session.user.id, {
         isDemo: session.user.isDemo,
         ledgerLimit,
       });
-      return jsonResponse(summary, 200);
+      const freeStarter =
+        session.user.isDemo || !deps.getFreeStarterStatus
+          ? null
+          : deps.getFreeStarterStatus(session.user.id);
+      const enriched = freeStarter
+        ? {
+            ...rawSummary,
+            summary: { ...rawSummary.summary, freeStarter },
+            freeStarter,
+          }
+        : rawSummary;
+      return jsonResponse(enriched, 200);
     } catch (error) {
       return errorToResponse(error);
     }

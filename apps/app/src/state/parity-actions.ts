@@ -1,6 +1,11 @@
 import type { PlatformApiClient } from "../api/client.ts";
 import { buildLocalFileTree, type VivariStudioController } from "../vivari/bridge.ts";
-import { DEFAULT_REPAIR, DEFAULT_SNAPSHOT_HISTORY, type StoreKernel } from "./types.ts";
+import {
+  DEFAULT_REPAIR,
+  DEFAULT_SNAPSHOT_HISTORY,
+  resolveActiveFreeWorkspaceMode,
+  type StoreKernel,
+} from "./types.ts";
 
 const FORBIDDEN_PATH_SEGMENTS = new Set(["", ".", "..", "__proto__", "constructor", "prototype"]);
 
@@ -42,7 +47,14 @@ function createStudioIdeFileAndTerminalActions(api: PlatformApiClient, kernel: S
     if (!workspaceId || !cur.auth.authenticated) {
       return;
     }
-    void api.saveSnapshot(workspaceId, { files }).catch(() => undefined);
+    const freeMode = resolveActiveFreeWorkspaceMode(cur);
+    void api
+      .saveSnapshot(workspaceId, {
+        files,
+        ...(freeMode ? { freeMode } : {}),
+        ...(freeMode === "starter" ? { freeStarter: true } : {}),
+      })
+      .catch(() => undefined);
   };
 
   const createFile = async (rawPath: string, content = ""): Promise<void> => {

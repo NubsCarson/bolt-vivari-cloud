@@ -9,6 +9,7 @@ export {
   QuoteValidationError,
   SYSTEM_OVERHEAD_TOKENS_UPPER_BOUND,
   TOKENS_PER_IMAGE_UPPER_BOUND,
+  ZERO_WIRE_MAX_PRICE,
   calculateCostMicroUsd,
   clampMaxOutputTokensForBudget,
   computeImageVisionTokenUpperBound,

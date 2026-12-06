@@ -23,7 +23,11 @@ import {
   TabsTrigger,
 } from "@repo/ui";
 import type { PlatformSnapshot, PlatformStore } from "../state/platform-store.ts";
-import { isFreeOpenRouterAccount } from "../state/types.ts";
+import {
+  isFreeOpenRouterAccount,
+  isHybridFreeModeAvailable,
+  isRealFreeTierAccount,
+} from "../state/types.ts";
 import { ModelsByokPanel } from "./ModelsByokPanel.tsx";
 
 export interface BillingDialogProps {
@@ -275,6 +279,62 @@ function UsageReceiptsSection({
   );
 }
 
+function RequiresPaidUpgradeAlert({
+  freeByok,
+  hybridFree,
+  managedPaused,
+  puter,
+  onOpenPuterBridge,
+}: {
+  readonly freeByok: boolean;
+  readonly hybridFree: boolean;
+  readonly managedPaused: boolean;
+  readonly puter: PlatformSnapshot["puter"];
+  readonly onOpenPuterBridge: () => void;
+}) {
+  return (
+    <Alert variant="info">
+      <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-1">
+          <p className="font-semibold">
+            {freeByok && !hybridFree
+              ? "Hosted AI requires a paid plan"
+              : "Upgrade for private cloud routing, vision & 50 MB+ storage"}
+          </p>
+          <p className="text-xs">
+            {freeByok && !hybridFree
+              ? "Use Models & BYOK to build in your browser with your own OpenRouter key. Upgrade for hosted AI."
+              : hybridFree
+                ? "Keep building free via Starter turns or Puter ($0 client-side AI), or upgrade to Pro ($20/mo) / Scale ($60/mo) for private cloud routing with zero popups, frontier models, and vision uploads."
+                : "Upgrade to Pro ($20/mo) or Scale ($60/mo) for hosted AI builds. Your workspace history stays available."}
+            {managedPaused && " Managed deployments are currently paused."}
+          </p>
+        </div>
+        {hybridFree && (
+          <div className="flex flex-wrap items-center gap-2">
+            {puter.signedIn ? (
+              <span className="font-mono text-xs text-foreground">
+                Connected to Puter (@{puter.username ?? "active"}) · Unlimited $0 AI
+              </span>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={onOpenPuterBridge}
+                className="h-7 px-2.5 text-xs"
+              >
+                <Sparkles className="size-3" aria-hidden="true" />
+                <span>Continue Free with Puter</span>
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+    </Alert>
+  );
+}
+
 function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
   const billing = snapshot.billing;
   const summary = billing?.summary ?? snapshot.auth.billing;
@@ -284,6 +344,7 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
   const paidActive = isPaidEntitlementActive(summary);
   const managedPaused = snapshot.health?.managedProvisioningEnabled === false;
   const freeByok = isFreeOpenRouterAccount(snapshot);
+  const hybridFree = isHybridFreeModeAvailable(snapshot);
   const requiresPaidUpgrade =
     snapshot.auth.authenticated && !snapshot.auth.isDemo && !paidActive;
   const includedAllowanceCents = requiresPaidUpgrade
@@ -315,19 +376,13 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
   return (
     <div className="flex flex-col gap-5">
       {requiresPaidUpgrade && (
-        <Alert variant="info">
-          <div className="flex flex-col gap-1">
-            <p className="font-semibold">
-              {freeByok ? "Hosted AI requires a paid plan" : "A paid plan is required for hosted builds"}
-            </p>
-            <p className="text-xs">
-              {freeByok
-                ? "Use Models & BYOK to build in your browser with your own OpenRouter key. Upgrade for hosted AI."
-                : "Upgrade to Pro ($20/mo) or Scale ($60/mo) for hosted AI builds. Your workspace history stays available."}
-              {managedPaused && " Managed deployments are currently paused."}
-            </p>
-          </div>
-        </Alert>
+        <RequiresPaidUpgradeAlert
+          freeByok={freeByok}
+          hybridFree={hybridFree}
+          managedPaused={managedPaused}
+          puter={snapshot.puter}
+          onOpenPuterBridge={() => store.openPuterAuthBridge()}
+        />
       )}
 
       {quotaBlocked && (
@@ -425,7 +480,7 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
                   </li>
                   <li className="flex items-center gap-1.5">
                     <Check className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
-                    <span>Up to {def.maxWorkspaces} workspaces</span>
+                    <span>Private cloud routing (zero popups) &amp; Vision image uploads</span>
                   </li>
                   <li className="flex items-center gap-1.5">
                     <Check className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
@@ -433,6 +488,14 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
                       {def.allowedLanes.includes("reasoning")
                         ? "Fast + Frontier Code + Reasoning lane"
                         : "Fast + Frontier Code models"}
+                    </span>
+                  </li>
+                  <li className="flex items-center gap-1.5">
+                    <Check className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
+                    <span>
+                      {tierId === "scale"
+                        ? "250 MB+ cloud storage · Up to 500 workspaces"
+                        : "50 MB+ cloud storage · Up to 50 workspaces"}
                     </span>
                   </li>
                   <li className="flex items-center gap-1.5">
@@ -514,7 +577,12 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
 export function BillingDialog({ snapshot, store }: BillingDialogProps) {
   const open = snapshot.openModal === "billing";
   const freeByok = isFreeOpenRouterAccount(snapshot);
-  const byokEnabled = freeByok || snapshot.health?.byokEnabled !== false;
+  const byokEnabled =
+    freeByok ||
+    isRealFreeTierAccount(snapshot) ||
+    snapshot.health?.byokEnabled !== false;
+  const defaultTab = snapshot.billingTab ?? (freeByok ? "models" : "plans");
+  const tabsKey = `${defaultTab}:${freeByok ? "free" : "paid"}`;
 
   return (
     <NativeDialog
@@ -529,7 +597,7 @@ export function BillingDialog({ snapshot, store }: BillingDialogProps) {
       className="w-[min(94vw,54rem)]"
     >
       {byokEnabled ? (
-        <Tabs key={freeByok ? "free" : "paid"} defaultValue={freeByok ? "models" : "plans"} className="flex flex-col gap-4">
+        <Tabs key={tabsKey} defaultValue={defaultTab} className="flex flex-col gap-4">
           <TabsList className="w-fit">
             <TabsTrigger value="plans">
               <CreditCard className="size-3.5" aria-hidden="true" />
