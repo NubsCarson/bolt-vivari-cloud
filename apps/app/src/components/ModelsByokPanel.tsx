@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { CheckCircle2, KeyRound, Lock, RefreshCw, Server, Trash2 } from "lucide-react";
+import { KeyRound, Lock, LogOut, Sparkles, Trash2 } from "lucide-react";
 import type { ByokProvider } from "@repo/contracts";
-import { Alert, Badge, Button, Card, Input, Separator, Switch } from "@repo/ui";
+import { Badge, Button, Card, Input, Separator, Switch } from "@repo/ui";
 import type { PlatformSnapshot, PlatformStore } from "../state/platform-store.ts";
-import { isFreeOpenRouterAccount } from "../state/types.ts";
+import { isFreeOpenRouterAccount, isHybridFreeModeAvailable } from "../state/types.ts";
 
 export interface ModelsByokPanelProps {
   readonly snapshot: PlatformSnapshot;
@@ -31,11 +31,11 @@ const PROVIDER_META: Readonly<
   },
 };
 
-function ProviderByokRow({
+function ProviderApiKeyRow({
   provider,
   connected,
   accountLabel,
-  byokAllowed,
+  keyAllowed,
   preferred,
   showPreference,
   busy,
@@ -46,7 +46,7 @@ function ProviderByokRow({
   readonly provider: ByokProvider;
   readonly connected: boolean;
   readonly accountLabel: string | null;
-  readonly byokAllowed: boolean;
+  readonly keyAllowed: boolean;
   readonly preferred: boolean;
   readonly showPreference: boolean;
   readonly busy: boolean;
@@ -72,7 +72,7 @@ function ProviderByokRow({
             {showPreference && (
               <label className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
                 <Switch
-                  aria-label={`Prefer ${meta.name} BYOK key for chat`}
+                  aria-label={`Prefer ${meta.name} API key for chat`}
                   checked={preferred}
                   onCheckedChange={onTogglePreferred}
                 />
@@ -82,7 +82,7 @@ function ProviderByokRow({
             <Button
               variant="ghost"
               size="icon"
-              aria-label={`Disconnect ${meta.name} BYOK key`}
+              aria-label={`Remove ${meta.name} API key`}
               disabled={busy}
               onClick={onDelete}
             >
@@ -97,7 +97,7 @@ function ProviderByokRow({
         onSubmit={(event) => {
           event.preventDefault();
           const trimmed = draftKey.trim();
-          if (!trimmed || !byokAllowed) return;
+          if (!trimmed || !keyAllowed) return;
           setDraftKey("");
           onSave(trimmed);
         }}
@@ -109,18 +109,18 @@ function ProviderByokRow({
           aria-label={`${meta.name} API key`}
           placeholder={meta.placeholder}
           value={draftKey}
-          disabled={!byokAllowed || busy}
+          disabled={!keyAllowed || busy}
           onChange={(event) => setDraftKey(event.target.value)}
         />
         <Button
           type="submit"
           variant={connected ? "outline" : "primary"}
           size="sm"
-          disabled={!byokAllowed || draftKey.trim().length === 0 || busy}
+          disabled={!keyAllowed || draftKey.trim().length === 0 || busy}
           loading={busy}
         >
           <KeyRound className="size-3.5" aria-hidden="true" />
-          <span>{connected ? "Replace" : "Save Key"}</span>
+          <span>{connected ? "Replace" : "Save"}</span>
         </Button>
       </form>
     </Card>
@@ -128,63 +128,59 @@ function ProviderByokRow({
 }
 
 export function ModelsByokPanel({ snapshot, store }: ModelsByokPanelProps) {
-  const { health, byok } = snapshot;
+  const { byok, puter } = snapshot;
   const freeByok = isFreeOpenRouterAccount(snapshot);
-  const providers = health?.providers;
+  const hybridFree = isHybridFreeModeAvailable(snapshot);
   const keyProviders = freeByok
     ? byok.providers.filter((entry) => entry.provider === "openrouter")
     : byok.providers;
 
-  const gatewayBadges: ReadonlyArray<{ readonly label: string; readonly live: boolean }> = [
-    { label: "OpenRouter", live: Boolean(providers?.openrouter) },
-    { label: "Anthropic", live: Boolean(providers?.anthropic) },
-    { label: "OpenAI", live: Boolean(providers?.openai) },
-    { label: "Google Gemini", live: Boolean(providers?.gemini) },
-    { label: "Google SSO", live: Boolean(providers?.googleOAuth) },
-    { label: providers?.stripeLive ? "Stripe Live" : "Stripe Sandbox", live: Boolean(providers?.stripeLive) },
-  ];
-
   return (
     <div className="flex flex-col gap-4">
-      {!freeByok && (
+      {hybridFree && (
         <>
           <Card className="gap-3 p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Server className="size-4 text-primary" aria-hidden="true" />
-                <h2 className="text-sm font-semibold text-foreground">Hosted Platform AI Gateway</h2>
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex min-w-0 flex-col gap-1">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="size-4 text-foreground" aria-hidden="true" />
+                  <h2 className="text-sm font-semibold text-foreground">Free unlimited builds</h2>
+                </div>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  Connect a free Puter account to build without limits or an API key.
+                </p>
               </div>
-              <div className="flex items-center gap-2">
-                <Badge variant={health?.demoMode ? "info" : "ok"}>
-                  {health?.demoMode ? "Zero-Key Sandbox Mode" : "Cloud Frontier Live"}
-                </Badge>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label="Refresh provider readiness"
-                  onClick={() => void store.refreshByok()}
-                >
-                  <RefreshCw className="size-3.5" aria-hidden="true" />
-                </Button>
+              <div className="flex shrink-0 items-center gap-2">
+                {puter.signedIn ? (
+                  <>
+                    <Badge variant="ok">@{puter.username ?? "puter"} · Connected</Badge>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={puter.busy}
+                      onClick={() => void store.disconnectPuter()}
+                      className="h-8 gap-1 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                    >
+                      <LogOut className="size-3.5" aria-hidden="true" />
+                      <span>Disconnect</span>
+                    </Button>
+                  </>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    onClick={() => store.openPuterAuthBridge()}
+                    className="h-8 gap-1.5 px-3 text-xs"
+                  >
+                    <Sparkles className="size-3.5" aria-hidden="true" />
+                    <span>Connect Puter</span>
+                  </Button>
+                )}
               </div>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Live server-side readiness from <span className="font-mono">GET /api/health</span>. Keys
-              never leave the server; fast models power context analysis while frontier models power code
-              generation and preview auto-repair.
-            </p>
-            <div className="flex flex-wrap gap-2">
-              {gatewayBadges.map((item) => (
-                <Badge key={item.label} variant={item.live ? "ok" : "secondary"}>
-                  <CheckCircle2 className="size-3" aria-hidden="true" />
-                  <span>
-                    {item.label}: {item.live ? "Live" : "Sandbox"}
-                  </span>
-                </Badge>
-              ))}
             </div>
           </Card>
-
           <Separator />
         </>
       )}
@@ -192,30 +188,28 @@ export function ModelsByokPanel({ snapshot, store }: ModelsByokPanelProps) {
       <section className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Lock className="size-4 text-primary" aria-hidden="true" />
+            <Lock className="size-4 text-muted-foreground" aria-hidden="true" />
             <h2 className="text-sm font-semibold text-foreground">
-              Bring Your Own Key (Encrypted BYOK)
+              Use your own API key (Optional)
             </h2>
           </div>
-          <Badge variant={byok.byokAllowed ? "ok" : "warn"}>
-            {freeByok ? "Free models" : byok.byokAllowed ? "BYOK Enabled" : "Requires Scale Tier"}
-          </Badge>
+          {!byok.byokAllowed && <Badge variant="outline">Scale plan</Badge>}
         </div>
 
-        <Alert variant="info">
+        <p className="text-xs leading-relaxed text-muted-foreground">
           {freeByok
-            ? "Use your own OpenRouter key for free models in the browser studio. OpenRouter rate limits apply. Managed hosting requires a paid plan."
-            : "Provider keys are encrypted at rest and never returned to the browser."}
-        </Alert>
+            ? "Already have an OpenRouter key? Paste it below to use free models with your own account. Your key stays encrypted."
+            : "Paste a provider key below to use your own account. Keys stay encrypted and never return to the browser."}
+        </p>
 
         <div className="grid gap-3">
           {keyProviders.map((entry) => (
-            <ProviderByokRow
+            <ProviderApiKeyRow
               key={entry.provider}
               provider={entry.provider}
               connected={entry.connected}
               accountLabel={entry.accountLabel}
-              byokAllowed={byok.byokAllowed}
+              keyAllowed={byok.byokAllowed}
               preferred={byok.preferredProvider === entry.provider}
               showPreference={!freeByok}
               busy={byok.busy}

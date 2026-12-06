@@ -45,10 +45,10 @@ const LANE_OPTIONS: ReadonlyArray<{
   readonly label: string;
   readonly detail: string;
 }> = [
-  { value: "auto", label: "Auto", detail: "Smart cloud routing" },
-  { value: "fast", label: "Fast", detail: "Quick questions and edits" },
+  { value: "auto", label: "Auto", detail: "Smart routing" },
+  { value: "fast", label: "Fast", detail: "Quick edits" },
   { value: "frontier_code", label: "Frontier", detail: "Build and revise apps" },
-  { value: "reasoning", label: "Reasoning", detail: "Extended thinking (Scale)" },
+  { value: "reasoning", label: "Reasoning", detail: "Deep thinking (Scale)" },
 ];
 
 function laneDisplayName(
@@ -60,8 +60,8 @@ function laneDisplayName(
 ): string {
   if (lane === "free_starter") {
     return freeStarter
-      ? `Free Starter (${freeStarter.remainingToday}/${freeStarter.dailyLimit})`
-      : "Free Starter";
+      ? `Free (${freeStarter.remainingToday}/${freeStarter.dailyLimit})`
+      : "Free";
   }
   if (isPuterPresetId(lane)) {
     return getPuterPreset(lane).shortLabel;
@@ -71,7 +71,7 @@ function laneDisplayName(
       return "Puter Auto";
     }
     if (usingFreeStarter && freeStarter) {
-      return `Free Starter (${freeStarter.remainingToday}/${freeStarter.dailyLimit})`;
+      return `Free (${freeStarter.remainingToday}/${freeStarter.dailyLimit})`;
     }
   }
   return LANE_OPTIONS.find((item) => item.value === lane)?.label ?? "Auto";
@@ -174,7 +174,7 @@ function LanePickerPopover({
           {showFreeSection && (
             <>
               <span className="px-2.5 pt-1 pb-0.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-                Free AI ($0)
+                Free
               </span>
               {freeStarter?.enabled && (
                 <button
@@ -191,14 +191,14 @@ function LanePickerPopover({
                   } disabled:cursor-not-allowed disabled:opacity-45`}
                 >
                   <span className="font-medium">
-                    Free Starter ({freeStarter.remainingToday}/{freeStarter.dailyLimit} left today)
+                    Daily free ({freeStarter.remainingToday}/{freeStarter.dailyLimit} left)
                   </span>
                   <span className="text-muted-foreground">
                     {freeStarter.globalExhausted
-                      ? "Daily shared pool reached"
+                      ? "Daily pool full"
                       : starterAvailable
-                        ? "Instant text & code · Zero popups"
-                        : "Daily starter turns used"}
+                        ? "Text & code · Free"
+                        : "Daily limit reached"}
                   </span>
                 </button>
               )}
@@ -220,11 +220,7 @@ function LanePickerPopover({
                     }`}
                   >
                     <span className="font-medium">{preset.label}</span>
-                    <span className="text-muted-foreground">
-                      {puter?.signedIn
-                        ? preset.description
-                        : "Connect free Puter account · Unlimited"}
-                    </span>
+                    <span className="text-muted-foreground">{preset.description}</span>
                   </button>
                 );
               })}
@@ -238,13 +234,13 @@ function LanePickerPopover({
                   }}
                   className="mt-0.5 rounded-md border border-border/80 bg-background/70 px-2.5 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-accent"
                 >
-                  Connect Puter account (Free) →
+                  Connect Puter (Free) →
                 </button>
               )}
 
               <Separator className="my-1" />
               <span className="px-2.5 pt-0.5 pb-0.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-                Cloud Plans (Pro / Scale)
+                Pro &amp; Scale
               </span>
             </>
           )}
@@ -342,7 +338,7 @@ export function PromptComposer({
     const incoming = Array.from(fileList);
     if (incoming.length === 0) return;
     if (usingFreeStarter) {
-      setAttachmentError("Image uploads require Pro ($20/mo) or BYOK. Free Starter is text & code only.");
+      setAttachmentError("Image uploads require Pro ($20/mo) or your own API key.");
       return;
     }
     setAttachmentError(null);
@@ -497,7 +493,7 @@ export function PromptComposer({
             aria-label="Attach image"
             title={
               usingFreeStarter
-                ? "Image uploads require Pro ($20/mo) or BYOK — Free Starter supports text & code only"
+                ? "Image uploads require Pro ($20/mo) or your own API key"
                 : "Attach screenshot or image"
             }
             disabled={

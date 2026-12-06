@@ -408,9 +408,9 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
           {realFreeUser && snapshot.puter.signedIn && (
             <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-muted-foreground">
               <span className="font-mono text-foreground">
-                Puter Free (@{snapshot.puter.username ?? "connected"})
+                Puter (@{snapshot.puter.username ?? "connected"})
               </span>
-              <span>· $0 client-side AI active</span>
+              <span>· Unlimited free builds</span>
               <button
                 type="button"
                 onClick={() => void store.disconnectPuter()}

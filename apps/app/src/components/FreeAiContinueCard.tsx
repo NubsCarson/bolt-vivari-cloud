@@ -21,14 +21,13 @@ export function FreeAiContinueCard({ snapshot, store, compact = false }: FreeAiC
   const dailyLimit = freeStarter?.dailyLimit ?? 3;
 
   const heading = isPoolExhausted
-    ? "Daily free starter pool reached"
+    ? "Today's free builds are full"
     : isDisabled
-      ? "Choose how to run AI"
-      : `Used ${dailyLimit}/${dailyLimit} free starter turns today`;
+      ? "Choose how to keep building"
+      : `You've used your ${dailyLimit} free builds today`;
 
-  const description = isPoolExhausted
-    ? "Today's shared free starter allowance is full. Keep building free with your Puter account or upgrade to Pro."
-    : "Keep building unlimited apps for $0 with Puter, or upgrade to Pro for private cloud routing, vision uploads, and 50 MB+ storage.";
+  const description =
+    "Connect a free Puter account to keep building with no limits, or upgrade to Pro for smarter models and image uploads.";
 
   return (
     <section
@@ -46,7 +45,7 @@ export function FreeAiContinueCard({ snapshot, store, compact = false }: FreeAiC
         {notice && (
           <button
             type="button"
-            aria-label="Dismiss starter notice"
+            aria-label="Dismiss notice"
             onClick={() => store.dismissStarterNotice()}
             className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
           >
@@ -64,7 +63,7 @@ export function FreeAiContinueCard({ snapshot, store, compact = false }: FreeAiC
           className="h-8 gap-1.5 rounded-lg px-3 text-xs"
         >
           <Sparkles className="size-3.5 shrink-0" aria-hidden="true" />
-          <span>Continue Free with Puter (Unlimited)</span>
+          <span>Continue free with Puter</span>
         </Button>
 
         <Button
@@ -75,7 +74,7 @@ export function FreeAiContinueCard({ snapshot, store, compact = false }: FreeAiC
           className="h-8 gap-1.5 rounded-lg px-3 text-xs"
         >
           <Zap className="size-3.5 shrink-0" aria-hidden="true" />
-          <span>Upgrade to Pro ($20/mo)</span>
+          <span>See plans ($20/mo)</span>
         </Button>
 
         <button
@@ -84,7 +83,7 @@ export function FreeAiContinueCard({ snapshot, store, compact = false }: FreeAiC
           className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs text-muted-foreground underline decoration-border underline-offset-4 transition-colors hover:text-foreground hover:decoration-foreground"
         >
           <KeyRound className="size-3 shrink-0" aria-hidden="true" />
-          <span>Use own OpenRouter :free key</span>
+          <span>Use my own API key</span>
         </button>
       </div>
     </section>

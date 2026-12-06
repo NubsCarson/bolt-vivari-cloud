@@ -133,16 +133,16 @@ export function PuterAuthBridge({
         <div className="flex items-center justify-between gap-3">
           <BridgeWordmark />
           <span className="rounded-md border border-border bg-background/80 px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
-            $0 Free AI
+            Free AI
           </span>
         </div>
 
         <h1 className="mt-6 text-xl font-semibold tracking-tight text-foreground">
-          {connectedUser ? "Puter account connected" : "Continue free with Puter"}
+          {connectedUser ? "Puter connected" : "Continue free with Puter"}
         </h1>
         <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-          Connect your free Puter account for unlimited $0 AI inside Vibecel (runs via Puter&apos;s
-          user-pays free allowance).
+          Sign in with a free Puter account to unlock unlimited free builds in Vibecel — no credit
+          card or API key needed.
         </p>
 
         {errorMessage && (
@@ -217,7 +217,7 @@ export function PuterAuthBridge({
             <ArrowLeft className="size-3.5" aria-hidden="true" />
             <span>Back to Vibecel</span>
           </a>
-          <span className="font-mono text-[11px]">Private browser session</span>
+          <span className="font-mono text-[11px]">Private session</span>
         </div>
       </div>
     </main>

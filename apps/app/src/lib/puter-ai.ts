@@ -67,9 +67,9 @@ export interface PuterModelPreset {
 
 const DEFAULT_PUTER_PRESET: PuterModelPreset = {
   id: "puter_auto",
-  label: "Puter Auto (Free)",
+  label: "Puter Auto",
   shortLabel: "Puter Auto",
-  description: "Smart coding default · Free via Puter",
+  description: "Smart default · Free",
   laneHint: "frontier_code",
   fallbackModels: ["claude-sonnet-4-5", "gpt-5-mini", undefined],
 };
@@ -78,17 +78,17 @@ export const PUTER_MODEL_PRESETS: readonly PuterModelPreset[] = [
   DEFAULT_PUTER_PRESET,
   {
     id: "puter_fast",
-    label: "Puter Fast (Free)",
+    label: "Puter Fast",
     shortLabel: "Puter Fast",
-    description: "Quick edits & chat · Free via Puter",
+    description: "Quick edits · Free",
     laneHint: "fast",
     fallbackModels: ["gpt-5-mini", "gemini-2.5-flash", undefined],
   },
   {
     id: "puter_code",
-    label: "Puter Coding (Free)",
+    label: "Puter Coding",
     shortLabel: "Puter Coding",
-    description: "Strong app builds · Free via Puter",
+    description: "App building · Free",
     laneHint: "frontier_code",
     fallbackModels: ["claude-sonnet-4-5", "deepseek-chat", "gpt-5-mini", undefined],
   },

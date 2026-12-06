@@ -395,7 +395,8 @@ describe("Hybrid Free AI & /auth/puter Bridge", () => {
     });
 
     expect(container.textContent).toContain("<vibecel/>");
-    expect(container.textContent).toContain("Connect your free Puter account");
+    expect(container.textContent).toContain("Continue free with Puter");
+    expect(container.textContent).toContain("no credit card or API key needed");
     const connectBtn = [...container.querySelectorAll("button")].find((btn) =>
       btn.textContent?.includes("Connect Puter Account"),
     );
@@ -456,7 +457,7 @@ describe("Hybrid Free AI & /auth/puter Bridge", () => {
       root.render(<PlatformApp store={store} />);
     });
 
-    expect(container.textContent).toContain("Free Starter (2/3)");
+    expect(container.textContent).toContain("Free (2/3)");
     const attachBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Attach image"]');
     expect(attachBtn?.disabled).toBe(true);
 
@@ -466,7 +467,7 @@ describe("Hybrid Free AI & /auth/puter Bridge", () => {
       ]);
     });
     expect(mock.chatCalls).toHaveLength(0);
-    expect(store.getSnapshot().urgentAlert).toContain("Image attachments require Pro");
+    expect(store.getSnapshot().urgentAlert).toContain("Image uploads require Pro");
 
     await act(async () => {
       await store.sendPrompt("Build a habit tracker", true);
@@ -516,12 +517,13 @@ describe("Hybrid Free AI & /auth/puter Bridge", () => {
 
     expect(exhaustedStore.getSnapshot().openModal).toBeNull();
     expect(exhaustedStore.getSnapshot().starterNotice).toBe("limit_reached");
-    expect(container.textContent).toContain("Continue Free with Puter (Unlimited)");
-    expect(container.textContent).toContain("Upgrade to Pro ($20/mo)");
-    expect(container.textContent).toContain("Use own OpenRouter :free key");
+    expect(container.textContent).toContain("You've used your 3 free builds today");
+    expect(container.textContent).toContain("Continue free with Puter");
+    expect(container.textContent).toContain("See plans ($20/mo)");
+    expect(container.textContent).toContain("Use my own API key");
 
     const puterBtn = [...container.querySelectorAll("button")].find((btn) =>
-      btn.textContent?.includes("Continue Free with Puter (Unlimited)"),
+      btn.textContent?.includes("Continue free with Puter"),
     );
     await act(() => {
       puterBtn?.click();
@@ -529,25 +531,36 @@ describe("Hybrid Free AI & /auth/puter Bridge", () => {
     });
     expect(exhaustedNavs).toEqual(["/auth/puter?returnTo=%2Fw%2Fws-free-1"]);
 
-    const proBtn = [...container.querySelectorAll("button")].find((btn) =>
-      btn.textContent?.includes("Upgrade to Pro ($20/mo)"),
-    );
     await act(() => {
-      proBtn?.click();
+      exhaustedStore.openModal("billing");
       return Promise.resolve();
     });
     expect(exhaustedStore.getSnapshot().openModal).toBe("billing");
-    expect(container.textContent).toContain("Private cloud routing (zero popups)");
-    expect(container.textContent).toContain("50 MB+ cloud storage");
+    const dialogText = container.querySelector("dialog")?.textContent ?? "";
+    expect(dialogText).toContain("Plans & Pricing");
+    expect(dialogText).toContain("Get Pro");
+    expect(dialogText).toContain("Get Scale");
+    expect(dialogText).toContain("Extra credits");
+    expect(dialogText).toContain("Never expire");
+    expect(dialogText).toContain("Want to build for free?");
+    expect(dialogText).not.toContain("NO PAID PLAN");
+    expect(dialogText).not.toContain("Wallet Top-Up");
+    expect(dialogText).not.toContain("floor markup");
+    expect(dialogText).not.toContain("BYOK");
+    expect(dialogText.indexOf("Get Pro")).toBeLessThan(dialogText.indexOf("Extra credits"));
+    expect(dialogText.indexOf("Extra credits")).toBeLessThan(dialogText.indexOf("Want to build for free?"));
 
     const openRouterBtn = [...container.querySelectorAll("button")].find((btn) =>
-      btn.textContent?.includes("Use own OpenRouter :free key"),
+      btn.textContent?.includes("Use my own API key"),
     );
     await act(() => {
       openRouterBtn?.click();
       return Promise.resolve();
     });
     expect(exhaustedStore.getSnapshot().billingTab).toBe("models");
+    expect(container.textContent).toContain("Free unlimited builds");
+    expect(container.textContent).toContain("Use your own API key (Optional)");
+    expect(container.textContent).not.toContain("Hosted Platform AI Gateway");
     expect(container.querySelector('input[aria-label="OpenRouter API key"]')).not.toBeNull();
   });
 
@@ -579,8 +592,8 @@ describe("Hybrid Free AI & /auth/puter Bridge", () => {
       username: "free-dev",
       busy: false,
     });
-    expect(container.textContent).toContain("Puter Free (@free-dev)");
-    expect(container.textContent).not.toContain("Continue Free with Puter (Unlimited)");
+    expect(container.textContent).toContain("Puter (@free-dev)");
+    expect(container.textContent).not.toContain("Continue free with Puter");
 
     await act(async () => {
       await store.sendPrompt("Build a pomodoro app", true);
