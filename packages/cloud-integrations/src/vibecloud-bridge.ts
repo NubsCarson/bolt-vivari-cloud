@@ -1,10 +1,20 @@
 import type {
+  VibeCloudBackendOverview,
+  VibeCloudBackendProvisionResult,
   VibeCloudDeployResult,
   VibeCloudEstimatedMonthlyUsd,
   VibeCloudProbeStatus,
 } from "@repo/contracts";
 import { detectFrameworkFromFiles, sanitizeProjectName } from "./framework.ts";
 import type { FetchLike } from "./types.ts";
+import {
+  buildSandboxBackendProvisionResult,
+  fetchLiveVibeCloudBackendOverview,
+  normalizeBackendOverview,
+  provisionLiveVibeCloudBackend,
+  type FetchVibeCloudBackendOverviewInput,
+  type ProvisionVibeCloudBackendInput,
+} from "./vibecloud-backend.ts";
 
 export const DEFAULT_VIBECLOUD_API_URL = "http://127.0.0.1:4326";
 export const DEFAULT_VIBECLOUD_APP_URL = "http://127.0.0.1:5174";
@@ -21,6 +31,7 @@ export const VIBECLOUD_DEFAULT_ESTIMATE: VibeCloudEstimatedMonthlyUsd = {
 export interface DeployToVibeCloudInput {
   readonly workspaceId: string;
   readonly projectName: string;
+  readonly projectId?: string | null;
   readonly files: Readonly<Record<string, string>>;
   readonly env?: Readonly<Record<string, string>>;
   readonly baseUrl?: string | null;
@@ -227,7 +238,7 @@ function buildSandboxDeployResult(
   const detected = detectFrameworkFromFiles(input.files);
   const fileCount = Object.keys(input.files).length;
   const suffix = String(Date.now()).slice(-6);
-  const projectId = `vc_prj_${slug}`;
+  const projectId = input.projectId?.trim() || `vc_prj_${slug}`;
   const deployId = `vc_dpl_${slug}_${suffix}`;
   const liveUrl = `https://${slug}.preview.vibecloud.example`;
   const dashboardUrl = `${appUrl}/#p/${encodeURIComponent(slug)}/ship`;
@@ -342,25 +353,38 @@ export async function deployToVibeCloud(
     const authedCache = await probeCacheStatus(apiUrl, fetchFn, authHeaders);
     const cacheReady = authedCache.cacheEnabled || probe.cacheEnabled;
     const cacheQuotaGb = authedCache.cacheEnabled ? authedCache.cacheQuotaGb : probe.cacheQuotaGb;
-    const createRes = await fetchFn(`${apiUrl}/api/projects`, {
-      method: "POST",
-      headers: authHeaders,
-      body: JSON.stringify({
-        name: input.projectName,
-        clientName: "vibecel",
-        prompt: `Deployed from vibecel workspace ${input.workspaceId} (${detected.framework}, ${String(fileCount)} files)`,
-        targets: ["web", "pwa"],
-      }),
-      signal: AbortSignal.timeout(VIBECLOUD_DEPLOY_TIMEOUT_MS),
-    });
-    if (!createRes.ok) {
-      throw new Error(`VibeCloud project creation failed with HTTP ${String(createRes.status)}`);
-    }
-    const createdPayload = (await createRes.json()) as VibeCloudProjectCreateResponse;
-    const projectId = createdPayload.project?.id?.trim();
-    const projectSlug = createdPayload.project?.slug?.trim() || sanitizeProjectName(input.projectName);
-    if (!projectId) {
-      throw new Error("VibeCloud project creation returned no project id");
+    const existingProjectId = input.projectId?.trim();
+    let projectId: string;
+    let projectSlug: string;
+    let projectLabel = input.projectName;
+    let reusedExistingProject = false;
+    if (existingProjectId && !existingProjectId.startsWith("vc_prj_")) {
+      projectId = existingProjectId;
+      projectSlug = sanitizeProjectName(input.projectName);
+      reusedExistingProject = true;
+    } else {
+      const createRes = await fetchFn(`${apiUrl}/api/projects`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          name: input.projectName,
+          clientName: "vibecel",
+          prompt: `Deployed from vibecel workspace ${input.workspaceId} (${detected.framework}, ${String(fileCount)} files)`,
+          targets: ["web", "pwa"],
+        }),
+        signal: AbortSignal.timeout(VIBECLOUD_DEPLOY_TIMEOUT_MS),
+      });
+      if (!createRes.ok) {
+        throw new Error(`VibeCloud project creation failed with HTTP ${String(createRes.status)}`);
+      }
+      const createdPayload = (await createRes.json()) as VibeCloudProjectCreateResponse;
+      const createdId = createdPayload.project?.id?.trim();
+      if (!createdId) {
+        throw new Error("VibeCloud project creation returned no project id");
+      }
+      projectId = createdId;
+      projectSlug = createdPayload.project?.slug?.trim() || sanitizeProjectName(input.projectName);
+      projectLabel = createdPayload.project?.name ?? input.projectName;
     }
 
     const pushedEnvCount =
@@ -393,7 +417,9 @@ export async function deployToVibeCloud(
       cacheReady
         ? `Turborepo R2 Remote Cache v8 ready (${String(cacheQuotaGb)} GB org quota)`
         : "VibeCloud build cache active",
-      `Created VibeCloud project "${createdPayload.project?.name ?? input.projectName}" (${projectSlug})`,
+      reusedExistingProject
+        ? `Reused VibeCloud project "${projectLabel}" (${projectId})`
+        : `Created VibeCloud project "${projectLabel}" (${projectSlug})`,
       ...(pushedEnvCount > 0 ? [`Synced ${String(pushedEnvCount)} preview environment variables`] : []),
       `Deployed preview ${deployId} -> ${liveUrl}`,
       `Estimated hosting: ${VIBECLOUD_DEFAULT_ESTIMATE.provider} provider + ${VIBECLOUD_DEFAULT_ESTIMATE.markup} markup (20%) = ${VIBECLOUD_DEFAULT_ESTIMATE.total}/mo · $0.00 browser preview`,
@@ -418,6 +444,73 @@ export async function deployToVibeCloud(
   }
 }
 
+export async function provisionVibeCloudBackend(
+  input: ProvisionVibeCloudBackendInput,
+): Promise<VibeCloudBackendProvisionResult> {
+  const apiUrl = resolveVibeCloudApiUrl(input.baseUrl);
+  const fetchFn = resolveFetch(input.fetchImpl);
+
+  const probe = await probeVibeCloud(apiUrl, fetchFn);
+  if (!probe.reachable) {
+    return buildSandboxBackendProvisionResult(input, apiUrl);
+  }
+
+  try {
+    const authHeaders = await resolveAuthHeaders(apiUrl, input.token, fetchFn);
+    return await provisionLiveVibeCloudBackend({
+      input,
+      apiUrl,
+      authHeaders,
+      fetchFn,
+    });
+  } catch {
+    return buildSandboxBackendProvisionResult(input, apiUrl);
+  }
+}
+
+export async function fetchVibeCloudBackendOverview(
+  input: FetchVibeCloudBackendOverviewInput,
+): Promise<VibeCloudBackendOverview> {
+  const apiUrl = resolveVibeCloudApiUrl(input.baseUrl);
+  const fetchFn = resolveFetch(input.fetchImpl);
+
+  if (input.projectId.startsWith("vc_prj_")) {
+    return normalizeBackendOverview(null, {
+      mode: "sandbox",
+      projectId: input.projectId,
+      apiUrl,
+      provisioned: true,
+    });
+  }
+
+  const probe = await probeVibeCloud(apiUrl, fetchFn);
+  if (!probe.reachable) {
+    return normalizeBackendOverview(null, {
+      mode: "sandbox",
+      projectId: input.projectId,
+      apiUrl,
+      provisioned: true,
+    });
+  }
+
+  try {
+    const authHeaders = await resolveAuthHeaders(apiUrl, input.token, fetchFn);
+    return await fetchLiveVibeCloudBackendOverview({
+      projectId: input.projectId,
+      apiUrl,
+      authHeaders,
+      fetchFn,
+    });
+  } catch {
+    return normalizeBackendOverview(null, {
+      mode: "sandbox",
+      projectId: input.projectId,
+      apiUrl,
+      provisioned: true,
+    });
+  }
+}
+
 export class VibeCloudBridgeAdapter {
   private readonly defaultBaseUrl: string | null | undefined;
   private readonly defaultAppUrl: string | null | undefined;
@@ -438,6 +531,26 @@ export class VibeCloudBridgeAdapter {
       ...input,
       baseUrl: input.baseUrl ?? this.defaultBaseUrl,
       appUrl: input.appUrl ?? this.defaultAppUrl,
+      fetchImpl: input.fetchImpl ?? this.fetchImpl,
+    });
+  }
+
+  async provisionBackend(
+    input: ProvisionVibeCloudBackendInput,
+  ): Promise<VibeCloudBackendProvisionResult> {
+    return await provisionVibeCloudBackend({
+      ...input,
+      baseUrl: input.baseUrl ?? this.defaultBaseUrl,
+      fetchImpl: input.fetchImpl ?? this.fetchImpl,
+    });
+  }
+
+  async getBackendOverview(
+    input: FetchVibeCloudBackendOverviewInput,
+  ): Promise<VibeCloudBackendOverview> {
+    return await fetchVibeCloudBackendOverview({
+      ...input,
+      baseUrl: input.baseUrl ?? this.defaultBaseUrl,
       fetchImpl: input.fetchImpl ?? this.fetchImpl,
     });
   }

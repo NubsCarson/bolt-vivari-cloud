@@ -4,9 +4,10 @@ import type {
   SqlMigrationInput,
   SubscriptionTier,
   TopUpPackId,
+  VibeCloudBackendCapability,
 } from "@repo/contracts";
 import type { PlatformApiClient, VibeCloudConnectInput } from "../api/client.ts";
-import type { StoreKernel } from "./types.ts";
+import { DEFAULT_VIBECLOUD_CAPABILITIES, type StoreKernel } from "./types.ts";
 
 function createBillingActions(api: PlatformApiClient, kernel: StoreKernel) {
   const refreshBilling = async (): Promise<void> => {
@@ -117,6 +118,149 @@ function createBillingActions(api: PlatformApiClient, kernel: StoreKernel) {
   };
 
   return { refreshBilling, checkoutSubscription, checkoutTopUp, openBillingPortal, setMonthlySpendCap };
+}
+
+function createVibeCloudBackendActions(api: PlatformApiClient, kernel: StoreKernel) {
+  const toggleVibeCloudCapability = (capability: VibeCloudBackendCapability): void => {
+    const cur = kernel.getState().cloud;
+    const prev = cur.vibecloud.backendCapabilities;
+    const exists = prev.includes(capability);
+    const next = exists ? prev.filter((item) => item !== capability) : [...prev, capability];
+    kernel.setState({
+      cloud: {
+        ...cur,
+        vibecloud: {
+          ...cur.vibecloud,
+          backendCapabilities: next,
+          backendEnabled: next.length > 0,
+          backendError: null,
+        },
+      },
+    });
+  };
+
+  const setVibeCloudBackendEnabled = (enabled: boolean): void => {
+    const cur = kernel.getState().cloud;
+    const nextCapabilities =
+      enabled && cur.vibecloud.backendCapabilities.length === 0
+        ? DEFAULT_VIBECLOUD_CAPABILITIES
+        : cur.vibecloud.backendCapabilities;
+    kernel.setState({
+      cloud: {
+        ...cur,
+        vibecloud: {
+          ...cur.vibecloud,
+          backendEnabled: enabled,
+          backendCapabilities: nextCapabilities,
+          backendError: null,
+        },
+      },
+    });
+  };
+
+  const provisionVibeCloudBackend = async (projectName?: string): Promise<void> => {
+    if (!api.provisionVibeCloudBackend) return;
+    const snap = kernel.getState();
+    const workspaceId = snap.activeWorkspace?.id ?? "sandbox";
+    const resolvedName = projectName?.trim() || snap.activeWorkspace?.title || "vibecel-app";
+    const capabilities =
+      snap.cloud.vibecloud.backendCapabilities.length > 0
+        ? snap.cloud.vibecloud.backendCapabilities
+        : DEFAULT_VIBECLOUD_CAPABILITIES;
+
+    kernel.setState({
+      cloud: {
+        ...snap.cloud,
+        vibecloud: {
+          ...snap.cloud.vibecloud,
+          backendBusy: true,
+          backendError: null,
+        },
+      },
+    });
+
+    try {
+      const result = await api.provisionVibeCloudBackend({
+        workspaceId,
+        projectName: resolvedName,
+        capabilities,
+      });
+      await kernel.applyEnvToWorkspace(result.envVars);
+      const current = kernel.getState();
+      kernel.setState({
+        cloud: {
+          ...current.cloud,
+          vibecloud: {
+            ...current.cloud.vibecloud,
+            backendEnabled: true,
+            backendCapabilities: result.capabilities,
+            backend: result,
+            backendOverview: result.overview,
+            backendBusy: false,
+            backendError: null,
+          },
+        },
+        announcement: `Provisioned VibeCloud Managed Backend (${result.mode}) and synced ${String(Object.keys(result.envVars).length)} env vars to .env.local.`,
+      });
+    } catch (err) {
+      const current = kernel.getState();
+      const message =
+        err instanceof Error ? err.message : "Failed to provision VibeCloud Managed Backend.";
+      kernel.setState({
+        cloud: {
+          ...current.cloud,
+          vibecloud: {
+            ...current.cloud.vibecloud,
+            backendBusy: false,
+            backendError: message,
+          },
+        },
+      });
+    }
+  };
+
+  const refreshVibeCloudBackendOverview = async (): Promise<void> => {
+    if (!kernel.getState().auth.authenticated || !api.getVibeCloudBackendOverview) return;
+    const workspaceId = kernel.getState().activeWorkspace?.id;
+    if (!workspaceId) return;
+    const cur = kernel.getState().cloud;
+    kernel.setState({
+      cloud: {
+        ...cur,
+        vibecloud: { ...cur.vibecloud, backendBusy: true },
+      },
+    });
+    try {
+      const res = await api.getVibeCloudBackendOverview(workspaceId);
+      const after = kernel.getState().cloud;
+      kernel.setState({
+        cloud: {
+          ...after,
+          vibecloud: {
+            ...after.vibecloud,
+            backendCapabilities: res.backend?.capabilities ?? after.vibecloud.backendCapabilities,
+            backendOverview: res.overview,
+            backendBusy: false,
+          },
+        },
+      });
+    } catch {
+      const after = kernel.getState().cloud;
+      kernel.setState({
+        cloud: {
+          ...after,
+          vibecloud: { ...after.vibecloud, backendBusy: false },
+        },
+      });
+    }
+  };
+
+  return {
+    toggleVibeCloudCapability,
+    setVibeCloudBackendEnabled,
+    provisionVibeCloudBackend,
+    refreshVibeCloudBackendOverview,
+  };
 }
 
 function createVibeCloudActions(
@@ -236,18 +380,30 @@ function createVibeCloudActions(
       const controller = kernel.getStudioController();
       const files = controller ? (await controller.exportSnapshot()).files : kernel.getState().files;
       const binding = kernel.getState().cloud.activeDbBinding;
+      const vcState = kernel.getState().cloud.vibecloud;
+      const shouldProvisionBackend =
+        vcState.backendEnabled && vcState.backendCapabilities.length > 0;
       const env = {
         ...kernel.getState().envVars,
         ...(includeSupabaseEnv ? (binding?.publicEnv ?? {}) : {}),
       };
-      const { result } = await api.deployVibeCloud({
+      const { result, backend } = await api.deployVibeCloud({
         workspaceId,
         projectName,
         files,
         includeSupabaseEnv,
         ...(includeSupabaseEnv && binding ? { supabaseProjectId: binding.projectId } : {}),
+        ...(shouldProvisionBackend
+          ? {
+              provisionBackend: true,
+              backendCapabilities: vcState.backendCapabilities,
+            }
+          : {}),
         env,
       });
+      if (backend?.envVars) {
+        await kernel.applyEnvToWorkspace(backend.envVars);
+      }
       const current = kernel.getState();
       kernel.setState({
         cloud: {
@@ -255,6 +411,14 @@ function createVibeCloudActions(
           vibecloud: {
             ...current.cloud.vibecloud,
             lastDeploy: result,
+            ...(backend
+              ? {
+                  backend,
+                  backendOverview: backend.overview,
+                  backendCapabilities: backend.capabilities,
+                  backendError: null,
+                }
+              : {}),
             deployError: null,
             busy: false,
           },
@@ -492,6 +656,7 @@ function createCloudActions(api: PlatformApiClient, kernel: StoreKernel) {
   };
 
   const vibeCloudActions = createVibeCloudActions(api, kernel, refreshCloud);
+  const vibeCloudBackendActions = createVibeCloudBackendActions(api, kernel);
 
   return {
     refreshCloud,
@@ -504,6 +669,7 @@ function createCloudActions(api: PlatformApiClient, kernel: StoreKernel) {
     disconnectVercel,
     deployToVercel,
     ...vibeCloudActions,
+    ...vibeCloudBackendActions,
   };
 }
 

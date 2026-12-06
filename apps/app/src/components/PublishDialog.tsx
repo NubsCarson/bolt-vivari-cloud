@@ -1,10 +1,14 @@
 import { useState } from "react";
+import type { VibeCloudBackendCapability } from "@repo/contracts";
 import {
+  Check,
   ChevronRight,
   CloudUpload,
   Database,
   ExternalLink,
+  Layers,
   Play,
+  RefreshCw,
   Rocket,
 } from "lucide-react";
 import {
@@ -35,6 +39,20 @@ const DEFAULT_SQL_MIGRATION = `create table if not exists public.items (
   created_at timestamptz not null default now()
 );`;
 
+const MANAGED_BACKEND_PILLS: readonly {
+  readonly id: VibeCloudBackendCapability;
+  readonly label: string;
+}[] = [
+  { id: "db_auth", label: "Database & Auth" },
+  { id: "storage", label: "R2 Storage" },
+  { id: "ai_gateway", label: "AI Gateway · 20%" },
+  { id: "billing", label: "App Checkout" },
+];
+
+function formatUsdCents(cents: number): string {
+  return `$${(cents / 100).toFixed(2)}`;
+}
+
 function defaultProjectSlug(title: string | undefined): string {
   return (
     (title ?? "vibecel-app")
@@ -42,6 +60,150 @@ function defaultProjectSlug(title: string | undefined): string {
       .replace(/[^a-z0-9-]+/g, "-")
       .replace(/^-+|-+$/g, "")
       .slice(0, 32) || "vibecel-app"
+  );
+}
+
+interface VibeCloudManagedBackendCardProps {
+  readonly snapshot: PlatformSnapshot;
+  readonly store: PlatformStore;
+  readonly projectSlug: string;
+}
+
+function VibeCloudManagedBackendCard({
+  snapshot,
+  store,
+  projectSlug,
+}: VibeCloudManagedBackendCardProps) {
+  const vibe = snapshot.cloud.vibecloud;
+  const overview = vibe.backendOverview ?? vibe.backend?.overview ?? null;
+  const isProvisioned = Boolean(vibe.backend || overview?.provisioned);
+  const syncedVarCount = Object.keys(snapshot.envVars).filter((key) =>
+    key.startsWith("VIBECLOUD_"),
+  ).length;
+  const keyHint = vibe.backend?.keyHint ?? overview?.keyHint ?? null;
+
+  return (
+    <section
+      aria-label="Managed Backend"
+      className="flex flex-col gap-3 rounded-xl border border-border bg-card p-3.5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Layers className="size-3.5 text-muted-foreground" aria-hidden="true" />
+          <span className="text-xs font-medium text-foreground">Managed Backend</span>
+          <span className="text-xs text-muted-foreground">
+            {isProvisioned
+              ? `· ${overview?.mode === "live" ? "Live" : "Sandbox"}`
+              : "· Zero external setup"}
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5">
+          {isProvisioned && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={vibe.backendBusy}
+              onClick={() => void store.refreshVibeCloudBackendOverview()}
+              aria-label="Refresh backend overview"
+              className="h-7 px-2 text-xs text-muted-foreground"
+            >
+              <RefreshCw className="size-3" aria-hidden="true" />
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant={isProvisioned ? "outline" : "secondary"}
+            size="sm"
+            loading={vibe.backendBusy}
+            disabled={vibe.backendCapabilities.length === 0}
+            onClick={() => void store.provisionVibeCloudBackend(projectSlug)}
+            className="h-7 px-2.5 text-xs"
+          >
+            {isProvisioned ? (
+              <>
+                <Check className="size-3" aria-hidden="true" />
+                <span>Re-sync Backend</span>
+              </>
+            ) : (
+              <span>Enable Backend</span>
+            )}
+          </Button>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap gap-1.5" role="group" aria-label="Managed Backend capabilities">
+        {MANAGED_BACKEND_PILLS.map((pill) => {
+          const active = vibe.backendCapabilities.includes(pill.id);
+          return (
+            <button
+              key={pill.id}
+              type="button"
+              aria-pressed={active}
+              onClick={() => store.toggleVibeCloudCapability(pill.id)}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                active
+                  ? "border-foreground/30 bg-foreground text-background"
+                  : "border-border bg-background text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <span>{pill.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {vibe.backendError && <Alert variant="destructive">{vibe.backendError}</Alert>}
+
+      {overview && (
+        <div className="flex flex-col gap-2.5 border-t border-border pt-3 text-xs">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <div className="flex flex-col gap-0.5 rounded-lg border border-border bg-background px-2.5 py-2">
+              <span className="text-muted-foreground">Tables</span>
+              <span className="font-mono font-medium text-foreground tabular-nums">
+                {overview.tables.length} · {overview.totalRows} rows
+              </span>
+            </div>
+            <div className="flex flex-col gap-0.5 rounded-lg border border-border bg-background px-2.5 py-2">
+              <span className="text-muted-foreground">Users</span>
+              <span className="font-mono font-medium text-foreground tabular-nums">
+                {overview.userCount} · {overview.storageObjectCount} R2
+              </span>
+            </div>
+            <div className="col-span-2 flex flex-col gap-0.5 rounded-lg border border-border bg-background px-2.5 py-2 sm:col-span-1">
+              <span className="text-muted-foreground">AI Spend</span>
+              <span className="truncate font-mono font-medium text-foreground tabular-nums">
+                {formatUsdCents(overview.aiUsage.providerCents)} +{" "}
+                {formatUsdCents(overview.aiUsage.markupCents)} ={" "}
+                {formatUsdCents(overview.aiUsage.totalCents)}
+              </span>
+            </div>
+            <div className="col-span-2 flex flex-col gap-0.5 rounded-lg border border-border bg-background px-2.5 py-2 sm:col-span-1">
+              <span className="text-muted-foreground">Checkout</span>
+              <span className="font-mono font-medium text-foreground tabular-nums">
+                {overview.billing.plans.length} plans ·{" "}
+                {formatUsdCents(overview.billing.revenueCents)}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-muted-foreground">
+            <span>
+              {syncedVarCount > 0
+                ? `${String(syncedVarCount)} VIBECLOUD_* vars synced to .env.local`
+                : "VIBECLOUD_* env vars ready"}
+            </span>
+            {keyHint && <span>Key {keyHint}</span>}
+          </div>
+        </div>
+      )}
+
+      {!overview && vibe.backendEnabled && vibe.backendCapabilities.length > 0 && (
+        <p className="text-xs text-muted-foreground">
+          Publishing auto-provisions selected capabilities and syncs <span className="font-mono text-foreground">.env.local</span>.
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -97,6 +259,12 @@ function VibeCloudPrimaryTab({ snapshot, store }: PublishDialogProps) {
           </Button>
         </div>
       </div>
+
+      <VibeCloudManagedBackendCard
+        snapshot={snapshot}
+        store={store}
+        projectSlug={projectName.trim() || defaultProjectSlug(activeWorkspace?.title)}
+      />
 
       <details className="group rounded-xl border border-border bg-card px-3.5 py-2.5 text-xs">
         <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-muted-foreground transition-colors hover:text-foreground">

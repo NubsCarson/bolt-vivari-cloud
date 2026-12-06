@@ -21,6 +21,9 @@ import type {
   RepairTurnRequest,
   SqlMigrationInput,
   UpdateContextProfileInput,
+  VibeCloudBackendCapability,
+  VibeCloudBackendOverview,
+  VibeCloudBackendProvisionResult,
   VibeCloudDeployResult,
   VibeCloudProbeStatus,
   Workspace,
@@ -62,6 +65,8 @@ export interface VibeCloudDeployInput {
   readonly files?: Readonly<Record<string, string>>;
   readonly includeSupabaseEnv?: boolean;
   readonly supabaseProjectId?: string;
+  readonly provisionBackend?: boolean;
+  readonly backendCapabilities?: readonly VibeCloudBackendCapability[];
   readonly apiUrl?: string;
   readonly env?: Readonly<Record<string, string>>;
 }
@@ -69,6 +74,34 @@ export interface VibeCloudDeployInput {
 export interface VibeCloudDeployResponse {
   readonly deployment: WorkspaceDeploymentRecord | null;
   readonly result: VibeCloudDeployResult;
+  readonly backend?: VibeCloudBackendProvisionResult | null;
+}
+
+export interface VibeCloudBackendProvisionInput {
+  readonly workspaceId: string;
+  readonly projectName?: string;
+  readonly capabilities?: readonly VibeCloudBackendCapability[];
+  readonly apiUrl?: string;
+}
+
+export interface VibeCloudBackendSummary {
+  readonly mode: "live" | "sandbox";
+  readonly projectId: string;
+  readonly projectSlug: string;
+  readonly keyHint: string;
+  readonly dbUrl: string;
+  readonly authUrl: string;
+  readonly storageUrl: string;
+  readonly aiBaseUrl: string;
+  readonly billingUrl: string;
+  readonly capabilities: readonly VibeCloudBackendCapability[];
+  readonly provisionedAt: number;
+}
+
+export interface VibeCloudBackendOverviewResponse {
+  readonly provisioned: boolean;
+  readonly backend: VibeCloudBackendSummary | null;
+  readonly overview: VibeCloudBackendOverview | null;
 }
 
 export interface ApiHealthResponse {
@@ -173,6 +206,12 @@ export interface PlatformApiClient {
   connectVibeCloud?(input: VibeCloudConnectInput): Promise<VibeCloudConnectResponse>;
   disconnectVibeCloud?(): Promise<void>;
   deployVibeCloud?(input: VibeCloudDeployInput): Promise<VibeCloudDeployResponse>;
+  provisionVibeCloudBackend?(
+    input: VibeCloudBackendProvisionInput,
+  ): Promise<VibeCloudBackendProvisionResult>;
+  getVibeCloudBackendOverview?(
+    workspaceId: string,
+  ): Promise<VibeCloudBackendOverviewResponse>;
 }
 
 async function parseJsonSafe(response: Response): Promise<unknown> {
@@ -330,10 +369,29 @@ function createVibeCloudApiMethods(fetchFn: typeof fetch) {
         return {
           deployment: data.deployment ?? null,
           result: data.result,
+          backend: data.backend ?? null,
         };
       }
-      return { deployment: null, result: data };
+      return { deployment: null, result: data, backend: null };
     },
+    provisionVibeCloudBackend: (
+      input: VibeCloudBackendProvisionInput,
+    ): Promise<VibeCloudBackendProvisionResult> =>
+      requestJson<VibeCloudBackendProvisionResult>(
+        fetchFn,
+        "/api/cloud/vibecloud/backend/provision",
+        {
+          method: "POST",
+          body: JSON.stringify(input),
+        },
+      ),
+    getVibeCloudBackendOverview: (
+      workspaceId: string,
+    ): Promise<VibeCloudBackendOverviewResponse> =>
+      requestJson<VibeCloudBackendOverviewResponse>(
+        fetchFn,
+        `/api/cloud/vibecloud/backend/overview?workspaceId=${encodeURIComponent(workspaceId)}`,
+      ),
   };
 }
 

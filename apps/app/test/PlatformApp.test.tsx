@@ -209,15 +209,81 @@ function makeBillingResponse(
   };
 }
 
+function buildMockBackendResult(
+  projectSlug: string,
+  capabilities: readonly ("db_auth" | "storage" | "ai_gateway" | "billing")[],
+) {
+  const projectId = "proj-vibecloud-1";
+  const base = `http://127.0.0.1:4326/v1/apps/${projectId}`;
+  const appKey = "vc_app_mock_0123456789abcdef0123456789abcdef";
+  const keyHint = "vc_app_moc...cdef";
+  return {
+    mode: "live" as const,
+    projectId,
+    projectSlug,
+    appKey,
+    keyHint,
+    dbUrl: `${base}/db`,
+    authUrl: `${base}/auth`,
+    storageUrl: `${base}/storage`,
+    aiBaseUrl: `${base}/ai`,
+    billingUrl: `${base}/billing`,
+    envVars: {
+      VIBECLOUD_PROJECT_ID: projectId,
+      VIBECLOUD_APP_KEY: appKey,
+      VIBECLOUD_DB_URL: `${base}/db`,
+      VIBECLOUD_AUTH_URL: `${base}/auth`,
+      VIBECLOUD_STORAGE_URL: `${base}/storage`,
+      VIBECLOUD_AI_BASE_URL: `${base}/ai`,
+      VIBECLOUD_BILLING_URL: `${base}/billing`,
+    },
+    capabilities,
+    overview: {
+      mode: "live" as const,
+      projectId,
+      provisioned: true,
+      keyHint,
+      dbUrl: `${base}/db`,
+      authUrl: `${base}/auth`,
+      storageUrl: `${base}/storage`,
+      aiBaseUrl: `${base}/ai`,
+      billingUrl: `${base}/billing`,
+      tables: [{ table: "invoices", rowCount: 12, updatedAt: Date.now() }],
+      totalRows: 12,
+      userCount: 4,
+      storageObjectCount: 2,
+      storageTotalBytes: 2048,
+      aiUsage: {
+        requestCount: 6,
+        ownKeyRequests: 0,
+        promptTokens: 1500,
+        completionTokens: 900,
+        providerCents: 100,
+        markupCents: 20,
+        totalCents: 120,
+      },
+      billing: {
+        plans: [{ slug: "pro", name: "Pro", amountCents: 2900, interval: "month" as const }],
+        checkoutCount: 1,
+        activeEntitlements: 1,
+        revenueCents: 2900,
+      },
+    },
+    provisionedAt: Date.now(),
+  };
+}
+
 function makeMockApi(options?: {
   readonly failChatWith402?: boolean;
   readonly onChatRequest?: (body: ChatTurnRequest) => void;
   readonly onVibeCloudDeploy?: (env: Readonly<Record<string, string>> | undefined) => void;
+  readonly onVibeCloudBackendProvision?: (capabilities: readonly string[]) => void;
 }): PlatformApiClient {
   let authenticated = false;
   let tier: "free" | "pro" | "scale" = "free";
   let credits = 150;
   let monthlySpendCapCents: number | null = null;
+  let provisionedBackend: ReturnType<typeof buildMockBackendResult> | null = null;
   let contextConnected = false;
   let suggestions = makeInitialSuggestions();
   const workspaces: Workspace[] = [];
@@ -643,10 +709,45 @@ function makeMockApi(options?: {
         },
       }),
     disconnectVibeCloud: () => Promise.resolve(),
+    provisionVibeCloudBackend: (input) => {
+      const caps = input.capabilities ?? ["db_auth", "storage", "ai_gateway", "billing"];
+      options?.onVibeCloudBackendProvision?.(caps);
+      provisionedBackend = buildMockBackendResult(input.projectName ?? "vibecel-app", caps);
+      return Promise.resolve(provisionedBackend);
+    },
+    getVibeCloudBackendOverview: () =>
+      Promise.resolve(
+        provisionedBackend
+          ? {
+              provisioned: true,
+              backend: {
+                mode: provisionedBackend.mode,
+                projectId: provisionedBackend.projectId,
+                projectSlug: provisionedBackend.projectSlug,
+                keyHint: provisionedBackend.keyHint,
+                dbUrl: provisionedBackend.dbUrl,
+                authUrl: provisionedBackend.authUrl,
+                storageUrl: provisionedBackend.storageUrl,
+                aiBaseUrl: provisionedBackend.aiBaseUrl,
+                billingUrl: provisionedBackend.billingUrl,
+                capabilities: provisionedBackend.capabilities,
+                provisionedAt: provisionedBackend.provisionedAt,
+              },
+              overview: provisionedBackend.overview,
+            }
+          : { provisioned: false, backend: null, overview: null },
+      ),
     deployVibeCloud: (input) => {
       options?.onVibeCloudDeploy?.(input.env);
+      if (input.provisionBackend) {
+        provisionedBackend = buildMockBackendResult(
+          input.projectName,
+          input.backendCapabilities ?? ["db_auth", "storage", "ai_gateway", "billing"],
+        );
+      }
       return Promise.resolve({
         deployment: null,
+        backend: provisionedBackend,
         result: {
           mode: "live",
           projectId: "proj-vibecloud-1",
@@ -1154,5 +1255,74 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
     expect(store.getSnapshot().openModal).toBe("command");
     expect(container.textContent).toContain("Command palette");
     expect(container.textContent).toContain("Invoice Tracker");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("provisions VibeCloud 4-pack Managed Backend 1-click, injects VIBECLOUD_* into .env.local, and shows live inspector", async () => {
+    let provisionedCaps: readonly string[] = [];
+    const api = makeMockApi({
+      onVibeCloudBackendProvision: (caps) => {
+        provisionedCaps = caps;
+      },
+    });
+    const { store, container, root } = mountApp(api);
+
+    await act(async () => {
+      await store.startDemoMode();
+      root.render(<PlatformApp store={store} />);
+    });
+
+    await act(async () => {
+      await store.sendPrompt("Build a full-stack invoice portal", true);
+      await store.saveEnvVars({ VITE_CUSTOM_FLAG: "enabled" });
+    });
+
+    await act(async () => {
+      store.openModal("publish");
+      await store.refreshCloud();
+    });
+
+    for (const label of [
+      "Managed Backend",
+      "Database & Auth",
+      "R2 Storage",
+      "AI Gateway · 20%",
+      "App Checkout",
+      "Enable Backend",
+    ]) {
+      expect(container.textContent).toContain(label);
+    }
+
+    const enableBtn = [...container.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("Enable Backend"),
+    );
+    expect(enableBtn).toBeDefined();
+
+    await act(async () => {
+      enableBtn?.click();
+      await Promise.resolve();
+    });
+
+    expect(provisionedCaps).toEqual(["db_auth", "storage", "ai_gateway", "billing"]);
+    const snap = store.getSnapshot();
+    expect(snap.envVars.VITE_CUSTOM_FLAG).toBe("enabled");
+    expect(snap.envVars.VIBECLOUD_PROJECT_ID).toBe("proj-vibecloud-1");
+    expect(snap.envVars.VIBECLOUD_DB_URL).toContain("/v1/apps/proj-vibecloud-1/db");
+    expect(snap.envVars.VIBECLOUD_AUTH_URL).toContain("/v1/apps/proj-vibecloud-1/auth");
+    expect(snap.envVars.VIBECLOUD_STORAGE_URL).toContain("/v1/apps/proj-vibecloud-1/storage");
+    expect(snap.envVars.VIBECLOUD_AI_BASE_URL).toContain("/v1/apps/proj-vibecloud-1/ai");
+    expect(snap.envVars.VIBECLOUD_BILLING_URL).toContain("/v1/apps/proj-vibecloud-1/billing");
+    expect(snap.files[".env.local"]).toContain("VIBECLOUD_AI_BASE_URL=");
+    expect(snap.files[".env.local"]).toContain("VITE_CUSTOM_FLAG=enabled");
+
+    expect(container.textContent).toContain("Tables");
+    expect(container.textContent).toContain("1 · 12 rows");
+    expect(container.textContent).toContain("Users");
+    expect(container.textContent).toContain("4 · 2 R2");
+    expect(container.textContent).toContain("AI Spend");
+    expect(container.textContent).toContain("$1.00 + $0.20 = $1.20");
+    expect(container.textContent).toContain("Checkout");
+    expect(container.textContent).toContain("1 plans · $29.00");
+    expect(container.textContent).toContain("7 VIBECLOUD_* vars synced to .env.local");
   });
 });

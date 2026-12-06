@@ -455,7 +455,7 @@ export function createPlatformStore(
     transitionToStudio,
     applyEnvToWorkspace: async (env) => {
       const controller = await ensureStudioController();
-      await controller.setEnvVars(env, { reloadPreview: true });
+      await controller.setEnvVars(env, { replace: false, reloadPreview: true });
       const snap = await controller.exportSnapshot();
       setState({
         files: snap.files,
@@ -571,7 +571,10 @@ export function createPlatformStore(
         void cloudBillingActions.refreshBilling();
         void cloudBillingActions.refreshByok();
       }
-      if (modal === "publish") void cloudBillingActions.refreshCloud();
+      if (modal === "publish") {
+        void cloudBillingActions.refreshCloud();
+        void cloudBillingActions.refreshVibeCloudBackendOverview();
+      }
     },
     clearAlert: () => setState({ urgentAlert: null, quotaBlocked: null }),
     returnHome: () => {

@@ -171,6 +171,7 @@ const chatRequestSchema = z.object({
       files: z.array(z.string().min(1).max(512)).max(500),
       framework: z.string().max(64).optional(),
       supabaseBound: z.boolean().optional(),
+      vibeCloudBackendBound: z.boolean().optional(),
     })
     .optional(),
   preferByokProvider: z.enum(["openrouter", "anthropic", "openai", "gemini"]).optional(),

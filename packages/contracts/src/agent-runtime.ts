@@ -31,6 +31,7 @@ export interface WorkspaceSummaryInput {
   readonly files: readonly string[];
   readonly framework?: string;
   readonly supabaseBound?: boolean;
+  readonly vibeCloudBackendBound?: boolean;
 }
 
 export interface AgentMessage {
