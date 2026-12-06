@@ -10,11 +10,19 @@ export interface ChatHomeProps {
   readonly store: PlatformStore;
 }
 
+const DEFAULT_VIBECLOUD_SITE_URL =
+  "https://vibecloud-app-prod-tbvsnemzlweekrqd.nubsontopgang.workers.dev";
+
 export function ChatHome({ snapshot, store }: ChatHomeProps) {
   const { auth, context, busyContext, busyAuth, busyChat, busyEnhance, selectedLane } = snapshot;
   const tier = auth.billing?.tier ?? "free";
   const activeSuggestions = context.suggestions.filter((item) => item.status === "active").slice(0, 4);
   const firstName = auth.user?.name.split(" ")[0] ?? null;
+  const probedApiUrl = snapshot.cloud.vibecloud.status?.apiUrl;
+  const vibeCloudSiteUrl =
+    typeof probedApiUrl === "string" && probedApiUrl.startsWith("https://")
+      ? probedApiUrl
+      : DEFAULT_VIBECLOUD_SITE_URL;
 
   return (
     <div className="flex flex-1 flex-col">
@@ -210,7 +218,14 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
       <footer className="mx-auto flex w-full max-w-4xl items-center justify-center gap-2 px-4 py-6 text-xs text-muted-foreground">
         <span className="font-mono">vibecel</span>
         <span aria-hidden="true">·</span>
-        <span>Powered by VibeCloud</span>
+        <a
+          href={vibeCloudSiteUrl}
+          target="_blank"
+          rel="noreferrer"
+          className="transition-colors hover:text-foreground"
+        >
+          Powered by VibeCloud
+        </a>
         <span aria-hidden="true">·</span>
         <button
           type="button"
