@@ -16,6 +16,21 @@ import {
 } from "vibestack/alchemy";
 import type { BoltCloudStateDO } from "./apps/api/src/worker.ts";
 
+function loadRepoEnvFiles(repoRoot: string): void {
+  for (const fileName of [".env.local", ".env"]) {
+    const envPath = path.join(repoRoot, fileName);
+    if (fs.existsSync(envPath)) {
+      try {
+        process.loadEnvFile(envPath);
+      } catch {
+        continue;
+      }
+    }
+  }
+}
+
+loadRepoEnvFiles(import.meta.dirname);
+
 const appDir = path.resolve(import.meta.dirname, "apps/app");
 const distDir = path.join(appDir, "dist");
 const workerEntry = path.resolve(import.meta.dirname, "apps/api/src/worker.ts");
@@ -36,6 +51,7 @@ const FORWARDED_ENV_KEYS = [
   "STRIPE_PRICE_SCALE_MONTHLY",
   "STRIPE_PRICE_TOPUP_1000",
   "STRIPE_PRICE_TOPUP_5000",
+  "VIBECLOUD_API_URL",
 ] as const;
 
 function forwardedWorkerEnv(): Record<string, string> {
