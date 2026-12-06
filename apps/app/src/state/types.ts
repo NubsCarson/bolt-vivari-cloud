@@ -4,6 +4,7 @@ import type {
   BuildSuggestion,
   ByokProvider,
   ChatFileAction,
+  ChatIntent,
   ChatMessage,
   ChatShellAction,
   CloudConnectionSummary,
@@ -39,6 +40,7 @@ import type {
   VibeCloudDeployResult,
   VibeCloudProbeStatus,
   ViralInjectionResult,
+  VivariBrowserLogEntry,
   VivariFileNode,
   VivariPreviewState,
   VivariSelectedElement,
@@ -56,7 +58,7 @@ export type ThemePreference = "system" | "light" | "dark";
 export type LaneSelection = "auto" | "free_starter" | PuterPresetId | ModelLane;
 export type StudioTab = "preview" | "code" | "console" | "launch" | "eliza_ceo";
 export type PreviewViewport = "desktop" | "tablet" | "mobile";
-export type ModalKind = "billing" | "privacy" | "publish" | "env" | "command" | null;
+export type ModalKind = "billing" | "privacy" | "publish" | "env" | "command" | "import" | null;
 export type StarterBlockReason = "limit_reached" | "pool_exhausted" | "disabled" | null;
 
 export interface PuterAuthState {
@@ -263,6 +265,10 @@ export interface PlatformSnapshot {
   readonly messages: readonly ChatMessage[];
   readonly streamingDraft: StreamingAssistantDraft | null;
   readonly selectedLane: LaneSelection;
+  readonly chatIntent: ChatIntent;
+  readonly contextFiles: readonly string[];
+  readonly lockedFiles: readonly string[];
+  readonly sidebarOpen: boolean;
   readonly activeTab: StudioTab;
   readonly previewViewport: PreviewViewport;
   readonly files: Readonly<Record<string, string>>;
@@ -270,6 +276,10 @@ export interface PlatformSnapshot {
   readonly fileTree: readonly VivariFileNode[];
   readonly selectedFilePath: string | null;
   readonly terminal: readonly VivariTerminalChunk[];
+  readonly browserLogs: readonly VivariBrowserLogEntry[];
+  readonly runningCommand: string | null;
+  readonly previews: readonly VivariPreviewState[];
+  readonly activePreviewPort: number | null;
   readonly previewState: VivariPreviewState | null;
   readonly activePreviewUrl: string | null;
   readonly inspectorEnabled: boolean;
@@ -318,11 +328,21 @@ export interface PlatformStore {
   readonly updateProfileSummary: (summary: string) => Promise<void>;
   readonly revokeContext: () => Promise<void>;
   readonly setLane: (lane: LaneSelection) => void;
+  readonly setChatIntent: (intent: ChatIntent) => void;
+  readonly addContextFile: (path: string) => void;
+  readonly removeContextFile: (path: string) => void;
+  readonly clearContextFiles: () => void;
+  readonly toggleLockFile: (path: string) => void;
+  readonly toggleSidebar: (open?: boolean) => void;
   readonly setActiveTab: (tab: StudioTab) => void;
   readonly setPreviewViewport: (viewport: PreviewViewport) => void;
+  readonly selectPreviewPort: (port: number) => void;
+  readonly restartDevServer: () => Promise<void>;
+  readonly clearBrowserLogs: () => void;
   readonly selectFile: (path: string) => void;
   readonly updateFileContent: (path: string, content: string) => Promise<void>;
   readonly createFile: (path: string, content?: string) => Promise<void>;
+  readonly renameFile: (oldPath: string, newPath: string) => Promise<void>;
   readonly deleteFile: (path: string) => Promise<void>;
   readonly runTerminalCommand: (command: string) => Promise<void>;
   readonly clearTerminal: () => void;
@@ -333,13 +353,30 @@ export interface PlatformStore {
   readonly openWorkspace: (workspaceId: string) => Promise<void>;
   readonly openWorkspaceTab: (workspaceId: string, tab: StudioTab) => Promise<void>;
   readonly renameWorkspace: (workspaceId: string, title: string) => Promise<void>;
+  readonly pinWorkspace: (workspaceId: string, pinned: boolean) => Promise<void>;
   readonly duplicateWorkspace: (workspaceId: string) => Promise<void>;
   readonly deleteWorkspace: (workspaceId: string) => Promise<void>;
+  readonly createCheckpoint: (label?: string) => Promise<void>;
+  readonly rewindWorkspace: (input: {
+    readonly messageId?: string;
+    readonly snapshotId?: string;
+  }) => Promise<void>;
+  readonly forkWorkspace: (input?: {
+    readonly title?: string;
+    readonly upToMessageId?: string;
+  }) => Promise<void>;
+  readonly importProjectFromGitHub: (repoUrl: string, branch?: string) => Promise<boolean>;
+  readonly importProjectFiles: (
+    title: string,
+    files: Readonly<Record<string, string>>,
+  ) => Promise<boolean>;
+  readonly exportProjectZipById: (workspaceId: string, title?: string) => Promise<void>;
   readonly launchSuggestion: (suggestion: BuildSuggestion) => Promise<void>;
   readonly sendPrompt: (
     prompt: string,
     forceStudio?: boolean,
     attachments?: readonly ImageAttachment[],
+    overrideChatIntent?: ChatIntent,
   ) => Promise<void>;
   readonly enhancePrompt: (prompt: string) => Promise<EnhancePromptResponse | null>;
   readonly stopStreaming: () => void;

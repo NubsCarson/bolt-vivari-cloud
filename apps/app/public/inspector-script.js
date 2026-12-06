@@ -7,6 +7,117 @@
   let inspectorBox = null;
   let inspectorLabel = null;
   let prevCursor = "";
+  let inConsoleHook = false;
+  let lastLogSignature = "";
+  let lastLogAt = 0;
+
+  function serializeWithCycleGuard(value, seen, depth) {
+    if (value === null) return "null";
+    if (value === undefined) return "undefined";
+    const kind = typeof value;
+    if (kind === "string") return value;
+    if (kind === "number" || kind === "boolean") return String(value);
+    if (kind === "bigint") return String(value) + "n";
+    if (kind === "symbol") return String(value);
+    if (kind === "function") return value.name ? "[Function " + value.name + "]" : "[Function]";
+    if (value instanceof Error) {
+      const name = value.name || "Error";
+      return value.message ? name + ": " + value.message : name;
+    }
+    if (kind !== "object") return String(value);
+    if (seen.has(value)) return "[Circular]";
+    if (depth >= 3) return Array.isArray(value) ? "[Array]" : "[Object]";
+    seen.add(value);
+    try {
+      if (Array.isArray(value)) {
+        const items = [];
+        const limit = Math.min(value.length, 20);
+        for (let i = 0; i < limit; i += 1) {
+          try {
+            items.push(serializeWithCycleGuard(value[i], seen, depth + 1));
+          } catch {
+            items.push("[Unreadable]");
+          }
+        }
+        if (value.length > limit) items.push("... +" + String(value.length - limit) + " more");
+        return "[" + items.join(", ") + "]";
+      }
+      const keys = Object.keys(value);
+      const limit = Math.min(keys.length, 20);
+      const pairs = [];
+      for (let i = 0; i < limit; i += 1) {
+        const k = keys[i];
+        try {
+          pairs.push(k + ": " + serializeWithCycleGuard(value[k], seen, depth + 1));
+        } catch {
+          pairs.push(k + ": [Unreadable]");
+        }
+      }
+      if (keys.length > limit) pairs.push("... +" + String(keys.length - limit) + " keys");
+      return "{" + pairs.join(", ") + "}";
+    } catch {
+      return "[Object]";
+    } finally {
+      seen.delete(value);
+    }
+  }
+
+  function safeSerializeValue(value, maxLen) {
+    const cap = maxLen || 600;
+    try {
+      const text = serializeWithCycleGuard(value, new WeakSet(), 0);
+      return text.length > cap ? text.slice(0, cap - 1) + "…" : text;
+    } catch {
+      return "[Unserializable]";
+    }
+  }
+
+  function formatConsoleArgs(args) {
+    const out = [];
+    const limit = Math.min(args.length, 12);
+    for (let i = 0; i < limit; i += 1) {
+      out.push(safeSerializeValue(args[i], 600));
+    }
+    const joined = out.join(" ").trim();
+    return joined.length > 1600 ? joined.slice(0, 1599) + "…" : joined;
+  }
+
+  function sanitizeRequestUrl(raw) {
+    const str = String(raw || "").trim();
+    if (!str) return "";
+    try {
+      const base = win.location && win.location.href ? win.location.href : "http://localhost";
+      const parsed = new win.URL(str, base);
+      parsed.username = "";
+      parsed.password = "";
+      return parsed.href.slice(0, 500);
+    } catch {
+      return str.slice(0, 500);
+    }
+  }
+
+  function emitConsoleLog(level, message, meta) {
+    const text = String(message || "").trim().slice(0, 1600);
+    if (!text) return;
+    const now = Date.now();
+    const url = meta && typeof meta.url === "string" && meta.url ? meta.url.slice(0, 500) : undefined;
+    const status = meta && typeof meta.status === "number" && Number.isInteger(meta.status) ? meta.status : undefined;
+    const sig = level + "|" + text + "|" + (url || "") + "|" + (status === undefined ? "" : String(status));
+    if (sig === lastLogSignature && now - lastLogAt <= 500) {
+      return;
+    }
+    lastLogSignature = sig;
+    lastLogAt = now;
+    const payload = {
+      type: "BOLT_PREVIEW_CONSOLE",
+      level,
+      message: text,
+      timestamp: now,
+    };
+    if (url !== undefined) payload.url = url;
+    if (status !== undefined) payload.status = status;
+    postToParent(payload);
+  }
 
   function recordError(message) {
     const normalized = String(message || "").slice(0, 1600);
@@ -261,6 +372,86 @@
     const stack = reason && typeof reason === "object" && "stack" in reason ? String(reason.stack) : undefined;
     reportError(String(message || "Unhandled promise rejection"), stack);
   });
+
+  const con = win["console"];
+  if (con && typeof con === "object") {
+    for (const level of ["warn", "error"]) {
+      const original = con[level];
+      if (typeof original === "function") {
+        try {
+          con[level] = function () {
+            const args = Array.prototype.slice.call(arguments);
+            if (!inConsoleHook) {
+              inConsoleHook = true;
+              try {
+                const formatted = formatConsoleArgs(args);
+                if (formatted) {
+                  emitConsoleLog(level, formatted);
+                }
+              } catch {
+                void 0;
+              } finally {
+                inConsoleHook = false;
+              }
+            }
+            return original.apply(this, args);
+          };
+        } catch {
+          void 0;
+        }
+      }
+    }
+  }
+
+  if (typeof win.fetch === "function") {
+    const originalFetch = win.fetch.bind(win);
+    try {
+      win.fetch = function (input, init) {
+        let rawUrl = "";
+        let method = "GET";
+        try {
+          if (typeof input === "string") {
+            rawUrl = input;
+          } else if (input && typeof input === "object" && "url" in input) {
+            rawUrl = String(input.url || "");
+            if ("method" in input && input.method) method = String(input.method).toUpperCase();
+          } else if (input != null) {
+            rawUrl = String(input);
+          }
+          if (init && typeof init === "object" && init.method) {
+            method = String(init.method).toUpperCase();
+          }
+        } catch {
+          rawUrl = "";
+        }
+        const safeUrl = sanitizeRequestUrl(rawUrl);
+        return originalFetch(input, init).then(
+          (response) => {
+            if (response && typeof response.status === "number" && response.status >= 400) {
+              const statusText = response.statusText ? " " + String(response.statusText) : "";
+              emitConsoleLog(
+                "network",
+                method + " " + (safeUrl || "request") + " -> " + String(response.status) + statusText,
+                { url: safeUrl, status: response.status },
+              );
+            }
+            return response;
+          },
+          (error) => {
+            const detail = safeSerializeValue(error, 300);
+            emitConsoleLog(
+              "network",
+              method + " " + (safeUrl || "request") + " failed: " + detail,
+              { url: safeUrl },
+            );
+            throw error;
+          },
+        );
+      };
+    } catch {
+      void 0;
+    }
+  }
 
   win.addEventListener("message", (event) => {
     if (event.source !== win.parent || !event.data || typeof event.data !== "object") return;

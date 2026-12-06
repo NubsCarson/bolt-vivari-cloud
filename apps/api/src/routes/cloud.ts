@@ -66,7 +66,12 @@ const CLOUD_PAID_MUTATION_POST_PATHS = new Set([
   "/api/cloud/vibecloud/deploy",
   "/api/cloud/vibecloud/backend/provision",
   "/api/cloud/byok",
+  "/api/cloud/eliza/provision",
+]);
+
+const USER_OWNED_CLOUD_MUTATION_POST_PATHS = new Set([
   "/api/cloud/github/connect",
+  "/api/cloud/github/disconnect",
   "/api/cloud/github/push",
   "/api/cloud/supabase/connect",
   "/api/cloud/supabase/projects",
@@ -74,15 +79,11 @@ const CLOUD_PAID_MUTATION_POST_PATHS = new Set([
   "/api/cloud/supabase/migrations/apply",
   "/api/cloud/vercel/connect",
   "/api/cloud/vercel/deploy",
-  "/api/cloud/eliza/provision",
 ]);
 
 const MANAGED_PROVISIONING_POST_PATHS = new Set([
   "/api/cloud/vibecloud/deploy",
   "/api/cloud/vibecloud/backend/provision",
-  "/api/cloud/supabase/projects",
-  "/api/cloud/vercel/deploy",
-  "/api/cloud/github/push",
   "/api/cloud/eliza/provision",
 ]);
 
@@ -245,6 +246,20 @@ async function checkCloudMutationGates(
   session: AuthenticatedSession,
 ): Promise<Response | null> {
   const isByokWrite = pathname === "/api/cloud/byok" && (method === "POST" || method === "PUT");
+  const isUserOwnedWrite = method === "POST" && USER_OWNED_CLOUD_MUTATION_POST_PATHS.has(pathname);
+  if (isUserOwnedWrite && !session.user.isDemo && ctx.getCreditSummary) {
+    const summary = await ctx.getCreditSummary(session.user.id, { isDemo: false });
+    if (summary.disputeFrozen === true) {
+      return jsonResponse(
+        {
+          error: "Account billing is frozen due to an open payment dispute.",
+          code: "ACCOUNT_DISPUTE_FROZEN",
+        },
+        402,
+      );
+    }
+    return null;
+  }
   if (isByokWrite && isFreeOpenRouterSession(ctx, session)) return null;
   const requiresPaid = (method === "POST" && CLOUD_PAID_MUTATION_POST_PATHS.has(pathname)) || isByokWrite;
   if (requiresPaid && !session.user.isDemo) {
@@ -255,6 +270,15 @@ async function checkCloudMutationGates(
       );
     }
     const summary = await ctx.getCreditSummary(session.user.id, { isDemo: false });
+    if (summary.disputeFrozen === true) {
+      return jsonResponse(
+        {
+          error: "Account billing is frozen due to an open payment dispute.",
+          code: "ACCOUNT_DISPUTE_FROZEN",
+        },
+        402,
+      );
+    }
     if (summary.paidEntitlementActive !== true) {
       return jsonResponse(
         { error: PAID_PLAN_REQUIRED_ERROR, code: "PAID_PLAN_REQUIRED" },
@@ -464,29 +488,6 @@ function shouldUseDemoAdapter(
   return false;
 }
 
-function checkLivePlanGate(
-  ctx: ResolvedCloudContext,
-  session: AuthenticatedSession,
-  usingDemo: boolean,
-): Response | null {
-  if (usingDemo || session.user.isDemo) {
-    return null;
-  }
-  const tier = ctx.resolveUserTier(session.user.id);
-  if (!TIER_DEFINITIONS[tier].allowCloudDeploy) {
-    return jsonResponse(
-      {
-        code: "UPGRADE_REQUIRED",
-        error: `Cloud deployment requires Pro or Scale plan (current tier: ${TIER_DEFINITIONS[tier].displayName}).`,
-        tier,
-        requiredTier: "pro",
-      },
-      403,
-    );
-  }
-  return null;
-}
-
 function mapCloudErrorResponse(error: unknown): Response {
   if (isElizaCloudComingSoonError(error)) {
     return jsonResponse(
@@ -640,7 +641,9 @@ async function handleSupabaseConnect(
     return jsonResponse({ error: "Invalid Supabase connection payload" }, 400);
   }
   const userId = session.user.id;
-  const useDemo = parsed.data.demo === true || (!parsed.data.token && session.user.isDemo);
+  const useDemo =
+    (ctx.allowDemoMode || session.user.isDemo) &&
+    (parsed.data.demo === true || (!parsed.data.token && session.user.isDemo));
   if (useDemo) {
     const encrypted = ctx.cipher.encrypt(
       JSON.stringify({ accessToken: "demo_supabase_sandbox" }),
@@ -710,11 +713,6 @@ async function handleSupabaseProjects(
   if (method === "GET") {
     const projects = await adapter.listDatabases(userId);
     return jsonResponse({ provider: adapter.id, projects }, 200);
-  }
-
-  const gateError = checkLivePlanGate(ctx, session, useDemo);
-  if (gateError) {
-    return gateError;
   }
 
   const raw = await readJsonBody(request);
@@ -875,7 +873,9 @@ async function handleVercelConnect(
     return jsonResponse({ error: "Invalid Vercel connection payload" }, 400);
   }
   const userId = session.user.id;
-  const useDemo = parsed.data.demo === true || (!parsed.data.token && session.user.isDemo);
+  const useDemo =
+    (ctx.allowDemoMode || session.user.isDemo) &&
+    (parsed.data.demo === true || (!parsed.data.token && session.user.isDemo));
   if (useDemo) {
     const encrypted = ctx.cipher.encrypt(
       JSON.stringify({ accessToken: "demo_vercel_sandbox" }),
@@ -942,10 +942,6 @@ async function handleVercelDeploy(
 
   const vercelConn = ctx.repos.cloudConnections.getByUserAndProvider(userId, "vercel");
   const useDemo = shouldUseDemoAdapter(session, vercelConn);
-  const gateError = checkLivePlanGate(ctx, session, useDemo);
-  if (gateError) {
-    return gateError;
-  }
 
   let files: Readonly<Record<string, string>> | undefined = parsed.data.files;
   if (!files || Object.keys(files).length === 0) {
@@ -1548,6 +1544,7 @@ export function createCloudRoutes(deps: CloudRouteDeps): CloudRoutesHandler {
       deps.supabaseVercelAdapter ??
       createSupabaseVercelAdapter({
         resolveToken: createDefaultTokenResolver(deps.repos, deps.cipher),
+        ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
       }),
     demoAdapter: deps.demoAdapter ?? createDemoCloudAdapter(),
     elizaAdapter: deps.elizaAdapter ?? createElizaCloudAdapterStub(),

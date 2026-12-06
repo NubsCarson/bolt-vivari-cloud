@@ -1,12 +1,44 @@
+import type { FreeWorkspaceMode, Workspace } from "@repo/contracts";
 import type { PlatformApiClient } from "../api/client.ts";
+import { loadLockedFiles, saveLockedFiles } from "../lib/project-import.ts";
 import { buildLocalFileTree, type VivariStudioController } from "../vivari/bridge.ts";
 import {
   DEFAULT_REPAIR,
   DEFAULT_SNAPSHOT_HISTORY,
+  isRealFreeTierAccount,
   resolveActiveFreeWorkspaceMode,
+  type PlatformSnapshot,
   type StoreKernel,
   type StudioTab,
 } from "./types.ts";
+
+function sortWorkspaces(list: readonly Workspace[]): Workspace[] {
+  return [...list].sort((a, b) => {
+    const aPin = a.pinned ? 1 : 0;
+    const bPin = b.pinned ? 1 : 0;
+    if (aPin !== bPin) return bPin - aPin;
+    return b.updatedAt - a.updatedAt;
+  });
+}
+
+function resolveFreeWriteMode(state: PlatformSnapshot): FreeWorkspaceMode | undefined {
+  const active = resolveActiveFreeWorkspaceMode(state);
+  if (active) return active;
+  return isRealFreeTierAccount(state) ? "puter" : undefined;
+}
+
+function triggerZipDownload(bytes: Uint8Array, title: string | undefined): void {
+  if (typeof document === "undefined" || typeof URL === "undefined") return;
+  const buffer = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(buffer).set(bytes);
+  const blob = new Blob([buffer], { type: "application/zip" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `${(title ?? "vibecel-app").toLowerCase().replace(/[^a-z0-9-]+/g, "-")}.zip`;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
 
 const FORBIDDEN_PATH_SEGMENTS = new Set(["", ".", "..", "__proto__", "constructor", "prototype"]);
 
@@ -148,7 +180,50 @@ function createStudioIdeFileAndTerminalActions(api: PlatformApiClient, kernel: S
     }
   };
 
-  return { createFile, deleteFile, runTerminalCommand };
+  const renameFile = async (rawOldPath: string, rawNewPath: string): Promise<void> => {
+    const oldPath = sanitizeWorkspaceFilePath(rawOldPath);
+    const newPath = sanitizeWorkspaceFilePath(rawNewPath);
+    if (!oldPath || !newPath || oldPath === newPath) {
+      kernel.setState({ urgentAlert: "Enter a valid relative destination file path." });
+      return;
+    }
+    const cur = kernel.getState();
+    if (cur.lockedFiles.includes(oldPath)) {
+      kernel.setState({ urgentAlert: `Unlock ${oldPath} before renaming.` });
+      return;
+    }
+    const content = cur.files[oldPath];
+    if (content === undefined) return;
+    try {
+      const controller = await kernel.ensureStudioController();
+      await controller.writeFile(newPath, content);
+      await controller.deleteFile(oldPath);
+      const nextFiles: Record<string, string> = { ...kernel.getState().files };
+      delete nextFiles[oldPath];
+      nextFiles[newPath] = content;
+      const nextLocked = kernel
+        .getState()
+        .lockedFiles.map((item) => (item === oldPath ? newPath : item));
+      const wsId = kernel.getState().activeWorkspace?.id;
+      if (wsId) saveLockedFiles(wsId, nextLocked);
+      controller.selectFile(newPath);
+      kernel.setState({
+        files: nextFiles,
+        fileTree: buildLocalFileTree(nextFiles),
+        selectedFilePath: newPath,
+        lockedFiles: nextLocked,
+        urgentAlert: null,
+        announcement: `Renamed ${oldPath} to ${newPath}.`,
+      });
+      persistWorkspaceFiles(nextFiles);
+    } catch (err) {
+      kernel.setState({
+        urgentAlert: err instanceof Error ? err.message : `Failed to rename ${oldPath}.`,
+      });
+    }
+  };
+
+  return { createFile, renameFile, deleteFile, runTerminalCommand };
 }
 
 function resolveDevServerCommand(files: Readonly<Record<string, string>>): string | null {
@@ -266,7 +341,309 @@ function createWorkspaceCrudActions(
     }
   };
 
-  return { renameWorkspace, duplicateWorkspace, deleteWorkspace };
+  const pinWorkspace = async (workspaceId: string, pinned: boolean): Promise<void> => {
+    const prev = kernel.getState().workspaces;
+    const optimistic = sortWorkspaces(
+      prev.map((item) => (item.id === workspaceId ? { ...item, pinned } : item)),
+    );
+    const active = kernel.getState().activeWorkspace;
+    kernel.setState({
+      workspaces: optimistic,
+      activeWorkspace: active?.id === workspaceId ? { ...active, pinned } : active,
+    });
+    if (!api.pinWorkspace) return;
+    try {
+      const updated = await api.pinWorkspace(workspaceId, pinned);
+      const cur = kernel.getState();
+      kernel.setState({
+        workspaces: sortWorkspaces(
+          cur.workspaces.map((item) => (item.id === updated.id ? updated : item)),
+        ),
+        activeWorkspace:
+          cur.activeWorkspace?.id === updated.id ? updated : cur.activeWorkspace,
+        announcement: pinned ? `Pinned ${updated.title}.` : `Unpinned ${updated.title}.`,
+      });
+    } catch (err) {
+      kernel.setState({
+        workspaces: prev,
+        urgentAlert: err instanceof Error ? err.message : "Could not update pin state.",
+      });
+    }
+  };
+
+  return { renameWorkspace, pinWorkspace, duplicateWorkspace, deleteWorkspace };
+}
+
+function createHistoryActions(
+  api: PlatformApiClient,
+  kernel: StoreKernel,
+  openWorkspace: (workspaceId: string) => Promise<void>,
+  ensurePreview: (
+    controller: VivariStudioController,
+    workspaceId: string,
+    files: Readonly<Record<string, string>>,
+  ) => Promise<void>,
+) {
+  const createCheckpoint = async (rawLabel?: string): Promise<void> => {
+    const state = kernel.getState();
+    const workspaceId = state.activeWorkspace?.id;
+    if (!workspaceId || !api.createCheckpoint) return;
+    try {
+      const controller = kernel.getStudioController();
+      const exported = controller ? await controller.exportSnapshot() : { files: state.files };
+      const freeMode = resolveFreeWriteMode(state);
+      const label = rawLabel?.trim();
+      const res = await api.createCheckpoint(workspaceId, {
+        ...(label ? { label } : {}),
+        files: exported.files,
+        ...(freeMode ? { freeMode } : {}),
+        ...(freeMode === "starter" ? { freeStarter: true } : {}),
+      });
+      const cur = kernel.getState();
+      const others = cur.snapshotHistory.snapshots
+        .filter((item) => item.id !== res.snapshot.id)
+        .map((item) => ({ ...item, isLatest: false }));
+      kernel.setState({
+        activeWorkspace: cur.activeWorkspace
+          ? { ...cur.activeWorkspace, lastSnapshotId: res.snapshot.id }
+          : cur.activeWorkspace,
+        snapshotHistory: {
+          ...cur.snapshotHistory,
+          snapshots: [{ ...res.snapshot, isLatest: true }, ...others],
+        },
+        urgentAlert: null,
+        announcement: `Saved checkpoint ${res.snapshot.label}.`,
+      });
+    } catch (err) {
+      kernel.setState({
+        urgentAlert: err instanceof Error ? err.message : "Could not save checkpoint.",
+      });
+    }
+  };
+
+  const rewindWorkspace = async (input: {
+    readonly messageId?: string;
+    readonly snapshotId?: string;
+  }): Promise<void> => {
+    const state = kernel.getState();
+    const workspaceId = state.activeWorkspace?.id;
+    if (!workspaceId || !api.rewindWorkspace) return;
+    kernel.setState({
+      snapshotHistory: { ...state.snapshotHistory, restoring: true },
+      urgentAlert: null,
+    });
+    try {
+      const res = await api.rewindWorkspace(workspaceId, input);
+      const controller = await kernel.ensureStudioController();
+      let nextFiles = kernel.getState().files;
+      if (res.files) {
+        await controller.restoreSnapshot(res.files, { preserveEnvVars: true, reloadPreview: true });
+        nextFiles = (await controller.exportSnapshot()).files;
+      }
+      const fallbackSnapshots = res.snapshot ? [res.snapshot] : kernel.getState().snapshotHistory.snapshots;
+      const nextList = api.listSnapshots
+        ? (await api.listSnapshots(workspaceId).catch(() => null))?.snapshots ?? fallbackSnapshots
+        : fallbackSnapshots;
+      kernel.setState({
+        activeWorkspace: res.workspace,
+        messages: res.messages,
+        files: nextFiles,
+        envVars: controller.getEnvVars(),
+        fileTree: buildLocalFileTree(nextFiles),
+        selectedFilePath: Object.keys(nextFiles)[0] ?? null,
+        snapshotHistory: {
+          snapshots: nextList,
+          selectedDetail: null,
+          loadingList: false,
+          loadingDetail: false,
+          restoring: false,
+        },
+        announcement: res.snapshot
+          ? `Rewound project to ${res.snapshot.label}.`
+          : "Rewound project chat history.",
+      });
+      if (res.files) {
+        await ensurePreview(controller, workspaceId, nextFiles);
+      }
+    } catch (err) {
+      kernel.setState({
+        snapshotHistory: { ...kernel.getState().snapshotHistory, restoring: false },
+        urgentAlert: err instanceof Error ? err.message : "Could not rewind project.",
+      });
+    }
+  };
+
+  const forkWorkspace = async (input?: {
+    readonly title?: string;
+    readonly upToMessageId?: string;
+  }): Promise<void> => {
+    const state = kernel.getState();
+    const workspaceId = state.activeWorkspace?.id;
+    if (!workspaceId || !api.forkWorkspace) return;
+    try {
+      const freeMode = resolveFreeWriteMode(state);
+      const res = await api.forkWorkspace(workspaceId, {
+        ...(input?.title ? { title: input.title } : {}),
+        ...(input?.upToMessageId ? { upToMessageId: input.upToMessageId } : {}),
+        ...(freeMode ? { freeMode } : {}),
+        ...(freeMode === "starter" ? { freeStarter: true } : {}),
+      });
+      const cur = kernel.getState();
+      kernel.setState({
+        workspaces: sortWorkspaces([
+          res.workspace,
+          ...cur.workspaces.filter((item) => item.id !== res.workspace.id),
+        ]),
+        urgentAlert: null,
+        announcement: `Forked project as ${res.workspace.title}.`,
+      });
+      await openWorkspace(res.workspace.id);
+    } catch (err) {
+      kernel.setState({
+        urgentAlert: err instanceof Error ? err.message : "Could not fork project.",
+      });
+    }
+  };
+
+  return { createCheckpoint, rewindWorkspace, forkWorkspace };
+}
+
+function createImportExportActions(
+  api: PlatformApiClient,
+  kernel: StoreKernel,
+  ensurePreview: (
+    controller: VivariStudioController,
+    workspaceId: string,
+    files: Readonly<Record<string, string>>,
+  ) => Promise<void>,
+) {
+  const importProjectFiles = async (
+    title: string,
+    files: Readonly<Record<string, string>>,
+  ): Promise<boolean> => {
+    if (Object.keys(files).length === 0) {
+      kernel.setState({ urgentAlert: "No supported text files were found to import." });
+      return false;
+    }
+    try {
+      if (!kernel.getState().auth.authenticated) {
+        if (kernel.getState().health?.allowDemoMode === false) {
+          await kernel.startGoogleAuth("signin");
+          return false;
+        }
+        await kernel.startDemoMode();
+      }
+      if (!kernel.getState().auth.authenticated) return false;
+      const cur = kernel.getState();
+      const freeMode = resolveFreeWriteMode(cur);
+      const cleanTitle = title.trim().slice(0, 60) || "Imported Project";
+      const workspace = await api.createWorkspace({
+        title: cleanTitle,
+        mode: "studio",
+        ...(freeMode ? { freeMode } : {}),
+        ...(freeMode === "starter" ? { freeStarter: true } : {}),
+      });
+      await api.saveSnapshot(workspace.id, {
+        files,
+        ...(freeMode ? { freeMode } : {}),
+        ...(freeMode === "starter" ? { freeStarter: true } : {}),
+      });
+      const latestState = kernel.getState();
+      kernel.setState({
+        workspaces: sortWorkspaces([
+          workspace,
+          ...latestState.workspaces.filter((item) => item.id !== workspace.id),
+        ]),
+        activeWorkspace: workspace,
+        messages: [],
+        files,
+        fileTree: buildLocalFileTree(files),
+        selectedFilePath: Object.keys(files)[0] ?? null,
+        lockedFiles: [],
+        contextFiles: [],
+        openModal: null,
+        urgentAlert: null,
+        announcement: `Imported ${cleanTitle} (${Object.keys(files).length} files).`,
+      });
+      kernel.transitionToStudio(workspace.id, "STUDIO_BOOTING");
+      const controller = await kernel.ensureStudioController();
+      await controller.mountFiles(files, { replace: true, reloadPreview: true });
+      kernel.setState({ viewState: "STUDIO_READY" });
+      await ensurePreview(controller, workspace.id, files);
+      return true;
+    } catch (err) {
+      kernel.setState({
+        urgentAlert: err instanceof Error ? err.message : "Could not import project.",
+      });
+      return false;
+    }
+  };
+
+  const importProjectFromGitHub = async (repoUrl: string, branch?: string): Promise<boolean> => {
+    const cleanUrl = repoUrl.trim();
+    if (!cleanUrl || !api.importGitHubRepo) {
+      kernel.setState({ urgentAlert: "Enter a public GitHub repository URL or owner/repo." });
+      return false;
+    }
+    try {
+      const res = await api.importGitHubRepo({
+        repoUrl: cleanUrl,
+        ...(branch?.trim() ? { branch: branch.trim() } : {}),
+      });
+      return await importProjectFiles(res.title, res.files);
+    } catch (err) {
+      kernel.setState({
+        urgentAlert: err instanceof Error ? err.message : "Could not import GitHub repository.",
+      });
+      return false;
+    }
+  };
+
+  const exportProjectZipById = async (workspaceId: string, title?: string): Promise<void> => {
+    try {
+      const cur = kernel.getState();
+      let files: Readonly<Record<string, string>> | null = null;
+      if (cur.activeWorkspace?.id === workspaceId && Object.keys(cur.files).length > 0) {
+        files = cur.files;
+      } else {
+        const latest = await api.getLatestSnapshot(workspaceId);
+        files = latest?.files ?? null;
+      }
+      if (!files || Object.keys(files).length === 0) {
+        kernel.setState({ urgentAlert: "No saved files to download for this project yet." });
+        return;
+      }
+      const { buildZipArchive } = await import("@repo/vivari-studio");
+      const bytes = buildZipArchive(files);
+      triggerZipDownload(bytes, title ?? cur.workspaces.find((w) => w.id === workspaceId)?.title);
+    } catch (err) {
+      kernel.setState({
+        urgentAlert: err instanceof Error ? err.message : "Could not download project ZIP.",
+      });
+    }
+  };
+
+  const restartDevServer = async (): Promise<void> => {
+    const state = kernel.getState();
+    try {
+      const controller = await kernel.ensureStudioController();
+      const devCommand = resolveDevServerCommand(state.files);
+      kernel.setState({ announcement: "Restarting dev server..." });
+      await controller.restartDevServer(devCommand ?? undefined);
+      controller.reloadVisiblePreview(kernel.getState().previewState?.port);
+    } catch (err) {
+      kernel.setState({
+        urgentAlert: err instanceof Error ? err.message : "Could not restart dev server.",
+      });
+    }
+  };
+
+  return {
+    importProjectFiles,
+    importProjectFromGitHub,
+    exportProjectZipById,
+    restartDevServer,
+  };
 }
 
 export function createWorkspaceParityActions(
@@ -451,6 +828,7 @@ export function createWorkspaceParityActions(
       }
       const files = snapshot?.files ?? kernel.getState().files;
       const curCloud = kernel.getState().cloud;
+      const lockedFiles = loadLockedFiles(detail.workspace.id);
       kernel.setState({
         activeWorkspace: detail.workspace,
         messages: detail.messages,
@@ -458,6 +836,8 @@ export function createWorkspaceParityActions(
         envVars: controller.getEnvVars(),
         fileTree: buildLocalFileTree(files),
         selectedFilePath: Object.keys(files)[0] ?? null,
+        lockedFiles,
+        contextFiles: [],
         cloud: {
           ...curCloud,
           vibecloud: {
@@ -494,6 +874,17 @@ export function createWorkspaceParityActions(
 
   const ideActions = createStudioIdeFileAndTerminalActions(api, kernel);
   const crudActions = createWorkspaceCrudActions(api, kernel, openWorkspace);
+  const historyActions = createHistoryActions(
+    api,
+    kernel,
+    openWorkspace,
+    ensureWorkspacePreviewRunning,
+  );
+  const importExportActions = createImportExportActions(
+    api,
+    kernel,
+    ensureWorkspacePreviewRunning,
+  );
 
   return {
     openWorkspace,
@@ -502,6 +893,8 @@ export function createWorkspaceParityActions(
     inspectSnapshot,
     restoreSnapshot,
     saveEnvVars,
+    ...historyActions,
+    ...importExportActions,
     ...ideActions,
     ...crudActions,
   };

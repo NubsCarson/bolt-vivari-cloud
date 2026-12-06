@@ -41,9 +41,28 @@ export interface VivariSelectedElement {
   readonly outerHtmlSnippet: string;
 }
 
+export type VivariBrowserLogLevel = "warn" | "error" | "network";
+
+export interface VivariBrowserLogEntry {
+  readonly id: string;
+  readonly level: VivariBrowserLogLevel;
+  readonly message: string;
+  readonly timestamp: number;
+  readonly url?: string;
+  readonly status?: number;
+}
+
 export type VivariPreviewBridgeMessage =
   | { readonly type: "BOLT_PREVIEW_READY"; readonly url: string }
   | { readonly type: "BOLT_PREVIEW_ERROR"; readonly message: string; readonly stack?: string }
+  | {
+      readonly type: "BOLT_PREVIEW_CONSOLE";
+      readonly level: VivariBrowserLogLevel;
+      readonly message: string;
+      readonly timestamp?: number;
+      readonly url?: string;
+      readonly status?: number;
+    }
   | { readonly type: "BOLT_PREVIEW_CHECK"; readonly requestId: string; readonly expectedText?: string }
   | {
       readonly type: "BOLT_PREVIEW_CHECK_RESULT";

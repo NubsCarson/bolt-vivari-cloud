@@ -35,6 +35,7 @@ import {
   type AgentUsageMetrics,
   type ByokProvider,
   type ChatFileAction,
+  type ChatIntent,
   type ChatMessage,
   type ChatMessageContent,
   type ChatShellAction,
@@ -183,6 +184,10 @@ export interface ChatRouteDeps {
   readonly getWorkspaceFiles?: (
     workspaceId: string,
   ) => readonly string[] | Promise<readonly string[]>;
+  readonly getWorkspaceFileContents?: (
+    workspaceId: string,
+    paths: readonly string[],
+  ) => Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>;
   readonly checkStorageQuota?: (
     userId: string,
     tier: SubscriptionTier,
@@ -270,6 +275,9 @@ const chatRequestSchema = z.object({
   prompt: z.string().trim().min(1).max(32_000),
   lane: z.enum(["fast", "frontier_code", "reasoning"]).optional(),
   mode: z.enum(["chat", "studio"]).optional(),
+  chatIntent: z.enum(["build", "discuss"]).optional(),
+  lockedFiles: z.array(z.string().trim().min(1).max(512)).max(200).optional(),
+  contextFiles: z.array(z.string().trim().min(1).max(512)).max(20).optional(),
   workspaceSummary: z
     .object({
       files: z.array(z.string().min(1).max(512)).max(500),
@@ -907,6 +915,15 @@ function toAgentHistory(
   return boundAgentMessageHistory(history);
 }
 
+function normalizeLockedFilePath(rawPath: string): string {
+  return rawPath
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\/+/, "")
+    .replace(/^(?:\.\/)+/, "")
+    .replace(/\/+/g, "/");
+}
+
 function mapAgentEventToSse(event: AgentStreamEvent): WorkspaceSseEvent | null {
   if (event.type === "text_delta") {
     return { type: "token", delta: event.delta };
@@ -919,6 +936,7 @@ function mapAgentEventToSse(event: AgentStreamEvent): WorkspaceSseEvent | null {
     event.type === "shell_op" ||
     event.type === "repair_plan" ||
     event.type === "usage" ||
+    event.type === "status" ||
     event.type === "error"
   ) {
     return event;
@@ -934,6 +952,8 @@ interface StreamExecutionParams {
   readonly lane: ModelLane;
   readonly meter?: UsageMeter;
   readonly isPlatformFreeStarter?: boolean;
+  readonly chatIntent?: ChatIntent;
+  readonly lockedFiles?: readonly string[];
   readonly repairAttempt?: number;
   readonly quotedInputTokens: number;
   readonly worstCaseModel: string;
@@ -1078,6 +1098,15 @@ async function finalizeCompletedStreamTurn(input: {
     summary = settled.summary;
   }
 
+  let savedSnapshot: WorkspaceSnapshotSummary | null = null;
+  if (fileOps.length > 0 && params.persistWorkspaceFileOps) {
+    savedSnapshot = await params.persistWorkspaceFileOps(
+      params.userId,
+      params.workspaceId,
+      fileOps,
+    );
+  }
+
   if (params.appendChatMessage) {
     await params.appendChatMessage({
       workspaceId: params.workspaceId,
@@ -1087,6 +1116,8 @@ async function finalizeCompletedStreamTurn(input: {
         ...(fileOps.length > 0 ? { fileOps } : {}),
         ...(shellOps.length > 0 ? { shellOps } : {}),
         ...(typeof params.repairAttempt === "number" ? { repairAttempt: params.repairAttempt } : {}),
+        ...(params.chatIntent ? { chatIntent: params.chatIntent } : {}),
+        ...(savedSnapshot ? { snapshotId: savedSnapshot.id } : {}),
       },
       modelId: settledUsage.model,
       lane: params.lane,
@@ -1097,15 +1128,8 @@ async function finalizeCompletedStreamTurn(input: {
     });
   }
 
-  if (fileOps.length > 0 && params.persistWorkspaceFileOps) {
-    const savedSnapshot = await params.persistWorkspaceFileOps(
-      params.userId,
-      params.workspaceId,
-      fileOps,
-    );
-    if (savedSnapshot) {
-      enqueue({ type: "snapshot_saved", snapshot: savedSnapshot });
-    }
+  if (savedSnapshot) {
+    enqueue({ type: "snapshot_saved", snapshot: savedSnapshot });
   }
 
   if (summary) {
@@ -1220,6 +1244,11 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
       }
 
       try {
+        const isDiscussMode = params.chatIntent === "discuss";
+        const lockedFileSet = new Set(
+          (params.lockedFiles ?? []).map(normalizeLockedFilePath).filter((item) => item.length > 0),
+        );
+
         for await (const rawEvent of params.sourceStream) {
           if (params.requestSignal.aborted) {
             finishReason = "aborted";
@@ -1232,24 +1261,37 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
               receivedUpstreamOutput = true;
             }
           } else if (rawEvent.type === "file_op") {
+            emittedChars += rawEvent.path.length + (rawEvent.content?.length ?? 0);
+            receivedUpstreamOutput = true;
+            if (isDiscussMode) {
+              continue;
+            }
+            if (lockedFileSet.has(normalizeLockedFilePath(rawEvent.path))) {
+              enqueue({ type: "status", message: `Skipped locked file: ${rawEvent.path}` });
+              continue;
+            }
             fileOps.push({
               op: rawEvent.op,
               path: rawEvent.path,
               ...(typeof rawEvent.content === "string" ? { content: rawEvent.content } : {}),
             });
-            emittedChars += rawEvent.path.length + (rawEvent.content?.length ?? 0);
-            receivedUpstreamOutput = true;
           } else if (rawEvent.type === "shell_op") {
+            emittedChars += rawEvent.command.length;
+            receivedUpstreamOutput = true;
+            if (isDiscussMode) {
+              continue;
+            }
             shellOps.push({
               command: rawEvent.command,
               ...(rawEvent.cwd ? { cwd: rawEvent.cwd } : {}),
             });
-            emittedChars += rawEvent.command.length;
-            receivedUpstreamOutput = true;
           } else if (rawEvent.type === "repair_plan") {
             emittedChars += rawEvent.diagnosis.length;
             receivedUpstreamOutput = true;
           } else if (rawEvent.type === "intent" && rawEvent.mode === "build_app") {
+            if (isDiscussMode) {
+              continue;
+            }
             if (params.updateWorkspaceMode) {
               await params.updateWorkspaceMode(params.workspaceId, "studio");
             }
@@ -1906,6 +1948,9 @@ async function executeChatRequest(
     prompt,
     lane: requestedLane,
     mode,
+    chatIntent,
+    lockedFiles,
+    contextFiles,
     workspaceSummary,
     preferByokProvider,
     attachments: rawAttachments,
@@ -1992,9 +2037,12 @@ async function executeChatRequest(
       }
     }
 
-    const [history, personalContext] = await Promise.all([
+    const [history, personalContext, contextFileContents] = await Promise.all([
       deps.listWorkspaceMessages ? deps.listWorkspaceMessages(workspace.id, 20) : Promise.resolve([]),
       deps.getPersonalContext ? deps.getPersonalContext(session.user.id) : Promise.resolve(null),
+      contextFiles && contextFiles.length > 0 && deps.getWorkspaceFileContents
+        ? deps.getWorkspaceFileContents(workspace.id, contextFiles)
+        : Promise.resolve(undefined),
     ]);
 
     const agentMessages = toAgentHistory(history, prompt, verifiedAttachments);
@@ -2003,6 +2051,10 @@ async function executeChatRequest(
       workspaceId: workspace.id,
       tier,
       lane,
+      ...(chatIntent ? { chatIntent } : {}),
+      ...(lockedFiles && lockedFiles.length > 0 ? { lockedFiles } : {}),
+      ...(contextFiles && contextFiles.length > 0 ? { contextFiles } : {}),
+      ...(contextFileContents ? { contextFileContents } : {}),
       personalContext,
       ...(workspaceSummary ? { workspaceSummary } : {}),
       messages: agentMessages,
@@ -2069,6 +2121,10 @@ async function executeChatRequest(
       workspaceId: workspace.id,
       tier,
       lane,
+      ...(chatIntent ? { chatIntent } : {}),
+      ...(lockedFiles && lockedFiles.length > 0 ? { lockedFiles } : {}),
+      ...(contextFiles && contextFiles.length > 0 ? { contextFiles } : {}),
+      ...(contextFileContents ? { contextFileContents } : {}),
       personalContext,
       ...(workspaceSummary ? { workspaceSummary } : {}),
       messages: agentMessages,
@@ -2090,6 +2146,8 @@ async function executeChatRequest(
       lane,
       meter,
       ...(isPlatformFreeStarter ? { isPlatformFreeStarter: true } : {}),
+      ...(chatIntent ? { chatIntent } : {}),
+      ...(lockedFiles && lockedFiles.length > 0 ? { lockedFiles } : {}),
       quotedInputTokens: prepared.quotedInputTokens,
       worstCaseModel: isPlatformFreeStarter
         ? FREE_OPENROUTER_MODEL

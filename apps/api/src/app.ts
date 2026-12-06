@@ -60,6 +60,7 @@ import {
 } from "./routes/chat.ts";
 import { createCloudRoutes } from "./routes/cloud.ts";
 import { createContextRoutes } from "./routes/context.ts";
+import { createGitHubImportRoutes } from "./routes/github-import.ts";
 import { createGrowthRoutes, seedDemoPortfolioForUser } from "./routes/growth.ts";
 import { applyFileOpsToFiles, findSnapshotWithPosition } from "./routes/snapshot-utils.ts";
 import {
@@ -114,6 +115,7 @@ const KNOWN_EXACT_API_PATHS = new Set([
   "/api/auth/google/start",
   "/api/auth/google/callback",
   "/api/chat/enhance",
+  "/api/import/github",
   "/api/workspaces",
   "/api/context/profile",
   "/api/context/sync",
@@ -154,6 +156,9 @@ const KNOWN_DYNAMIC_API_PATTERNS: readonly RegExp[] = [
   /^\/api\/workspaces\/[^/]+\/chat$/,
   /^\/api\/workspaces\/[^/]+\/repair$/,
   /^\/api\/workspaces\/[^/]+\/messages$/,
+  /^\/api\/workspaces\/[^/]+\/checkpoints$/,
+  /^\/api\/workspaces\/[^/]+\/rewind$/,
+  /^\/api\/workspaces\/[^/]+\/fork$/,
   /^\/api\/workspaces\/[^/]+\/snapshots$/,
   /^\/api\/workspaces\/[^/]+\/snapshots\/latest$/,
   /^\/api\/workspaces\/[^/]+\/snapshots\/[^/]+$/,
@@ -176,6 +181,7 @@ const LARGE_BODY_EXACT_PATHS = new Set([
 const LARGE_BODY_PATTERNS: readonly RegExp[] = [
   /^\/api\/workspaces\/[^/]+\/chat$/,
   /^\/api\/workspaces\/[^/]+\/repair$/,
+  /^\/api\/workspaces\/[^/]+\/checkpoints$/,
   /^\/api\/workspaces\/[^/]+\/snapshots$/,
 ];
 
@@ -344,6 +350,7 @@ export interface ApiHealthStatus {
   readonly freeOpenRouterByok: boolean;
   readonly freePlatformStarterEnabled: boolean;
   readonly puterFreeEnabled: true;
+  readonly userOwnedDeployEnabled: true;
   readonly managedProvisioningEnabled: boolean;
   readonly providers: {
     readonly openrouter: boolean;
@@ -445,6 +452,7 @@ export function computeApiHealthStatus(env: ApiEnvMap): ApiHealthStatus {
     freeOpenRouterByok,
     freePlatformStarterEnabled,
     puterFreeEnabled: true,
+    userOwnedDeployEnabled: true,
     managedProvisioningEnabled,
     providers: {
       openrouter: Boolean(gatewayConfig.openRouterApiKey),
@@ -699,6 +707,30 @@ function buildApiChatRoutes(params: {
       }
       const files = repos.snapshots.getFilesBySnapshotId(latest.id) ?? {};
       return Object.keys(files).sort();
+    },
+    getWorkspaceFileContents: (workspaceId, requestedPaths) => {
+      const latest = repos.snapshots.getLatest(workspaceId);
+      if (!latest) {
+        return {};
+      }
+      const files = repos.snapshots.getFilesBySnapshotId(latest.id) ?? {};
+      const out: Record<string, string> = {};
+      for (const rawPath of requestedPaths.slice(0, 20)) {
+        const normalized = rawPath
+          .trim()
+          .replace(/\\/g, "/")
+          .replace(/^\/+/, "")
+          .replace(/^(?:\.\/)+/, "")
+          .replace(/\/+/g, "/");
+        if (!normalized) {
+          continue;
+        }
+        const direct = files[normalized];
+        if (typeof direct === "string") {
+          out[normalized] = direct;
+        }
+      }
+      return out;
     },
     checkStorageQuota: (userId, tier, incomingBytes) =>
       checkStorageQuotaForWrite({
@@ -1087,17 +1119,9 @@ function createApiRequestHandler(params: {
   };
 }
 
-export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
-  const env = options.env ?? process.env;
-  const ownsDb = !options.db;
-  const db = options.db ?? createNodeSqliteDbStore(env.DATABASE_PATH?.trim() || ".cache/bolt-vivari.sqlite");
-  const repos = createDbRepositories(db);
-  const masterKey = env.MASTER_ENCRYPTION_KEY?.trim() || DEV_MASTER_KEY_FALLBACK;
-  const cipher = createFieldCipher(masterKey);
+function resolveApiRuntimeSettings(env: ApiEnvMap, fetchImpl?: typeof fetch) {
   const port = resolvePortNumber(env);
   const appBaseUrl = env.APP_BASE_URL?.trim() || "http://localhost:5173";
-  const fetchImpl = options.fetchImpl;
-
   const openRouterBaseUrl = normalizeOpenRouterEndpoint(env.OPENROUTER_BASE_URL);
   const gatewayConfig = readGatewayConfigFromEnv(
     {
@@ -1112,22 +1136,52 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
       ...(fetchImpl ? { fetchFn: fetchImpl } : {}),
     },
   );
-  const hasCloudAi = hasConfiguredCloudProvider(gatewayConfig);
   const allowDemoMode = resolveAllowDemoMode(env);
-  const freeOpenRouterByok = !allowDemoMode && Boolean(env.MASTER_ENCRYPTION_KEY?.trim());
-  const freePlatformStarterEnabled = resolveFreePlatformStarterEnabled(
-    env,
-    Boolean(gatewayConfig.openRouterApiKey),
-  );
-  const freeStarterTurnsPerUser =
-    resolveOptionalPositiveInt(env.FREE_PLATFORM_STARTER_TURNS_PER_USER) ??
-    DEFAULT_FREE_STARTER_TURNS_PER_USER;
-  const freeStarterDailyCap =
-    resolveOptionalPositiveInt(env.FREE_PLATFORM_STARTER_DAILY_CAP) ??
-    DEFAULT_FREE_STARTER_DAILY_CAP;
-  const byokEnabled = resolveStrictOptInFlag(env.ALLOW_BYOK_INFERENCE);
-  const managedProvisioningEnabled = resolveStrictOptInFlag(env.MANAGED_PROVISIONING_ENABLED);
-  const stripeConfig = resolveStripeConfigFromEnv(env);
+  return {
+    port,
+    appBaseUrl,
+    gatewayConfig,
+    hasCloudAi: hasConfiguredCloudProvider(gatewayConfig),
+    allowDemoMode,
+    freeOpenRouterByok: !allowDemoMode && Boolean(env.MASTER_ENCRYPTION_KEY?.trim()),
+    freePlatformStarterEnabled: resolveFreePlatformStarterEnabled(
+      env,
+      Boolean(gatewayConfig.openRouterApiKey),
+    ),
+    freeStarterTurnsPerUser:
+      resolveOptionalPositiveInt(env.FREE_PLATFORM_STARTER_TURNS_PER_USER) ??
+      DEFAULT_FREE_STARTER_TURNS_PER_USER,
+    freeStarterDailyCap:
+      resolveOptionalPositiveInt(env.FREE_PLATFORM_STARTER_DAILY_CAP) ??
+      DEFAULT_FREE_STARTER_DAILY_CAP,
+    byokEnabled: resolveStrictOptInFlag(env.ALLOW_BYOK_INFERENCE),
+    managedProvisioningEnabled: resolveStrictOptInFlag(env.MANAGED_PROVISIONING_ENABLED),
+    stripeConfig: resolveStripeConfigFromEnv(env),
+  };
+}
+
+export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
+  const env = options.env ?? process.env;
+  const ownsDb = !options.db;
+  const db = options.db ?? createNodeSqliteDbStore(env.DATABASE_PATH?.trim() || ".cache/bolt-vivari.sqlite");
+  const repos = createDbRepositories(db);
+  const masterKey = env.MASTER_ENCRYPTION_KEY?.trim() || DEV_MASTER_KEY_FALLBACK;
+  const cipher = createFieldCipher(masterKey);
+  const fetchImpl = options.fetchImpl;
+  const {
+    port,
+    appBaseUrl,
+    gatewayConfig,
+    hasCloudAi,
+    allowDemoMode,
+    freeOpenRouterByok,
+    freePlatformStarterEnabled,
+    freeStarterTurnsPerUser,
+    freeStarterDailyCap,
+    byokEnabled,
+    managedProvisioningEnabled,
+    stripeConfig,
+  } = resolveApiRuntimeSettings(env, fetchImpl);
   const billingService = createBillingService(db, {
     ...stripeConfig,
     ...(fetchImpl ? { fetchImpl } : {}),
@@ -1216,6 +1270,17 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
     gatewayConfig,
   });
 
+  const githubImportRoutes = createGitHubImportRoutes({
+    resolveUserTier: resolveTier,
+    isDisputeFrozen: (userId) =>
+      billingService.getCreditSummary(userId, { isDemo: false }).disputeFrozen === true,
+    ...(env.GITHUB_BASE_URL?.trim() ? { githubApiBaseUrl: env.GITHUB_BASE_URL.trim() } : {}),
+    ...(env.GITHUB_RAW_BASE_URL?.trim()
+      ? { githubRawBaseUrl: env.GITHUB_RAW_BASE_URL.trim() }
+      : {}),
+    ...(fetchImpl ? { fetchImpl } : {}),
+  });
+
   const rateLimitWindowMs = Math.max(1_000, options.rateLimit?.windowMs ?? DEFAULT_RATE_LIMIT_WINDOW_MS);
   const maxAuthRequests = Math.max(1, options.rateLimit?.maxAuthRequests ?? DEFAULT_MAX_AUTH_REQUESTS);
   const maxMutationRequests = Math.max(
@@ -1279,6 +1344,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
       freeOpenRouterByok,
       freePlatformStarterEnabled,
       puterFreeEnabled: true,
+      userOwnedDeployEnabled: true,
       managedProvisioningEnabled,
       providers: {
         openrouter: Boolean(gatewayConfig.openRouterApiKey),
@@ -1299,6 +1365,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
       () => chatRoutes.handle(request, session),
       () => growthRoutes.handle(request, session),
       () => workspaceRoutes.handle(request, session),
+      () => githubImportRoutes.handle(request, session),
       () => contextRoutes.handle(request, session),
       () => billingRoutes.handle(request, session),
       () => cloudRoutes.handle(request, session),

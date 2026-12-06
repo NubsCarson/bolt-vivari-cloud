@@ -1,17 +1,22 @@
 import { useState } from "react";
 import {
   Bot,
+  Check,
   ChevronRight,
   Code2,
+  Copy,
   Crosshair,
   ExternalLink,
   Eye,
   FileCode2,
+  GitFork,
+  Hammer,
   Monitor,
   PanelLeftClose,
   PanelLeftOpen,
   RefreshCw,
   Rocket,
+  RotateCcw,
   Smartphone,
   Tablet,
   Terminal as TerminalIcon,
@@ -20,13 +25,14 @@ import {
 import {
   Button,
   Input,
+  Select,
   Spinner,
   Tabs,
   TabsContent,
   TabsList,
   TabsTrigger,
 } from "@repo/ui";
-import type { ChatFileAction, ChatShellAction } from "@repo/contracts";
+import type { ChatFileAction, ChatMessage, ChatShellAction } from "@repo/contracts";
 import type {
   PlatformSnapshot,
   PlatformStore,
@@ -132,6 +138,83 @@ function CollapsibleEditSummary({
         ))}
       </div>
     </details>
+  );
+}
+
+function AssistantMessageActions({
+  message,
+  busy,
+  onBuildPlan,
+  onRewind,
+  onFork,
+}: {
+  readonly message: ChatMessage;
+  readonly busy: boolean;
+  readonly onBuildPlan: () => void;
+  readonly onRewind: () => void;
+  readonly onFork: () => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const isDiscussReply = message.content.chatIntent === "discuss";
+
+  const handleCopy = () => {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(message.content.text).catch(() => undefined);
+    }
+    setCopied(true);
+  };
+
+  return (
+    <div className="flex flex-wrap items-center gap-1 pt-0.5 text-xs">
+      {isDiscussReply && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={busy}
+          onClick={onBuildPlan}
+          className="h-6 gap-1 rounded-md px-2 text-xs"
+        >
+          <Hammer className="size-3" aria-hidden="true" />
+          <span>Build this plan</span>
+        </Button>
+      )}
+      <button
+        type="button"
+        disabled={busy}
+        onClick={onRewind}
+        className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-45"
+      >
+        <RotateCcw className="size-3" aria-hidden="true" />
+        <span>Rewind here</span>
+      </button>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={onFork}
+        className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-45"
+      >
+        <GitFork className="size-3" aria-hidden="true" />
+        <span>Fork</span>
+      </button>
+      <button
+        type="button"
+        onClick={handleCopy}
+        className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+      >
+        {copied ? (
+          <>
+            <Check className="size-3" aria-hidden="true" />
+            <span>Copied</span>
+          </>
+        ) : (
+          <>
+            <Copy className="size-3" aria-hidden="true" />
+            <span>Copy</span>
+          </>
+        )}
+      </button>
+    </div>
   );
 }
 
@@ -262,6 +345,29 @@ function StudioChatRail({
                   }}
                 />
               )}
+
+              {msg.role === "assistant" && (
+                <AssistantMessageActions
+                  message={msg}
+                  busy={busyChat || snapshot.snapshotHistory.restoring}
+                  onBuildPlan={() => {
+                    store.setChatIntent("build");
+                    void store.sendPrompt(
+                      "Implement the plan we just discussed in this workspace.",
+                      true,
+                      undefined,
+                      "build",
+                    );
+                  }}
+                  onRewind={() =>
+                    void store.rewindWorkspace({
+                      messageId: msg.id,
+                      ...(msg.content.snapshotId ? { snapshotId: msg.content.snapshotId } : {}),
+                    })
+                  }
+                  onFork={() => void store.forkWorkspace({ upToMessageId: msg.id })}
+                />
+              )}
             </article>
           ))}
 
@@ -317,12 +423,20 @@ function StudioChatRail({
           hybridFreeEnabled={hybridFree}
           usingFreeStarter={usingFreeStarter}
           onConnectPuter={() => store.openPuterAuthBridge()}
+          chatIntent={snapshot.chatIntent}
+          onChatIntentChange={(intent) => store.setChatIntent(intent)}
+          availableFiles={Object.keys(snapshot.files).sort()}
+          contextFiles={snapshot.contextFiles}
+          onAddContextFile={(path) => store.addContextFile(path)}
+          onRemoveContextFile={(path) => store.removeContextFile(path)}
           selectedElement={snapshot.selectedElement}
           onClearSelectedElement={() => store.clearSelectedElement()}
           placeholder={
             workspaceOpening
               ? "Opening workspace…"
-              : "Ask for a change, fix, or run '/goal <objective>' for Eliza CEO..."
+              : snapshot.chatIntent === "discuss"
+                ? "Ask a question or plan changes without editing files..."
+                : "Ask for a change, fix, or run '/goal <objective>' for Eliza CEO..."
           }
           onLaneChange={(lane) => store.setLane(lane)}
           onSubmit={(prompt, attachments) => void store.sendPrompt(prompt, true, attachments)}
@@ -526,6 +640,28 @@ function StudioWorkbenchToolbar({
 
         {activeTab === "preview" && (
           <>
+            {snapshot.previews.length > 1 && (
+              <Select
+                id="studio-preview-port"
+                name="previewPort"
+                aria-label="Select preview port"
+                value={String(snapshot.activePreviewPort ?? snapshot.previews[0]?.port ?? "")}
+                onChange={(event) => {
+                  const nextPort = Number(event.target.value);
+                  if (Number.isFinite(nextPort) && nextPort > 0) {
+                    store.selectPreviewPort(nextPort);
+                  }
+                }}
+                className="h-8 w-24 rounded-lg bg-card font-mono text-xs"
+              >
+                {snapshot.previews.map((item) => (
+                  <option key={item.port} value={String(item.port)}>
+                    :{item.port}
+                  </option>
+                ))}
+              </Select>
+            )}
+
             <form
               className="hidden items-center sm:flex"
               onSubmit={(event) => {
@@ -754,24 +890,31 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
               fileTree={fileTree}
               files={files}
               baselineFiles={baselineFiles}
+              lockedFiles={snapshot.lockedFiles}
               selectedFilePath={selectedFilePath}
               theme={resolvedTheme}
               onSelectFile={(path) => store.selectFile(path)}
               onChangeContent={(path, content) => void store.updateFileContent(path, content)}
               onCreateFile={(path, content) => void store.createFile(path, content)}
+              onRenameFile={(oldPath, newPath) => void store.renameFile(oldPath, newPath)}
               onDeleteFile={(path) => void store.deleteFile(path)}
+              onToggleLockFile={(path) => store.toggleLockFile(path)}
             />
           </TabsContent>
 
           <TabsContent value="console" className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <StudioTerminalView
               chunks={terminal}
+              browserLogs={snapshot.browserLogs}
+              runningCommand={snapshot.runningCommand}
               theme={resolvedTheme}
               detectedError={detectedError}
               autoRepairActive={autoRepair.active}
               onFixWithAi={(trace) => void store.triggerRepair(trace, 1)}
               onRunCommand={(cmd) => store.runTerminalCommand(cmd)}
+              onRestartServer={() => store.restartDevServer()}
               onClear={() => store.clearTerminal()}
+              onClearBrowserLogs={() => store.clearBrowserLogs()}
             />
           </TabsContent>
           <TabsContent value="launch" className="min-h-0 flex-1 overflow-y-auto rounded-xl border border-border bg-card p-4">

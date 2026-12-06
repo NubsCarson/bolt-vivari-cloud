@@ -1,4 +1,5 @@
 import type {
+  VivariBrowserLogLevel,
   VivariPreviewBridgeMessage,
   VivariPreviewCheckResult,
   VivariPreviewState,
@@ -98,6 +99,103 @@ export function isTrustedPreviewMessage(
   return isTrustedPreviewOrigin(event.origin, expectedPreviewOrigin);
 }
 
+function parseBrowserLogLevel(raw: unknown): VivariBrowserLogLevel | null {
+  if (raw === "warn" || raw === "error" || raw === "network") {
+    return raw;
+  }
+  return null;
+}
+
+function serializeWithCycleGuard(
+  value: unknown,
+  seen: WeakSet<object>,
+  depth: number,
+): string {
+  if (value === null) return "null";
+  if (value === undefined) return "undefined";
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (typeof value === "bigint") return `${value.toString()}n`;
+  if (typeof value === "symbol") return value.toString();
+  if (typeof value === "function") {
+    return value.name ? `[Function ${value.name}]` : "[Function]";
+  }
+  if (value instanceof Error) {
+    const name = value.name || "Error";
+    const msg = value.message || "";
+    return msg ? `${name}: ${msg}` : name;
+  }
+  if (typeof value !== "object") {
+    return "[Unknown]";
+  }
+  const obj = value;
+  if (seen.has(obj)) {
+    return "[Circular]";
+  }
+  if (depth >= 3) {
+    return Array.isArray(obj) ? "[Array]" : "[Object]";
+  }
+  seen.add(obj);
+  try {
+    if (Array.isArray(obj)) {
+      const items: string[] = [];
+      const limit = Math.min(obj.length, 20);
+      for (let i = 0; i < limit; i += 1) {
+        try {
+          items.push(serializeWithCycleGuard(obj[i], seen, depth + 1));
+        } catch {
+          items.push("[Unreadable]");
+        }
+      }
+      if (obj.length > limit) {
+        items.push(`... +${String(obj.length - limit)} more`);
+      }
+      return `[${items.join(", ")}]`;
+    }
+    const keys = Object.keys(obj);
+    const limit = Math.min(keys.length, 20);
+    const pairs: string[] = [];
+    for (let i = 0; i < limit; i += 1) {
+      const key = keys[i];
+      if (key === undefined) continue;
+      try {
+        const entryVal = (obj as Record<string, unknown>)[key];
+        pairs.push(`${key}: ${serializeWithCycleGuard(entryVal, seen, depth + 1)}`);
+      } catch {
+        pairs.push(`${key}: [Unreadable]`);
+      }
+    }
+    if (keys.length > limit) {
+      pairs.push(`... +${String(keys.length - limit)} keys`);
+    }
+    return `{${pairs.join(", ")}}`;
+  } catch {
+    return "[Object]";
+  } finally {
+    seen.delete(obj);
+  }
+}
+
+export function safeSerializeLogValue(value: unknown, maxLen = 800): string {
+  const limit = Math.max(16, Math.floor(maxLen));
+  try {
+    const raw = serializeWithCycleGuard(value, new WeakSet<object>(), 0);
+    return raw.length > limit ? `${raw.slice(0, limit - 1)}…` : raw;
+  } catch {
+    return "[Unserializable]";
+  }
+}
+
+export function formatPreviewConsoleArgs(args: readonly unknown[], maxLen = 1600): string {
+  const limit = Math.max(16, Math.floor(maxLen));
+  const parts: string[] = [];
+  for (const arg of args.slice(0, 12)) {
+    parts.push(safeSerializeLogValue(arg, 600));
+  }
+  const joined = parts.join(" ").trim();
+  return joined.length > limit ? `${joined.slice(0, limit - 1)}…` : joined;
+}
+
 export function parsePreviewBridgeMessage(data: unknown): VivariPreviewBridgeMessage | null {
   if (typeof data !== "object" || data === null) {
     return null;
@@ -113,6 +211,29 @@ export function parsePreviewBridgeMessage(data: unknown): VivariPreviewBridgeMes
       type,
       message: record.message,
       ...(typeof record.stack === "string" ? { stack: record.stack } : {}),
+    };
+  }
+  if (type === "BOLT_PREVIEW_CONSOLE" && typeof record.message === "string") {
+    const level = parseBrowserLogLevel(record.level);
+    if (!level) return null;
+    const message = record.message.trim().slice(0, 1600);
+    if (!message) return null;
+    const rawTimestamp = record.timestamp;
+    const rawUrl = record.url;
+    const rawStatus = record.status;
+    return {
+      type,
+      level,
+      message,
+      ...(typeof rawTimestamp === "number" && Number.isFinite(rawTimestamp)
+        ? { timestamp: rawTimestamp }
+        : {}),
+      ...(typeof rawUrl === "string" && rawUrl.trim().length > 0
+        ? { url: rawUrl.trim().slice(0, 500) }
+        : {}),
+      ...(typeof rawStatus === "number" && Number.isInteger(rawStatus) && rawStatus >= 0
+        ? { status: rawStatus }
+        : {}),
     };
   }
   if (type === "BOLT_PREVIEW_CHECK" && typeof record.requestId === "string") {

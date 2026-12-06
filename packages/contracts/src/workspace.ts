@@ -1,4 +1,10 @@
-import type { ByokProvider, ImageAttachment, ModelLane, WorkspaceSummaryInput } from "./agent-runtime.ts";
+import type {
+  ByokProvider,
+  ChatIntent,
+  ImageAttachment,
+  ModelLane,
+  WorkspaceSummaryInput,
+} from "./agent-runtime.ts";
 
 export type WorkspaceMode = "chat" | "studio";
 
@@ -32,6 +38,7 @@ export interface Workspace {
   readonly cloudAdapter: WorkspaceCloudAdapterId;
   readonly previewStatus: PreviewStatus;
   readonly lastSnapshotId: string | null;
+  readonly pinned?: boolean;
   readonly createdAt: number;
   readonly updatedAt: number;
 }
@@ -55,6 +62,8 @@ export interface ChatMessageContent {
   readonly fileOps?: readonly ChatFileAction[];
   readonly shellOps?: readonly ChatShellAction[];
   readonly repairAttempt?: number;
+  readonly chatIntent?: ChatIntent;
+  readonly snapshotId?: string;
 }
 
 export interface ChatMessage {
@@ -82,6 +91,7 @@ export interface WorkspaceSnapshot {
   readonly manifest: Readonly<Record<string, SnapshotManifestEntry>>;
   readonly archiveBlobKey: string;
   readonly fileCount: number;
+  readonly label?: string | null;
   readonly createdAt: number;
 }
 
@@ -89,6 +99,7 @@ export type FreeWorkspaceMode = "starter" | "puter";
 
 export interface WorkspaceSnapshotPayload {
   readonly files: Readonly<Record<string, string>>;
+  readonly label?: string;
   readonly freeMode?: FreeWorkspaceMode;
   readonly freeStarter?: boolean;
 }
@@ -165,6 +176,9 @@ export interface ChatTurnRequest {
   readonly prompt: string;
   readonly lane?: ModelLane;
   readonly mode?: WorkspaceMode;
+  readonly chatIntent?: ChatIntent;
+  readonly lockedFiles?: readonly string[];
+  readonly contextFiles?: readonly string[];
   readonly workspaceSummary?: WorkspaceSummaryInput;
   readonly preferByokProvider?: ByokProvider;
   readonly attachments?: readonly ImageAttachment[];
@@ -189,10 +203,67 @@ export interface SyncWorkspaceMessagesRequest {
     readonly shellOps?: readonly ChatShellAction[];
   };
   readonly mode?: WorkspaceMode;
+  readonly chatIntent?: ChatIntent;
+  readonly snapshotId?: string;
 }
 
 export interface SyncWorkspaceMessagesResponse {
   readonly userMessage: ChatMessage;
   readonly assistantMessage: ChatMessage;
   readonly workspaceMode: WorkspaceMode;
+}
+
+export interface CreateCheckpointRequest {
+  readonly label?: string;
+  readonly files: Readonly<Record<string, string>>;
+  readonly entryFile?: string;
+  readonly summary?: string;
+  readonly freeMode?: FreeWorkspaceMode;
+  readonly freeStarter?: boolean;
+}
+
+export interface CreateCheckpointResponse {
+  readonly snapshot: WorkspaceSnapshotSummary;
+}
+
+export interface RewindWorkspaceRequest {
+  readonly messageId?: string;
+  readonly snapshotId?: string;
+}
+
+export interface RewindWorkspaceResponse {
+  readonly workspace: Workspace;
+  readonly messages: readonly ChatMessage[];
+  readonly restoredFromSnapshotId: string | null;
+  readonly snapshot: WorkspaceSnapshotSummary | null;
+  readonly files: Readonly<Record<string, string>> | null;
+  readonly deletedMessageCount: number;
+}
+
+export interface ForkWorkspaceRequest {
+  readonly title?: string;
+  readonly upToMessageId?: string;
+  readonly freeMode?: FreeWorkspaceMode;
+  readonly freeStarter?: boolean;
+}
+
+export interface ForkWorkspaceResponse {
+  readonly workspace: Workspace;
+  readonly messages: readonly ChatMessage[];
+  readonly latestSnapshot: WorkspaceSnapshot | null;
+}
+
+export interface ImportGitHubRepoRequest {
+  readonly repoUrl: string;
+  readonly branch?: string;
+}
+
+export interface ImportGitHubRepoResponse {
+  readonly title: string;
+  readonly owner: string;
+  readonly repo: string;
+  readonly branch: string;
+  readonly files: Readonly<Record<string, string>>;
+  readonly fileCount: number;
+  readonly skippedCount: number;
 }

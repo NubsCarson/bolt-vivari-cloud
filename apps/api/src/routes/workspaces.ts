@@ -2,8 +2,11 @@ import {
   TIER_DEFINITIONS,
   type ChatFileAction,
   type ChatShellAction,
+  type CreateCheckpointResponse,
   type CreditSummary,
+  type ForkWorkspaceResponse,
   type FreeWorkspaceMode,
+  type RewindWorkspaceResponse,
   type SubscriptionTier,
   type SyncWorkspaceMessagesResponse,
   type WorkspaceDetailResponse,
@@ -57,6 +60,7 @@ const patchWorkspaceSchema = z.object({
   title: z.string().trim().min(1).max(120).optional(),
   mode: z.enum(["chat", "studio"]).optional(),
   previewStatus: z.enum(["idle", "booting", "ready", "error", "repairing"]).optional(),
+  pinned: z.boolean().optional(),
 });
 
 const duplicateWorkspaceSchema = z.object({
@@ -65,6 +69,28 @@ const duplicateWorkspaceSchema = z.object({
 
 const saveSnapshotSchema = z.object({
   files: z.record(z.string().min(1).max(512), z.string()),
+  label: z.string().trim().min(1).max(120).optional(),
+  freeMode: z.enum(["starter", "puter"]).optional(),
+  freeStarter: z.boolean().optional(),
+});
+
+const createCheckpointSchema = z.object({
+  label: z.string().trim().min(1).max(120).optional(),
+  files: z.record(z.string().min(1).max(512), z.string()),
+  entryFile: z.string().trim().min(1).max(512).optional(),
+  summary: z.string().trim().max(500).optional(),
+  freeMode: z.enum(["starter", "puter"]).optional(),
+  freeStarter: z.boolean().optional(),
+});
+
+const rewindWorkspaceSchema = z.object({
+  messageId: z.string().trim().min(1).max(120).optional(),
+  snapshotId: z.string().trim().min(1).max(120).optional(),
+});
+
+const forkWorkspaceSchema = z.object({
+  title: z.string().trim().min(1).max(120).optional(),
+  upToMessageId: z.string().trim().min(1).max(120).optional(),
   freeMode: z.enum(["starter", "puter"]).optional(),
   freeStarter: z.boolean().optional(),
 });
@@ -97,9 +123,14 @@ const syncWorkspaceMessagesSchema = z.object({
     })
     .optional(),
   mode: z.enum(["chat", "studio"]).optional(),
+  chatIntent: z.enum(["build", "discuss"]).optional(),
+  snapshotId: z.string().trim().min(1).max(120).optional(),
 });
 
 const WORKSPACE_MESSAGES_PATTERN = /^\/api\/workspaces\/([^/]+)\/messages$/;
+const WORKSPACE_CHECKPOINTS_PATTERN = /^\/api\/workspaces\/([^/]+)\/checkpoints$/;
+const WORKSPACE_REWIND_PATTERN = /^\/api\/workspaces\/([^/]+)\/rewind$/;
+const WORKSPACE_FORK_PATTERN = /^\/api\/workspaces\/([^/]+)\/fork$/;
 const SNAPSHOT_RESTORE_PATTERN = /^\/api\/workspaces\/([^/]+)\/snapshots\/([^/]+)\/restore$/;
 const SNAPSHOT_LATEST_PATTERN = /^\/api\/workspaces\/([^/]+)\/snapshots\/latest$/;
 const SNAPSHOT_ITEM_PATTERN = /^\/api\/workspaces\/([^/]+)\/snapshots\/([^/]+)$/;
@@ -118,16 +149,23 @@ function safeDecodeParam(raw: string | undefined): string | null {
   }
 }
 
-function buildDuplicateTitle(sourceTitle: string, requestedTitle?: string): string {
+function buildDerivedTitle(sourceTitle: string, suffix: string, requestedTitle?: string): string {
   if (requestedTitle && requestedTitle.trim().length > 0) {
     return requestedTitle.trim().slice(0, 120);
   }
-  const suffix = " (Copy)";
   const trimmed = sourceTitle.trim() || "Untitled workspace";
   if (trimmed.length + suffix.length <= 120) {
     return `${trimmed}${suffix}`;
   }
   return `${trimmed.slice(0, 120 - suffix.length)}${suffix}`;
+}
+
+function buildDuplicateTitle(sourceTitle: string, requestedTitle?: string): string {
+  return buildDerivedTitle(sourceTitle, " (Copy)", requestedTitle);
+}
+
+function buildForkTitle(sourceTitle: string, requestedTitle?: string): string {
+  return buildDerivedTitle(sourceTitle, " (Fork)", requestedTitle);
 }
 
 export interface StorageQuotaCheckResult {
@@ -318,6 +356,7 @@ function handleSaveSnapshot(
   userId: string,
   tier: SubscriptionTier,
   deps: WorkspaceRouteDeps,
+  label?: string,
 ): Response {
   const { db, repos, storageGuard } = deps;
   const entries = Object.entries(filesPayload);
@@ -331,7 +370,10 @@ function handleSaveSnapshot(
   for (const [filePath, content] of entries) {
     const validated = validateRelativeWorkspacePath(filePath);
     if (!validated) {
-      return jsonResponse({ error: `Invalid relative file path: ${filePath}` }, 400);
+      return jsonResponse(
+        { code: "INVALID_FILE_PATH", error: `Invalid relative file path: ${filePath}` },
+        400,
+      );
     }
     totalBytes += encoder.encode(content).byteLength;
     if (totalBytes > maxSnapshotBytes) {
@@ -361,9 +403,318 @@ function handleSaveSnapshot(
     workspaceId,
     userId,
     { ...cleanFiles },
-    { maxSnapshots: MAX_SNAPSHOTS_PER_WORKSPACE_BY_TIER[tier] },
+    {
+      maxSnapshots: MAX_SNAPSHOTS_PER_WORKSPACE_BY_TIER[tier],
+      ...(label ? { label } : {}),
+    },
   );
   return jsonResponse({ snapshot }, 201);
+}
+
+async function handleCreateCheckpoint(
+  request: Request,
+  workspaceId: string,
+  session: AuthenticatedSession,
+  deps: WorkspaceRouteDeps,
+): Promise<Response> {
+  const userId = session.user.id;
+  const workspace = deps.repos.workspaces.findByIdForUser(workspaceId, userId);
+  if (!workspace) {
+    return jsonResponse({ error: "Workspace not found" }, 404);
+  }
+  const raw: unknown = await request.json().catch(() => null);
+  const parsed = createCheckpointSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonResponse({ code: "INVALID_CHECKPOINT_PAYLOAD", error: "Invalid checkpoint payload." }, 400);
+  }
+  const gateError = await requirePaidEntitlementForWorkspaceWrite(session, deps, {
+    freeMode: parsed.data.freeMode,
+    freeStarter: parsed.data.freeStarter,
+    workspaceId,
+    allowFreeAuthenticated: true,
+  });
+  if (gateError) {
+    return gateError;
+  }
+  const tier = deps.resolveUserTier ? deps.resolveUserTier(userId) : readUserTier(deps.db, userId);
+  const checkpointLabel = parsed.data.label ?? parsed.data.summary?.slice(0, 80) ?? "Checkpoint";
+  const saveRes = handleSaveSnapshot(
+    parsed.data.files,
+    workspaceId,
+    userId,
+    tier,
+    deps,
+    checkpointLabel,
+  );
+  if (saveRes.status !== 201) {
+    return saveRes;
+  }
+  const savedPayload = (await saveRes.json()) as { readonly snapshot?: { readonly id: string } };
+  const savedId = savedPayload.snapshot?.id;
+  if (!savedId) {
+    return jsonResponse({ error: "Checkpoint could not be saved." }, 500);
+  }
+  const orderedAsc = deps.repos.snapshots.listByWorkspaceId(workspaceId);
+  const located = findSnapshotWithPosition(orderedAsc, savedId);
+  if (!located) {
+    return jsonResponse({ error: "Checkpoint could not be loaded." }, 500);
+  }
+  const response: CreateCheckpointResponse = { snapshot: located.summary };
+  return jsonResponse(response, 201);
+}
+
+async function handleRewindWorkspace(
+  request: Request,
+  workspaceId: string,
+  session: AuthenticatedSession,
+  deps: WorkspaceRouteDeps,
+): Promise<Response> {
+  const userId = session.user.id;
+  const workspace = deps.repos.workspaces.findByIdForUser(workspaceId, userId);
+  if (!workspace) {
+    return jsonResponse({ error: "Workspace not found" }, 404);
+  }
+  const gateError = await requirePaidEntitlementForWorkspaceWrite(session, deps, {
+    workspaceId,
+    allowFreeAuthenticated: true,
+  });
+  if (gateError) {
+    return gateError;
+  }
+  const raw: unknown = await request.json().catch(() => null);
+  const parsed = rewindWorkspaceSchema.safeParse(raw);
+  if (!parsed.success || (!parsed.data.messageId && !parsed.data.snapshotId)) {
+    return jsonResponse(
+      { code: "INVALID_REWIND_REQUEST", error: "Provide messageId or snapshotId to rewind." },
+      400,
+    );
+  }
+  const { messageId, snapshotId } = parsed.data;
+  const targetMessage = messageId
+    ? deps.repos.chatMessages.findByIdForWorkspace(workspaceId, messageId)
+    : undefined;
+  if (messageId && !targetMessage) {
+    return jsonResponse({ code: "MESSAGE_NOT_FOUND", error: "Target message not found." }, 404);
+  }
+
+  let targetSnap = snapshotId
+    ? deps.repos.snapshots.findByIdForWorkspace(workspaceId, snapshotId)
+    : undefined;
+  if (snapshotId && !targetSnap) {
+    return jsonResponse({ code: "SNAPSHOT_NOT_FOUND", error: "Target snapshot not found." }, 404);
+  }
+  if (!targetSnap && targetMessage) {
+    const linkedId = targetMessage.content.snapshotId;
+    if (linkedId) {
+      targetSnap = deps.repos.snapshots.findByIdForWorkspace(workspaceId, linkedId);
+    }
+    if (!targetSnap) {
+      const orderedAsc = deps.repos.snapshots.listByWorkspaceId(workspaceId);
+      for (const snap of orderedAsc) {
+        if (snap.createdAt <= targetMessage.createdAt) {
+          targetSnap = snap;
+        }
+      }
+    }
+  }
+
+  const tier = deps.resolveUserTier ? deps.resolveUserTier(userId) : readUserTier(deps.db, userId);
+  let restoredFiles: Record<string, string> | null = null;
+  if (targetSnap) {
+    const targetFiles = deps.repos.snapshots.getFilesBySnapshotId(targetSnap.id) ?? {};
+    const latestSnap = deps.repos.snapshots.getLatest(workspaceId);
+    const currentFiles = latestSnap ? (deps.repos.snapshots.getFilesBySnapshotId(latestSnap.id) ?? {}) : {};
+    restoredFiles = { ...targetFiles };
+    if (typeof currentFiles[".env.local"] === "string") {
+      restoredFiles[".env.local"] = currentFiles[".env.local"];
+    }
+    const incomingBytes = estimateFilesSnapshotBytes(restoredFiles);
+    const quotaCheck = checkStorageQuotaForWrite({
+      db: deps.db,
+      repos: deps.repos,
+      userId,
+      tier,
+      incomingBytes,
+      workspaceIdForPruning: workspaceId,
+      guard: deps.storageGuard,
+    });
+    if (!quotaCheck.ok) {
+      return jsonResponse({ error: quotaCheck.error, code: quotaCheck.code }, quotaCheck.status);
+    }
+  }
+
+  const outcome = deps.db.transaction(() => {
+    let savedSnapId: string | null = null;
+    if (targetSnap && restoredFiles) {
+      const saved = deps.repos.snapshots.save(workspaceId, userId, restoredFiles, {
+        maxSnapshots: MAX_SNAPSHOTS_PER_WORKSPACE_BY_TIER[tier],
+        label: "Rewind",
+      });
+      savedSnapId = saved?.id ?? null;
+    }
+    const deletedMessageCount = messageId
+      ? (deps.repos.chatMessages.deleteAfterMessage(workspaceId, messageId) ?? 0)
+      : 0;
+    const messages = deps.repos.chatMessages.listByWorkspaceId(
+      workspaceId,
+      WORKSPACE_DETAIL_MESSAGE_LIMIT,
+    );
+    const updatedWorkspace = deps.repos.workspaces.findByIdForUser(workspaceId, userId) ?? workspace;
+    return { savedSnapId, deletedMessageCount, messages, updatedWorkspace };
+  });
+
+  const summary = outcome.savedSnapId
+    ? (findSnapshotWithPosition(
+        deps.repos.snapshots.listByWorkspaceId(workspaceId),
+        outcome.savedSnapId,
+      )?.summary ?? null)
+    : null;
+  const response: RewindWorkspaceResponse = {
+    workspace: outcome.updatedWorkspace,
+    messages: outcome.messages,
+    restoredFromSnapshotId: targetSnap?.id ?? null,
+    snapshot: summary,
+    files: restoredFiles,
+    deletedMessageCount: outcome.deletedMessageCount,
+  };
+  return jsonResponse(response, 200);
+}
+
+async function handleForkWorkspace(
+  request: Request,
+  sourceId: string,
+  session: AuthenticatedSession,
+  deps: WorkspaceRouteDeps,
+): Promise<Response> {
+  const userId = session.user.id;
+  const source = deps.repos.workspaces.findByIdForUser(sourceId, userId);
+  if (!source) {
+    return jsonResponse({ error: "Workspace not found" }, 404);
+  }
+  const raw: unknown = await request.json().catch(() => null);
+  const parsed = forkWorkspaceSchema.safeParse(raw ?? {});
+  if (!parsed.success) {
+    return jsonResponse({ code: "INVALID_FORK_PAYLOAD", error: "Invalid workspace fork payload." }, 400);
+  }
+  const gateError = await requirePaidEntitlementForWorkspaceWrite(session, deps, {
+    freeMode: parsed.data.freeMode,
+    freeStarter: parsed.data.freeStarter,
+    workspaceId: sourceId,
+    allowFreeAuthenticated: true,
+  });
+  if (gateError) {
+    return gateError;
+  }
+
+  const messagesToCopy = parsed.data.upToMessageId
+    ? deps.repos.chatMessages.listUpToMessage(source.id, parsed.data.upToMessageId)
+    : deps.repos.chatMessages.listByWorkspaceId(source.id);
+  if (messagesToCopy === null) {
+    return jsonResponse({ code: "MESSAGE_NOT_FOUND", error: "Target message not found." }, 404);
+  }
+
+  const tier = deps.resolveUserTier ? deps.resolveUserTier(userId) : readUserTier(deps.db, userId);
+  const maxWorkspaces = TIER_DEFINITIONS[tier].maxWorkspaces;
+  const nextTitle = buildForkTitle(source.title, parsed.data.title);
+
+  let sourceSnap = deps.repos.snapshots.getLatest(source.id);
+  const anchorMsg = parsed.data.upToMessageId ? messagesToCopy[messagesToCopy.length - 1] : undefined;
+  if (anchorMsg) {
+    const linked = anchorMsg.content.snapshotId
+      ? deps.repos.snapshots.findByIdForWorkspace(source.id, anchorMsg.content.snapshotId)
+      : undefined;
+    if (linked) {
+      sourceSnap = linked;
+    } else {
+      const orderedAsc = deps.repos.snapshots.listByWorkspaceId(source.id);
+      let matchedSnap = sourceSnap;
+      for (const snap of orderedAsc) {
+        if (snap.createdAt <= anchorMsg.createdAt) {
+          matchedSnap = snap;
+        }
+      }
+      sourceSnap = matchedSnap;
+    }
+  }
+
+  const sourceFiles = sourceSnap ? (deps.repos.snapshots.getFilesBySnapshotId(sourceSnap.id) ?? {}) : {};
+  const filesToClone =
+    Object.keys(sourceFiles).length > 0 ? sourceFiles : buildInitialStarterFiles(nextTitle);
+  const cloneFileBytes = estimateFilesSnapshotBytes(filesToClone);
+  if (cloneFileBytes > MAX_SNAPSHOT_BYTES_BY_TIER[tier]) {
+    return jsonResponse(
+      { code: "SNAPSHOT_TOO_LARGE", error: "Workspace snapshot exceeds plan payload size limit." },
+      413,
+    );
+  }
+  const messagesBytes = messagesToCopy.reduce(
+    (sum, msg) => sum + Buffer.byteLength(JSON.stringify(msg.content), "utf8"),
+    0,
+  );
+  const quotaCheck = checkStorageQuotaForWrite({
+    db: deps.db,
+    repos: deps.repos,
+    userId,
+    tier,
+    incomingBytes: cloneFileBytes + messagesBytes,
+    guard: deps.storageGuard,
+  });
+  if (!quotaCheck.ok) {
+    return jsonResponse({ error: quotaCheck.error, code: quotaCheck.code }, quotaCheck.status);
+  }
+
+  const forkResult = deps.db.transaction(() => {
+    const created = deps.repos.workspaces.createWithinCap({
+      userId,
+      title: nextTitle,
+      maxWorkspaces,
+      mode: source.mode,
+      templateId: source.templateId,
+    });
+    if (!created.ok) {
+      return { ok: false as const };
+    }
+    const latestSnapshot =
+      deps.repos.snapshots.save(created.workspace.id, userId, filesToClone, {
+        maxSnapshots: MAX_SNAPSHOTS_PER_WORKSPACE_BY_TIER[tier],
+      }) ?? null;
+    const copiedMessages = messagesToCopy.map((msg) =>
+      deps.repos.chatMessages.append({
+        workspaceId: created.workspace.id,
+        role: msg.role,
+        content: msg.content,
+        modelId: msg.modelId,
+        lane: msg.lane,
+        inputTokens: msg.inputTokens,
+        outputTokens: msg.outputTokens,
+        costMicroUsd: 0,
+        creditsCharged: 0,
+        createdAt: msg.createdAt,
+      }),
+    );
+    const workspace =
+      deps.repos.workspaces.findByIdForUser(created.workspace.id, userId) ?? created.workspace;
+    return { ok: true as const, workspace, messages: copiedMessages, latestSnapshot };
+  });
+
+  if (!forkResult.ok) {
+    return jsonResponse(
+      {
+        code: "WORKSPACE_LIMIT_REACHED",
+        error: `Your ${TIER_DEFINITIONS[tier].displayName} plan allows up to ${String(maxWorkspaces)} workspaces.`,
+        tier,
+        maxWorkspaces,
+      },
+      403,
+    );
+  }
+
+  const response: ForkWorkspaceResponse = {
+    workspace: forkResult.workspace,
+    messages: forkResult.messages,
+    latestSnapshot: forkResult.latestSnapshot,
+  };
+  return jsonResponse(response, 201);
 }
 
 async function handleSyncWorkspaceMessages(
@@ -392,7 +743,8 @@ async function handleSyncWorkspaceMessages(
       400,
     );
   }
-  const { userContent, assistantContent, modelLabel, actions, mode } = parsed.data;
+  const { userContent, assistantContent, modelLabel, actions, mode, chatIntent, snapshotId } =
+    parsed.data;
   const cleanFileOps: ChatFileAction[] = [];
   if (actions?.fileOps) {
     for (const op of actions.fileOps) {
@@ -420,6 +772,8 @@ async function handleSyncWorkspaceMessages(
     text: assistantContent,
     ...(cleanFileOps.length > 0 ? { fileOps: cleanFileOps } : {}),
     ...(cleanShellOps.length > 0 ? { shellOps: cleanShellOps } : {}),
+    ...(chatIntent ? { chatIntent } : {}),
+    ...(snapshotId ? { snapshotId } : {}),
   };
   const incomingBytes =
     Buffer.byteLength(JSON.stringify({ text: userContent }), "utf8") +
@@ -654,12 +1008,112 @@ async function handleSnapshotRoutes(
         return paidGateError;
       }
       const tier = deps.resolveUserTier ? deps.resolveUserTier(userId) : readUserTier(deps.db, userId);
-      return handleSaveSnapshot(parsed.data.files, workspaceId, userId, tier, deps);
+      return handleSaveSnapshot(
+        parsed.data.files,
+        workspaceId,
+        userId,
+        tier,
+        deps,
+        parsed.data.label,
+      );
     }
     return jsonResponse({ error: "Method not allowed" }, 405);
   }
 
   return null;
+}
+
+async function handleDuplicateWorkspace(
+  request: Request,
+  sourceId: string,
+  session: AuthenticatedSession,
+  deps: WorkspaceRouteDeps,
+): Promise<Response> {
+  const userId = session.user.id;
+  const paidGateError = await requirePaidEntitlementForWorkspaceWrite(session, deps, {
+    workspaceId: sourceId,
+    allowFreeAuthenticated: true,
+  });
+  if (paidGateError) {
+    return paidGateError;
+  }
+  const source = deps.repos.workspaces.findByIdForUser(sourceId, userId);
+  if (!source) {
+    return jsonResponse({ error: "Workspace not found" }, 404);
+  }
+  const raw: unknown = await request.json().catch(() => null);
+  const parsed = duplicateWorkspaceSchema.safeParse(raw ?? {});
+  if (!parsed.success) {
+    return jsonResponse({ error: "Invalid workspace duplicate payload" }, 400);
+  }
+  const tier = deps.resolveUserTier ? deps.resolveUserTier(userId) : readUserTier(deps.db, userId);
+  const maxWorkspaces = TIER_DEFINITIONS[tier].maxWorkspaces;
+  const nextTitle = buildDuplicateTitle(source.title, parsed.data.title);
+  const latestSourceSnap = deps.repos.snapshots.getLatest(source.id);
+  const sourceFiles = latestSourceSnap
+    ? (deps.repos.snapshots.getFilesBySnapshotId(latestSourceSnap.id) ?? {})
+    : {};
+  const filesToClone =
+    Object.keys(sourceFiles).length > 0 ? sourceFiles : buildInitialStarterFiles(nextTitle);
+  const cloneBytes = estimateFilesSnapshotBytes(filesToClone);
+  if (cloneBytes > MAX_SNAPSHOT_BYTES_BY_TIER[tier]) {
+    return jsonResponse(
+      {
+        code: "SNAPSHOT_TOO_LARGE",
+        error: "Workspace snapshot exceeds plan payload size limit.",
+      },
+      413,
+    );
+  }
+  const quotaCheck = checkStorageQuotaForWrite({
+    db: deps.db,
+    repos: deps.repos,
+    userId,
+    tier,
+    incomingBytes: cloneBytes,
+    guard: deps.storageGuard,
+  });
+  if (!quotaCheck.ok) {
+    return jsonResponse({ error: quotaCheck.error, code: quotaCheck.code }, quotaCheck.status);
+  }
+  const dupResult = deps.db.transaction(() => {
+    const created = deps.repos.workspaces.createWithinCap({
+      userId,
+      title: nextTitle,
+      maxWorkspaces,
+      mode: source.mode,
+      templateId: source.templateId,
+    });
+    if (!created.ok) {
+      return { ok: false as const };
+    }
+    const initialSnapshot =
+      deps.repos.snapshots.save(created.workspace.id, userId, filesToClone, {
+        maxSnapshots: MAX_SNAPSHOTS_PER_WORKSPACE_BY_TIER[tier],
+      }) ?? null;
+    const workspace =
+      deps.repos.workspaces.findByIdForUser(created.workspace.id, userId) ?? created.workspace;
+    return { ok: true as const, workspace, initialSnapshot };
+  });
+  if (!dupResult.ok) {
+    return jsonResponse(
+      {
+        code: "WORKSPACE_LIMIT_REACHED",
+        error: `Your ${TIER_DEFINITIONS[tier].displayName} plan allows up to ${String(maxWorkspaces)} workspaces.`,
+        tier,
+        maxWorkspaces,
+      },
+      403,
+    );
+  }
+  return jsonResponse(
+    {
+      workspace: dupResult.workspace,
+      duplicatedFromWorkspaceId: source.id,
+      initialSnapshot: dupResult.initialSnapshot,
+    },
+    201,
+  );
 }
 
 export function createWorkspaceRoutes(deps: WorkspaceRouteDeps) {
@@ -768,6 +1222,42 @@ export function createWorkspaceRoutes(deps: WorkspaceRouteDeps) {
         return await handleSyncWorkspaceMessages(request, workspaceId, session, deps);
       }
 
+      const checkpointsMatch = WORKSPACE_CHECKPOINTS_PATTERN.exec(url.pathname);
+      if (checkpointsMatch) {
+        if (method !== "POST") {
+          return jsonResponse({ error: "Method not allowed" }, 405);
+        }
+        const workspaceId = safeDecodeParam(checkpointsMatch[1]);
+        if (!workspaceId) {
+          return jsonResponse({ error: "Invalid workspace identifier" }, 400);
+        }
+        return await handleCreateCheckpoint(request, workspaceId, session, deps);
+      }
+
+      const rewindMatch = WORKSPACE_REWIND_PATTERN.exec(url.pathname);
+      if (rewindMatch) {
+        if (method !== "POST") {
+          return jsonResponse({ error: "Method not allowed" }, 405);
+        }
+        const workspaceId = safeDecodeParam(rewindMatch[1]);
+        if (!workspaceId) {
+          return jsonResponse({ error: "Invalid workspace identifier" }, 400);
+        }
+        return await handleRewindWorkspace(request, workspaceId, session, deps);
+      }
+
+      const forkMatch = WORKSPACE_FORK_PATTERN.exec(url.pathname);
+      if (forkMatch) {
+        if (method !== "POST") {
+          return jsonResponse({ error: "Method not allowed" }, 405);
+        }
+        const workspaceId = safeDecodeParam(forkMatch[1]);
+        if (!workspaceId) {
+          return jsonResponse({ error: "Invalid workspace identifier" }, 400);
+        }
+        return await handleForkWorkspace(request, workspaceId, session, deps);
+      }
+
       const snapshotResponse = await handleSnapshotRoutes(
         request,
         url.pathname,
@@ -784,91 +1274,11 @@ export function createWorkspaceRoutes(deps: WorkspaceRouteDeps) {
         if (method !== "POST") {
           return jsonResponse({ error: "Method not allowed" }, 405);
         }
-        const paidGateError = await requirePaidEntitlementForWorkspaceWrite(session, deps);
-        if (paidGateError) {
-          return paidGateError;
-        }
         const sourceId = safeDecodeParam(duplicateMatch[1]);
         if (!sourceId) {
           return jsonResponse({ error: "Invalid workspace identifier" }, 400);
         }
-        const source = deps.repos.workspaces.findByIdForUser(sourceId, userId);
-        if (!source) {
-          return jsonResponse({ error: "Workspace not found" }, 404);
-        }
-        const raw: unknown = await request.json().catch(() => null);
-        const parsed = duplicateWorkspaceSchema.safeParse(raw ?? {});
-        if (!parsed.success) {
-          return jsonResponse({ error: "Invalid workspace duplicate payload" }, 400);
-        }
-        const tier = deps.resolveUserTier ? deps.resolveUserTier(userId) : readUserTier(deps.db, userId);
-        const maxWorkspaces = TIER_DEFINITIONS[tier].maxWorkspaces;
-        const nextTitle = buildDuplicateTitle(source.title, parsed.data.title);
-        const latestSourceSnap = deps.repos.snapshots.getLatest(source.id);
-        const sourceFiles = latestSourceSnap
-          ? (deps.repos.snapshots.getFilesBySnapshotId(latestSourceSnap.id) ?? {})
-          : {};
-        const filesToClone =
-          Object.keys(sourceFiles).length > 0 ? sourceFiles : buildInitialStarterFiles(nextTitle);
-        const cloneBytes = estimateFilesSnapshotBytes(filesToClone);
-        if (cloneBytes > MAX_SNAPSHOT_BYTES_BY_TIER[tier]) {
-          return jsonResponse(
-            {
-              code: "SNAPSHOT_TOO_LARGE",
-              error: "Workspace snapshot exceeds plan payload size limit.",
-            },
-            413,
-          );
-        }
-        const quotaCheck = checkStorageQuotaForWrite({
-          db: deps.db,
-          repos: deps.repos,
-          userId,
-          tier,
-          incomingBytes: cloneBytes,
-          guard: deps.storageGuard,
-        });
-        if (!quotaCheck.ok) {
-          return jsonResponse({ error: quotaCheck.error, code: quotaCheck.code }, quotaCheck.status);
-        }
-        const dupResult = deps.db.transaction(() => {
-          const created = deps.repos.workspaces.createWithinCap({
-            userId,
-            title: nextTitle,
-            maxWorkspaces,
-            mode: source.mode,
-            templateId: source.templateId,
-          });
-          if (!created.ok) {
-            return { ok: false as const };
-          }
-          const initialSnapshot =
-            deps.repos.snapshots.save(created.workspace.id, userId, filesToClone, {
-              maxSnapshots: MAX_SNAPSHOTS_PER_WORKSPACE_BY_TIER[tier],
-            }) ?? null;
-          const workspace =
-            deps.repos.workspaces.findByIdForUser(created.workspace.id, userId) ?? created.workspace;
-          return { ok: true as const, workspace, initialSnapshot };
-        });
-        if (!dupResult.ok) {
-          return jsonResponse(
-            {
-              code: "WORKSPACE_LIMIT_REACHED",
-              error: `Your ${TIER_DEFINITIONS[tier].displayName} plan allows up to ${String(maxWorkspaces)} workspaces.`,
-              tier,
-              maxWorkspaces,
-            },
-            403,
-          );
-        }
-        return jsonResponse(
-          {
-            workspace: dupResult.workspace,
-            duplicatedFromWorkspaceId: source.id,
-            initialSnapshot: dupResult.initialSnapshot,
-          },
-          201,
-        );
+        return await handleDuplicateWorkspace(request, sourceId, session, deps);
       }
 
       const wsMatch = WORKSPACE_ITEM_PATTERN.exec(url.pathname);

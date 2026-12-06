@@ -1,16 +1,29 @@
 import { useState } from "react";
-import { Check, Copy, CornerDownLeft, Terminal as TerminalIcon, Trash2, Wrench } from "lucide-react";
-import type { VivariTerminalChunk } from "@repo/contracts";
+import {
+  Check,
+  Copy,
+  CornerDownLeft,
+  Globe,
+  RotateCw,
+  Terminal as TerminalIcon,
+  Trash2,
+  Wrench,
+} from "lucide-react";
+import type { VivariBrowserLogEntry, VivariTerminalChunk } from "@repo/contracts";
 import { Badge, Button, Input } from "@repo/ui";
 
 export interface StudioTerminalViewProps {
   readonly chunks: readonly VivariTerminalChunk[];
+  readonly browserLogs?: readonly VivariBrowserLogEntry[];
+  readonly runningCommand?: string | null;
   readonly theme: "light" | "dark";
   readonly detectedError?: string | null;
   readonly autoRepairActive?: boolean;
   readonly onFixWithAi?: (errorTrace: string) => void;
   readonly onRunCommand?: (command: string) => Promise<void> | void;
+  readonly onRestartServer?: () => Promise<void> | void;
   readonly onClear?: () => void;
+  readonly onClearBrowserLogs?: () => void;
 }
 
 function chunkStreamClass(stream: VivariTerminalChunk["stream"]): string {
@@ -31,26 +44,175 @@ function buildKeyedChunks(
   });
 }
 
+function browserLogBadgeVariant(level: VivariBrowserLogEntry["level"]): "destructive" | "warn" | "outline" {
+  if (level === "error" || level === "network") return "destructive";
+  if (level === "warn") return "warn";
+  return "outline";
+}
+
+function BrowserLogsPane({
+  browserLogs,
+  autoRepairActive,
+  onFixWithAi,
+}: {
+  readonly browserLogs: readonly VivariBrowserLogEntry[];
+  readonly autoRepairActive: boolean;
+  readonly onFixWithAi?: (errorTrace: string) => void;
+}) {
+  return (
+    <div
+      data-scroll="browser-logs"
+      role="log"
+      aria-label="Browser preview logs"
+      className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-background p-3 font-mono text-xs leading-relaxed"
+    >
+      {browserLogs.length === 0 ? (
+        <p className="text-muted-foreground">
+          No browser warnings, errors, or failed network requests captured yet.
+        </p>
+      ) : (
+        <ul className="flex flex-col gap-2">
+          {browserLogs.map((entry) => (
+            <li
+              key={entry.id}
+              className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-border bg-card/60 px-2.5 py-2"
+            >
+              <div className="flex min-w-0 flex-1 flex-col gap-1">
+                <div className="flex items-center gap-2">
+                  <Badge variant={browserLogBadgeVariant(entry.level)}>
+                    {entry.level === "network" && entry.status
+                      ? `HTTP ${String(entry.status)}`
+                      : entry.level.toUpperCase()}
+                  </Badge>
+                  {entry.url && (
+                    <span className="truncate text-muted-foreground">{entry.url}</span>
+                  )}
+                </div>
+                <span className="whitespace-pre-wrap break-words text-foreground">
+                  {entry.message}
+                </span>
+              </div>
+              {(entry.level === "error" || entry.level === "network") &&
+                !autoRepairActive &&
+                onFixWithAi && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      onFixWithAi(
+                        entry.url ? `${entry.message} (${entry.url})` : entry.message,
+                      )
+                    }
+                    className="h-6 shrink-0 gap-1 px-2 text-xs"
+                  >
+                    <Wrench className="size-3" aria-hidden="true" />
+                    <span>Fix with AI</span>
+                  </Button>
+                )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function TerminalCommandForm({
+  command,
+  running,
+  history,
+  historyIndex,
+  onCommandChange,
+  onHistorySelect,
+  onSubmit,
+}: {
+  readonly command: string;
+  readonly running: boolean;
+  readonly history: readonly string[];
+  readonly historyIndex: number;
+  readonly onCommandChange: (value: string) => void;
+  readonly onHistorySelect: (nextIndex: number, value: string) => void;
+  readonly onSubmit: () => void;
+}) {
+  return (
+    <form
+      className="flex shrink-0 items-center gap-2 border-t border-border bg-muted/20 px-3 py-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSubmit();
+      }}
+    >
+      <span className="font-mono text-xs text-muted-foreground select-none" aria-hidden="true">
+        $
+      </span>
+      <Input
+        id="studio-terminal-command"
+        name="terminalCommand"
+        aria-label="Run terminal command"
+        placeholder="Run command (e.g. npm run build, npm install)..."
+        value={command}
+        disabled={running}
+        onChange={(event) => onCommandChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowUp" && history.length > 0) {
+            event.preventDefault();
+            const nextIndex = Math.min(history.length - 1, historyIndex + 1);
+            onHistorySelect(nextIndex, history[nextIndex] ?? "");
+          } else if (event.key === "ArrowDown" && historyIndex >= 0) {
+            event.preventDefault();
+            const nextIndex = historyIndex - 1;
+            onHistorySelect(nextIndex, nextIndex >= 0 ? (history[nextIndex] ?? "") : "");
+          }
+        }}
+        className="h-8 flex-1 border-none bg-transparent px-1 font-mono text-xs shadow-none focus-visible:ring-0"
+      />
+      <Button
+        type="submit"
+        variant="outline"
+        size="sm"
+        loading={running}
+        disabled={command.trim().length === 0}
+        className="h-7 shrink-0 gap-1 px-2.5 text-xs"
+      >
+        <span>Run</span>
+        <CornerDownLeft className="size-3" aria-hidden="true" />
+      </Button>
+    </form>
+  );
+}
+
 export function StudioTerminalView({
   chunks,
+  browserLogs = [],
+  runningCommand = null,
   detectedError = null,
   autoRepairActive = false,
   onFixWithAi,
   onRunCommand,
+  onRestartServer,
   onClear,
+  onClearBrowserLogs,
 }: StudioTerminalViewProps) {
+  const [pane, setPane] = useState<"runtime" | "browser">("runtime");
   const [command, setCommand] = useState("");
   const [running, setRunning] = useState(false);
+  const [restarting, setRestarting] = useState(false);
   const [copiedCount, setCopiedCount] = useState<number | null>(null);
   const [history, setHistory] = useState<readonly string[]>([]);
   const [historyIndex, setHistoryIndex] = useState(-1);
 
   const handleCopy = () => {
-    const text = chunks.map((chunk) => chunk.data).join("");
+    const text =
+      pane === "runtime"
+        ? chunks.map((chunk) => chunk.data).join("")
+        : browserLogs
+            .map((entry) => `[${entry.level.toUpperCase()}] ${entry.message}${entry.url ? ` (${entry.url})` : ""}`)
+            .join("\n");
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(text).catch(() => undefined);
     }
-    setCopiedCount(chunks.length);
+    setCopiedCount(pane === "runtime" ? chunks.length : browserLogs.length);
   };
 
   const handleRunCommand = async () => {
@@ -67,23 +229,88 @@ export function StudioTerminalView({
     }
   };
 
-  const isCopied = copiedCount !== null && copiedCount === chunks.length;
+  const handleRestartServer = async () => {
+    if (!onRestartServer || restarting) return;
+    setRestarting(true);
+    try {
+      await onRestartServer();
+    } finally {
+      setRestarting(false);
+    }
+  };
+
+  const activeCount = pane === "runtime" ? chunks.length : browserLogs.length;
+  const isCopied = copiedCount !== null && copiedCount === activeCount;
   const keyedChunks = buildKeyedChunks(chunks);
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-card">
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-3 py-2">
-        <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-          <TerminalIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
-          <span>Vivari Runtime Terminal</span>
-          <Badge variant="outline">{chunks.length} lines</Badge>
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <div className="inline-flex items-center rounded-md border border-border bg-background p-0.5">
+            <button
+              type="button"
+              aria-pressed={pane === "runtime"}
+              onClick={() => {
+                setPane("runtime");
+                setCopiedCount(null);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded px-2 py-0.5 text-xs font-medium transition-colors ${
+                pane === "runtime"
+                  ? "bg-accent text-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <TerminalIcon className="size-3" aria-hidden="true" />
+              <span>Runtime</span>
+              <span className="font-mono text-[10px] opacity-75">{chunks.length}</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={pane === "browser"}
+              onClick={() => {
+                setPane("browser");
+                setCopiedCount(null);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded px-2 py-0.5 text-xs font-medium transition-colors ${
+                pane === "browser"
+                  ? "bg-accent text-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <Globe className="size-3" aria-hidden="true" />
+              <span>Browser</span>
+              <span className="font-mono text-[10px] opacity-75">{browserLogs.length}</span>
+            </button>
+          </div>
+
+          {runningCommand && (
+            <Badge variant="outline" className="gap-1.5 font-mono text-[11px]">
+              <span className="size-1.5 rounded-full bg-ok" aria-hidden="true" />
+              <span className="max-w-36 truncate">{runningCommand}</span>
+            </Badge>
+          )}
         </div>
+
         <div className="flex items-center gap-1">
+          {onRestartServer && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              loading={restarting}
+              onClick={() => void handleRestartServer()}
+              className="h-7 gap-1 px-2 text-xs"
+            >
+              <RotateCw className="size-3" aria-hidden="true" />
+              <span>Restart server</span>
+            </Button>
+          )}
           <Button
             type="button"
             variant="ghost"
             size="sm"
-            disabled={chunks.length === 0}
+            disabled={activeCount === 0}
             onClick={handleCopy}
             className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
           >
@@ -99,15 +326,19 @@ export function StudioTerminalView({
               </>
             )}
           </Button>
-          {onClear && (
+          {(pane === "runtime" ? onClear : onClearBrowserLogs) && (
             <Button
               type="button"
               variant="ghost"
               size="sm"
-              disabled={chunks.length === 0}
+              disabled={activeCount === 0}
               onClick={() => {
                 setCopiedCount(null);
-                onClear();
+                if (pane === "runtime") {
+                  onClear?.();
+                } else {
+                  onClearBrowserLogs?.();
+                }
               }}
               className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
             >
@@ -136,79 +367,54 @@ export function StudioTerminalView({
         </div>
       )}
 
-      <div
-        data-scroll="console"
-        role="log"
-        aria-label="Workspace console output"
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-background p-3 font-mono text-xs leading-relaxed"
-      >
-        {chunks.length === 0 ? (
-          <p className="text-muted-foreground">
-            Vivari terminal ready. Commands run in the in-browser workspace.
-          </p>
-        ) : (
-          <div className="flex flex-col gap-0.5">
-            {keyedChunks.map(({ key, chunk }) => (
-              <span
-                key={key}
-                className={`whitespace-pre-wrap break-words ${chunkStreamClass(chunk.stream)}`}
-              >
-                {chunk.data}
-              </span>
-            ))}
-          </div>
-        )}
-      </div>
+      {pane === "runtime" ? (
+        <div
+          data-scroll="console"
+          role="log"
+          aria-label="Workspace console output"
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-background p-3 font-mono text-xs leading-relaxed"
+        >
+          {chunks.length === 0 ? (
+            <p className="text-muted-foreground">
+              Terminal ready. Run commands inside your browser workspace below.
+            </p>
+          ) : (
+            <div className="flex flex-col gap-0.5">
+              {keyedChunks.map(({ key, chunk }) => (
+                <span
+                  key={key}
+                  className={`whitespace-pre-wrap break-words ${chunkStreamClass(chunk.stream)}`}
+                >
+                  {chunk.data}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        <BrowserLogsPane
+          browserLogs={browserLogs}
+          autoRepairActive={autoRepairActive}
+          onFixWithAi={onFixWithAi}
+        />
+      )}
 
       {onRunCommand && (
-        <form
-          className="flex shrink-0 items-center gap-2 border-t border-border bg-muted/20 px-3 py-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void handleRunCommand();
+        <TerminalCommandForm
+          command={command}
+          running={running}
+          history={history}
+          historyIndex={historyIndex}
+          onCommandChange={(value) => {
+            setCommand(value);
+            setHistoryIndex(-1);
           }}
-        >
-          <span className="font-mono text-xs text-muted-foreground select-none" aria-hidden="true">
-            $
-          </span>
-          <Input
-            id="studio-terminal-command"
-            name="terminalCommand"
-            aria-label="Run terminal command"
-            placeholder="Run command (e.g. npm run build, npm install)..."
-            value={command}
-            disabled={running}
-            onChange={(event) => {
-              setCommand(event.target.value);
-              setHistoryIndex(-1);
-            }}
-            onKeyDown={(event) => {
-              if (event.key === "ArrowUp" && history.length > 0) {
-                event.preventDefault();
-                const nextIndex = Math.min(history.length - 1, historyIndex + 1);
-                setHistoryIndex(nextIndex);
-                setCommand(history[nextIndex] ?? "");
-              } else if (event.key === "ArrowDown" && historyIndex >= 0) {
-                event.preventDefault();
-                const nextIndex = historyIndex - 1;
-                setHistoryIndex(nextIndex);
-                setCommand(nextIndex >= 0 ? (history[nextIndex] ?? "") : "");
-              }
-            }}
-            className="h-8 flex-1 border-none bg-transparent px-1 font-mono text-xs shadow-none focus-visible:ring-0"
-          />
-          <Button
-            type="submit"
-            variant="outline"
-            size="sm"
-            loading={running}
-            disabled={command.trim().length === 0}
-            className="h-7 shrink-0 gap-1 px-2.5 text-xs"
-          >
-            <span>Run</span>
-            <CornerDownLeft className="size-3" aria-hidden="true" />
-          </Button>
-        </form>
+          onHistorySelect={(nextIndex, value) => {
+            setHistoryIndex(nextIndex);
+            setCommand(value);
+          }}
+          onSubmit={() => void handleRunCommand()}
+        />
       )}
     </div>
   );

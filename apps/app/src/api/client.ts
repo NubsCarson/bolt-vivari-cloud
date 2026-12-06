@@ -10,6 +10,8 @@ import type {
   CheckoutResponse,
   CloudConnectionSummary,
   ContextProfileResponse,
+  CreateCheckpointRequest,
+  CreateCheckpointResponse,
   CreateOperatorGoalRequest,
   CreateWorkspaceInput,
   DatabaseBinding,
@@ -18,11 +20,15 @@ import type {
   DeploymentEvent,
   EnhancePromptRequest,
   EnhancePromptResponse,
+  ForkWorkspaceRequest,
+  ForkWorkspaceResponse,
   GenerateGtmPlaybookRequest,
   GitHubPushWorkspaceResult,
   GtmArtifact,
   GtmArtifactStatus,
   GtmPlaybook,
+  ImportGitHubRepoRequest,
+  ImportGitHubRepoResponse,
   InjectStripePaywallRequest,
   InjectViralGrowthRequest,
   OperatorGoal,
@@ -31,6 +37,8 @@ import type {
   ProvisionDatabaseOptions,
   QuotaExceededPayload,
   RepairTurnRequest,
+  RewindWorkspaceRequest,
+  RewindWorkspaceResponse,
   SqlMigrationInput,
   StepOperatorGoalRequest,
   StripePaywallInjectionResult,
@@ -165,6 +173,7 @@ export interface ApiHealthResponse {
   readonly freePlatformStarterEnabled?: boolean;
   readonly puterFreeEnabled?: boolean;
   readonly managedProvisioningEnabled?: boolean;
+  readonly userOwnedDeployEnabled?: boolean;
   readonly providers?: {
     readonly openrouter?: boolean;
     readonly anthropic?: boolean;
@@ -224,7 +233,12 @@ export interface PlatformApiClient {
   createWorkspace(input: CreateWorkspaceInput): Promise<Workspace>;
   getWorkspace(id: string): Promise<WorkspaceDetailResponse>;
   renameWorkspace?(id: string, title: string): Promise<Workspace>;
+  pinWorkspace?(id: string, pinned: boolean): Promise<Workspace>;
   duplicateWorkspace?(id: string, title?: string): Promise<Workspace>;
+  createCheckpoint?(id: string, body: CreateCheckpointRequest): Promise<CreateCheckpointResponse>;
+  rewindWorkspace?(id: string, body: RewindWorkspaceRequest): Promise<RewindWorkspaceResponse>;
+  forkWorkspace?(id: string, body: ForkWorkspaceRequest): Promise<ForkWorkspaceResponse>;
+  importGitHubRepo?(body: ImportGitHubRepoRequest): Promise<ImportGitHubRepoResponse>;
   deleteWorkspace(id: string): Promise<void>;
   saveSnapshot(id: string, payload: WorkspaceSnapshotPayload): Promise<WorkspaceSnapshot>;
   getLatestSnapshot(id: string): Promise<WorkspaceSnapshotPayload | null>;
@@ -638,6 +652,14 @@ function createWorkspaceAndGitHubApiMethods(fetchFn: typeof fetch) {
       );
       return "workspace" in data ? data.workspace : data;
     },
+    pinWorkspace: async (id: string, pinned: boolean): Promise<Workspace> => {
+      const data = await requestJson<Workspace | { readonly workspace: Workspace }>(
+        fetchFn,
+        `/api/workspaces/${encodeURIComponent(id)}`,
+        { method: "PATCH", body: JSON.stringify({ pinned }) },
+      );
+      return "workspace" in data ? data.workspace : data;
+    },
     duplicateWorkspace: async (id: string, title?: string): Promise<Workspace> => {
       const data = await requestJson<Workspace | { readonly workspace: Workspace }>(
         fetchFn,
@@ -646,6 +668,40 @@ function createWorkspaceAndGitHubApiMethods(fetchFn: typeof fetch) {
       );
       return "workspace" in data ? data.workspace : data;
     },
+    createCheckpoint: (
+      id: string,
+      body: CreateCheckpointRequest,
+    ): Promise<CreateCheckpointResponse> =>
+      requestJson<CreateCheckpointResponse>(
+        fetchFn,
+        `/api/workspaces/${encodeURIComponent(id)}/checkpoints`,
+        { method: "POST", body: JSON.stringify(body) },
+      ),
+    rewindWorkspace: (
+      id: string,
+      body: RewindWorkspaceRequest,
+    ): Promise<RewindWorkspaceResponse> =>
+      requestJson<RewindWorkspaceResponse>(
+        fetchFn,
+        `/api/workspaces/${encodeURIComponent(id)}/rewind`,
+        { method: "POST", body: JSON.stringify(body) },
+      ),
+    forkWorkspace: (
+      id: string,
+      body: ForkWorkspaceRequest,
+    ): Promise<ForkWorkspaceResponse> =>
+      requestJson<ForkWorkspaceResponse>(
+        fetchFn,
+        `/api/workspaces/${encodeURIComponent(id)}/fork`,
+        { method: "POST", body: JSON.stringify(body) },
+      ),
+    importGitHubRepo: (
+      body: ImportGitHubRepoRequest,
+    ): Promise<ImportGitHubRepoResponse> =>
+      requestJson<ImportGitHubRepoResponse>(fetchFn, "/api/import/github", {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
     connectGitHub: async (token: string, accountLabel?: string): Promise<CloudConnectionSummary> => {
       const data = await requestJson<
         CloudConnectionSummary | { readonly connection: CloudConnectionSummary }

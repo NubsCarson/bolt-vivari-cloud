@@ -12,6 +12,19 @@ import { z } from "zod";
 export const MAX_HISTORY_CHARS = 48_000;
 export const MAX_REPAIR_FILES_CHARS = 48_000;
 export const MAX_SYSTEM_HINTS_CHARS = 8_000;
+export const MAX_LOCKED_FILES_COUNT = 50;
+export const MAX_CONTEXT_FILES_COUNT = 12;
+export const MAX_CONTEXT_FILE_CHARS = 8_000;
+export const MAX_CONTEXT_FILES_TOTAL_CHARS = 24_000;
+
+export function normalizeGatewayFilePath(rawPath: string): string {
+  return rawPath
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\/+/, "")
+    .replace(/^(?:\.\/)+/, "")
+    .replace(/\/+/g, "/");
+}
 
 export function boundAgentMessageHistory(
   messages: readonly AgentMessage[],
@@ -147,19 +160,76 @@ export function parseContextExtractionJson(rawText: string): ContextExtractionPa
   };
 }
 
-export function buildChatSystemPrompt(input: AgentContextInput): string {
-  const parts: string[] = [
-    "You are vibecel, an AI application builder that runs live React + Vite web apps in a browser sandbox.",
-    "Always reply concisely and clearly. When the user wants to build or modify an application, emit structured XML action blocks:",
-    '<bolt_intent mode="build_app" reason="short reason"/>',
-    '<bolt_file op="write" path="relative/path.tsx">full file content</bolt_file>',
-    '<bolt_file op="delete" path="relative/path.tsx"></bolt_file>',
-    '<bolt_shell cwd=".">npm install</bolt_shell>',
-    "When answering a general question without modifying code, emit <bolt_intent mode=\"chat\" reason=\"short reason\"/> and plain markdown text only.",
-    "Every generated React + Vite app MUST include complete, valid, runnable package.json, index.html, vite.config.ts, src/main.tsx, src/App.tsx, and src/styles.css with zero external unbundled CDN scripts.",
-    "Built-in VibeCloud Managed Backend (zero external Supabase/OpenRouter/Stripe setup required): when building full-stack apps that need persistence, user accounts, file uploads, LLM calls, or checkout, target the workspace's provisioned VibeCloud env vars (VIBECLOUD_PROJECT_ID, VIBECLOUD_APP_KEY, VIBECLOUD_DB_URL for JSON/SQL tables, VIBECLOUD_AUTH_URL for signup/login/me, VIBECLOUD_STORAGE_URL for R2 object storage, VIBECLOUD_AI_BASE_URL for OpenAI-compatible /chat/completions at 20% transparent markup with Authorization: Bearer <VIBECLOUD_APP_KEY>, and VIBECLOUD_BILLING_URL for app plans/checkout/entitlements). Gracefully fall back to localStorage preview state when env vars are not yet provisioned.",
+function collectUniquePaths(paths: readonly string[] | undefined, limit: number): readonly string[] {
+  if (!paths || paths.length === 0) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of paths) {
+    const normalized = normalizeGatewayFilePath(raw);
+    if (!normalized || seen.has(normalized)) {
+      continue;
+    }
+    seen.add(normalized);
+    out.push(normalized);
+    if (out.length >= limit) {
+      break;
+    }
+  }
+  return out;
+}
+
+function buildContextFilesSection(
+  contextFiles: readonly string[] | undefined,
+  contextFileContents: Readonly<Record<string, string>> | undefined,
+): string | null {
+  const normalizedContents = new Map<string, string>();
+  if (contextFileContents) {
+    for (const [rawPath, content] of Object.entries(contextFileContents)) {
+      const normalized = normalizeGatewayFilePath(rawPath);
+      if (normalized && !normalizedContents.has(normalized)) {
+        normalizedContents.set(normalized, content);
+      }
+    }
+  }
+
+  const orderedPaths = collectUniquePaths(
+    [...(contextFiles ?? []), ...normalizedContents.keys()],
+    MAX_CONTEXT_FILES_COUNT,
+  );
+  if (orderedPaths.length === 0) {
+    return null;
+  }
+
+  const blocks: string[] = [
+    `Prioritized @file Context (user explicitly selected these workspace files; prioritize them in your response): ${orderedPaths.join(", ")}.`,
   ];
 
+  let usedChars = 0;
+  for (const filePath of orderedPaths) {
+    const content = normalizedContents.get(filePath);
+    if (content === undefined) {
+      continue;
+    }
+    const remaining = MAX_CONTEXT_FILES_TOTAL_CHARS - usedChars;
+    if (remaining <= 0) {
+      break;
+    }
+    const header = `--- PINNED FILE: ${filePath} ---\n`;
+    const bodyBudget = Math.min(MAX_CONTEXT_FILE_CHARS, Math.max(0, remaining - header.length));
+    if (bodyBudget <= 0) {
+      break;
+    }
+    const section = `${header}${content.slice(0, bodyBudget)}`;
+    blocks.push(section);
+    usedChars += section.length;
+  }
+
+  return blocks.join("\n\n");
+}
+
+function appendSharedContextSections(parts: string[], input: AgentContextInput): void {
   if (input.personalContext) {
     parts.push(
       `Personal Context Profile (structured, opt-in): Role=${input.personalContext.role}; Industry=${input.personalContext.industry}; Tools=${input.personalContext.toolsUsed.join(", ")}; Focus=${input.personalContext.focusAreas.join(", ")}.`,
@@ -172,9 +242,53 @@ export function buildChatSystemPrompt(input: AgentContextInput): string {
     );
   }
 
+  const locked = collectUniquePaths(input.lockedFiles, MAX_LOCKED_FILES_COUNT);
+  if (locked.length > 0) {
+    parts.push(
+      `User-Locked Files (STRICT — DO NOT modify, patch, overwrite, or delete these user-locked files): ${locked.join(", ")}.`,
+    );
+  }
+
+  const contextSection = buildContextFilesSection(input.contextFiles, input.contextFileContents);
+  if (contextSection) {
+    parts.push(contextSection);
+  }
+
   if (input.systemHints) {
     parts.push(input.systemHints.slice(0, MAX_SYSTEM_HINTS_CHARS));
   }
+}
+
+export function buildDiscussSystemPrompt(input: AgentContextInput): string {
+  const parts: string[] = [
+    "You are vibecel in Discuss & Plan mode for a live React + Vite web application workspace.",
+    "Explain existing code, diagnose bugs, compare tradeoffs, and propose concrete step-by-step architecture and implementation plans in clear markdown.",
+    "STRICT READ-ONLY RULE: NEVER emit <bolt_file> or <bolt_shell> tags, and NEVER write, patch, or delete files or run shell commands while in Discuss mode.",
+    'Always start with <bolt_intent mode="chat" reason="Discuss and plan without modifying files"/> followed by concise markdown with numbered steps and affected file paths so the user can review and click Build this plan when ready.',
+  ];
+
+  appendSharedContextSections(parts, input);
+  return parts.join("\n\n");
+}
+
+export function buildChatSystemPrompt(input: AgentContextInput): string {
+  if (input.chatIntent === "discuss") {
+    return buildDiscussSystemPrompt(input);
+  }
+
+  const parts: string[] = [
+    "You are vibecel, an AI application builder that runs live React + Vite web apps in a browser sandbox.",
+    "Always reply concisely and clearly. When the user wants to build or modify an application, emit structured XML action blocks:",
+    '<bolt_intent mode="build_app" reason="short reason"/>',
+    '<bolt_file op="write" path="relative/path.tsx">full file content</bolt_file>',
+    '<bolt_file op="delete" path="relative/path.tsx"></bolt_file>',
+    '<bolt_shell cwd=".">npm install</bolt_shell>',
+    "When answering a general question without modifying code, emit <bolt_intent mode=\"chat\" reason=\"short reason\"/> and plain markdown text only.",
+    "Every generated React + Vite app MUST include complete, valid, runnable package.json, index.html, vite.config.ts, src/main.tsx, src/App.tsx, and src/styles.css with zero external unbundled CDN scripts.",
+    "Built-in VibeCloud Managed Backend (zero external Supabase/OpenRouter/Stripe setup required): when building full-stack apps that need persistence, user accounts, file uploads, LLM calls, or checkout, target the workspace's provisioned VibeCloud env vars (VIBECLOUD_PROJECT_ID, VIBECLOUD_APP_KEY, VIBECLOUD_DB_URL for JSON/SQL tables, VIBECLOUD_AUTH_URL for signup/login/me, VIBECLOUD_STORAGE_URL for R2 object storage, VIBECLOUD_AI_BASE_URL for OpenAI-compatible /chat/completions at 20% transparent markup with Authorization: Bearer <VIBECLOUD_APP_KEY>, and VIBECLOUD_BILLING_URL for app plans/checkout/entitlements). Gracefully fall back to localStorage preview state when env vars are not yet provisioned.",
+  ];
+
+  appendSharedContextSections(parts, input);
 
   return parts.join("\n\n");
 }

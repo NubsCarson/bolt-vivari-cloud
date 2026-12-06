@@ -24,8 +24,10 @@ import {
   boundAgentMessageHistory,
   buildChatSystemPrompt,
   buildContextExtractionPrompt,
+  buildDiscussSystemPrompt,
   buildRepairSystemPrompt,
   createStructuredActionParser,
+  normalizeGatewayFilePath,
   parseContextExtractionJson,
 } from "./protocol.ts";
 import { completeAnthropicJson, streamAnthropic } from "./providers/anthropic.ts";
@@ -222,6 +224,52 @@ function resolveWireMaxPriceForTarget(
   }).wireMaxPrice;
 }
 
+function buildLockedPathSet(lockedFiles: readonly string[] | undefined): ReadonlySet<string> {
+  const out = new Set<string>();
+  if (!lockedFiles) {
+    return out;
+  }
+  for (const raw of lockedFiles) {
+    const normalized = normalizeGatewayFilePath(raw);
+    if (normalized) {
+      out.add(normalized);
+    }
+  }
+  return out;
+}
+
+function guardStreamEventForContext(
+  event: AgentStreamEvent,
+  isDiscussMode: boolean,
+  lockedPathSet: ReadonlySet<string>,
+): AgentStreamEvent | null {
+  if (isDiscussMode) {
+    if (event.type === "file_op" || event.type === "shell_op") {
+      return null;
+    }
+    if (event.type === "intent") {
+      return {
+        type: "intent",
+        mode: "chat",
+        reason: event.reason || "Discuss mode requested; no workspace mutations allowed.",
+      };
+    }
+    return event;
+  }
+
+  if (event.type === "file_op" && lockedPathSet.size > 0) {
+    const normalized = normalizeGatewayFilePath(event.path);
+    if (normalized && lockedPathSet.has(normalized)) {
+      return {
+        type: "status",
+        message: `Skipped locked file: ${normalized}`,
+      };
+    }
+  }
+
+  return event;
+}
+
 function invokeProviderStream(
   provider: CloudProviderId,
   request: ProviderCallRequest,
@@ -286,13 +334,21 @@ export class PlatformGatewayAdapter implements AgentRuntimeAdapter {
       return;
     }
 
+    const isDiscussMode = input.chatIntent === "discuss";
+    const lockedPathSet = buildLockedPathSet(input.lockedFiles);
     const boundedMessages = boundAgentMessageHistory(input.messages);
-    const systemPrompt = buildChatSystemPrompt(input);
+    const systemPrompt = isDiscussMode ? buildDiscussSystemPrompt(input) : buildChatSystemPrompt(input);
     const signal = composeAbortSignal(input.signal, this.config.timeoutMs ?? 90_000);
-    const fallbackIntent = detectBuildIntent(
-      boundedMessages,
-      (input.workspaceSummary?.files.length ?? 0) > 0,
-    );
+    const fallbackIntent = isDiscussMode
+      ? {
+          mode: "chat" as const,
+          reason: "Discuss mode requested; no workspace mutations allowed.",
+          recommendedLane: effectiveLane,
+        }
+      : detectBuildIntent(
+          boundedMessages,
+          (input.workspaceSummary?.files.length ?? 0) > 0,
+        );
     const maxOutputTokens =
       typeof input.maxOutputTokens === "number" && Number.isFinite(input.maxOutputTokens) && input.maxOutputTokens > 0
         ? Math.floor(input.maxOutputTokens)
@@ -343,7 +399,11 @@ export class PlatformGatewayAdapter implements AgentRuntimeAdapter {
           if (chunk.type === "text") {
             emittedAnyChunk = true;
             const parsedEvents = parser.push(chunk.delta);
-            for (const ev of parsedEvents) {
+            for (const rawEv of parsedEvents) {
+              const ev = guardStreamEventForContext(rawEv, isDiscussMode, lockedPathSet);
+              if (!ev) {
+                continue;
+              }
               if (ev.type === "intent") {
                 emittedIntent = true;
               } else if (!emittedIntent && (ev.type === "file_op" || ev.type === "shell_op")) {
@@ -364,7 +424,11 @@ export class PlatformGatewayAdapter implements AgentRuntimeAdapter {
         }
 
         const tailEvents = parser.flush();
-        for (const ev of tailEvents) {
+        for (const rawEv of tailEvents) {
+          const ev = guardStreamEventForContext(rawEv, isDiscussMode, lockedPathSet);
+          if (!ev) {
+            continue;
+          }
           if (ev.type === "intent") {
             emittedIntent = true;
           }

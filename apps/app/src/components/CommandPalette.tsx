@@ -4,9 +4,11 @@ import {
   CreditCard,
   Crosshair,
   FolderGit2,
+  FolderInput,
   GitBranch,
   KeyRound,
   Moon,
+  PanelLeft,
   Plus,
   Search,
   ShieldCheck,
@@ -31,6 +33,8 @@ interface PaletteItem {
   readonly icon:
     | "workspace"
     | "new"
+    | "import"
+    | "sidebar"
     | "duplicate"
     | "starter"
     | "publish"
@@ -46,6 +50,8 @@ interface PaletteItem {
 function PaletteIcon({ kind }: { readonly kind: PaletteItem["icon"] }) {
   if (kind === "workspace") return <FolderGit2 className="size-3.5 text-muted-foreground" aria-hidden="true" />;
   if (kind === "new") return <Plus className="size-3.5 text-muted-foreground" aria-hidden="true" />;
+  if (kind === "import") return <FolderInput className="size-3.5 text-muted-foreground" aria-hidden="true" />;
+  if (kind === "sidebar") return <PanelLeft className="size-3.5 text-muted-foreground" aria-hidden="true" />;
   if (kind === "duplicate") return <Copy className="size-3.5 text-muted-foreground" aria-hidden="true" />;
   if (kind === "starter") return <Sparkles className="size-3.5 text-muted-foreground" aria-hidden="true" />;
   if (kind === "publish") return <Upload className="size-3.5 text-muted-foreground" aria-hidden="true" />;
@@ -72,6 +78,14 @@ export function CommandPalette({ snapshot, store }: CommandPaletteProps) {
   const isAuthenticated = snapshot.auth.authenticated;
   const healthFlags = snapshot.health;
 
+  const normalized = query.trim().toLowerCase();
+  const matchingWorkspaces = isAuthenticated
+    ? (normalized
+        ? snapshot.workspaces.filter((ws) => ws.title.toLowerCase().includes(normalized))
+        : snapshot.workspaces
+      ).slice(0, normalized ? 24 : 12)
+    : [];
+
   const items: PaletteItem[] = [
     {
       id: "action-new",
@@ -81,6 +95,26 @@ export function CommandPalette({ snapshot, store }: CommandPaletteProps) {
       icon: "new",
       run: () => closeAnd(() => store.returnHome()),
     },
+    ...(isAuthenticated
+      ? [
+          {
+            id: "action-import",
+            group: "Workspaces" as const,
+            label: "Import project",
+            hint: "GitHub, folder, or ZIP",
+            icon: "import" as const,
+            run: () => closeAnd(() => store.openModal("import")),
+          },
+          {
+            id: "action-sidebar",
+            group: "Workspaces" as const,
+            label: snapshot.sidebarOpen ? "Hide projects sidebar" : "Show projects sidebar",
+            hint: "⌘\\",
+            icon: "sidebar" as const,
+            run: () => closeAnd(() => store.toggleSidebar()),
+          },
+        ]
+      : []),
     ...(isAuthenticated && activeWs
       ? [
           {
@@ -93,16 +127,14 @@ export function CommandPalette({ snapshot, store }: CommandPaletteProps) {
           },
         ]
       : []),
-    ...(isAuthenticated
-      ? snapshot.workspaces.slice(0, 8).map((ws): PaletteItem => ({
-          id: `ws-${ws.id}`,
-          group: "Workspaces",
-          label: ws.title,
-          hint: "Open",
-          icon: "workspace",
-          run: () => closeAnd(() => void store.openWorkspace(ws.id)),
-        }))
-      : []),
+    ...matchingWorkspaces.map((ws): PaletteItem => ({
+      id: `ws-${ws.id}`,
+      group: "Workspaces",
+      label: ws.title,
+      hint: ws.pinned ? "Pinned" : "Open",
+      icon: "workspace",
+      run: () => closeAnd(() => void store.openWorkspace(ws.id)),
+    })),
     ...QUICK_BUILD_STARTERS.map((starter): PaletteItem => ({
       id: `starter-${starter.id}`,
       group: "Starters",
@@ -125,13 +157,14 @@ export function CommandPalette({ snapshot, store }: CommandPaletteProps) {
       : []),
     ...(isAuthenticated
       ? [
-          ...(healthFlags?.managedProvisioningEnabled !== false
+          ...(healthFlags?.userOwnedDeployEnabled !== false ||
+          healthFlags?.managedProvisioningEnabled !== false
             ? [
                 {
                   id: "action-github",
                   group: "Actions" as const,
                   label: "Push to GitHub",
-                  hint: "Publish & GitHub",
+                  hint: "GitHub repo",
                   icon: "github" as const,
                   run: () => closeAnd(() => store.openModal("publish")),
                 },
@@ -141,10 +174,7 @@ export function CommandPalette({ snapshot, store }: CommandPaletteProps) {
             id: "action-publish",
             group: "Actions" as const,
             label: "Publish app",
-            hint:
-              healthFlags?.managedProvisioningEnabled === false
-                ? "Export runnable ZIP"
-                : "Vercel, GitHub & VibeCloud",
+            hint: "ZIP, GitHub, Vercel & Supabase",
             icon: "publish" as const,
             run: () => closeAnd(() => store.openModal("publish")),
           },
@@ -160,7 +190,7 @@ export function CommandPalette({ snapshot, store }: CommandPaletteProps) {
             id: "action-billing",
             group: "Actions" as const,
             label: "Plans & Billing",
-            hint: healthFlags?.byokEnabled === false ? "Plans & usage" : "Dollars-only & BYOK",
+            hint: "Plans & API key",
             icon: "billing" as const,
             run: () => closeAnd(() => store.openModal("billing")),
           },
@@ -184,7 +214,6 @@ export function CommandPalette({ snapshot, store }: CommandPaletteProps) {
     },
   ];
 
-  const normalized = query.trim().toLowerCase();
   const filtered = normalized
     ? items.filter(
         (item) =>

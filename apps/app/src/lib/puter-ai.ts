@@ -1,4 +1,5 @@
 import type {
+  ChatIntent,
   ChatMessage,
   ModelLane,
   PersonalContextProfile,
@@ -136,6 +137,9 @@ export interface PuterStudioTurnInput {
   readonly prompt: string;
   readonly preset: PuterPresetId;
   readonly mode: WorkspaceMode;
+  readonly chatIntent?: ChatIntent;
+  readonly lockedFiles?: readonly string[];
+  readonly contextFiles?: readonly string[];
   readonly history?: readonly ChatMessage[];
   readonly personalContext?: PersonalContextProfile | null;
   readonly workspaceSummary?: WorkspaceSummaryInput;
@@ -458,12 +462,27 @@ export async function* streamPuterStudioTurn(
   const preset = getPuterPreset(input.preset);
   const systemPrompt = buildPuterChatSystemPrompt({
     mode: input.mode,
+    chatIntent: input.chatIntent,
+    lockedFiles: input.lockedFiles,
+    contextFiles: input.contextFiles,
     personalContext: input.personalContext,
     workspaceSummary: input.workspaceSummary,
     existingFiles: input.existingFiles,
   });
   const messages = buildWireMessages(systemPrompt, input.history, input.prompt);
-  yield* streamPuterMessages(messages, preset, input.signal, input.sdk);
+  const lockedSet = new Set(input.lockedFiles ?? []);
+  for await (const event of streamPuterMessages(messages, preset, input.signal, input.sdk)) {
+    if (input.chatIntent === "discuss") {
+      if (event.type === "file_op" || event.type === "shell_op" || event.type === "intent_upgrade") {
+        continue;
+      }
+    }
+    if (event.type === "file_op" && lockedSet.has(event.path)) {
+      yield { type: "status", message: `Skipped locked file: ${event.path}` };
+      continue;
+    }
+    yield event;
+  }
 }
 
 export async function* streamPuterRepairTurn(

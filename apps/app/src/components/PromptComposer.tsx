@@ -1,9 +1,10 @@
 import { useRef, useState } from "react";
-import { ArrowUp, ChevronDown, Crosshair, ImagePlus, Square, Wand2, X } from "lucide-react";
+import { ArrowUp, AtSign, ChevronDown, Crosshair, FileCode2, ImagePlus, Square, Wand2, X } from "lucide-react";
 import {
   ALLOWED_IMAGE_ATTACHMENT_MEDIA_TYPES,
   MAX_CHAT_IMAGE_ATTACHMENTS,
   MAX_IMAGE_ATTACHMENT_BYTES,
+  type ChatIntent,
   type EnhancePromptResponse,
   type FreeStarterStatus,
   type ImageAttachment,
@@ -32,6 +33,12 @@ export interface PromptComposerProps {
   readonly hybridFreeEnabled?: boolean;
   readonly usingFreeStarter?: boolean;
   readonly onConnectPuter?: () => void;
+  readonly chatIntent?: ChatIntent;
+  readonly onChatIntentChange?: (intent: ChatIntent) => void;
+  readonly availableFiles?: readonly string[];
+  readonly contextFiles?: readonly string[];
+  readonly onAddContextFile?: (path: string) => void;
+  readonly onRemoveContextFile?: (path: string) => void;
   readonly selectedElement?: VivariSelectedElement | null;
   readonly onClearSelectedElement?: () => void;
   readonly onLaneChange: (lane: LaneSelection) => void;
@@ -274,6 +281,101 @@ function LanePickerPopover({
   );
 }
 
+function ContextChipsStrip({
+  contextFiles,
+  onRemove,
+}: {
+  readonly contextFiles: readonly string[];
+  readonly onRemove?: (path: string) => void;
+}) {
+  if (contextFiles.length === 0) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {contextFiles.map((filePath) => (
+        <span
+          key={filePath}
+          className="inline-flex items-center gap-1 rounded-md border border-border bg-muted/60 py-0.5 pr-1.5 pl-2 font-mono text-xs text-foreground"
+        >
+          <FileCode2 className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <span className="max-w-40 truncate">@{filePath}</span>
+          {onRemove && (
+            <button
+              type="button"
+              aria-label={`Remove context file ${filePath}`}
+              onClick={() => onRemove(filePath)}
+              className="inline-flex size-4 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <X className="size-2.5" aria-hidden="true" />
+            </button>
+          )}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function ContextFilePickerPopover({
+  availableFiles,
+  contextFiles,
+  onAdd,
+}: {
+  readonly availableFiles: readonly string[];
+  readonly contextFiles: readonly string[];
+  readonly onAdd: (path: string) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const normalized = query.trim().toLowerCase();
+  const candidates = availableFiles
+    .filter((filePath) => !contextFiles.includes(filePath))
+    .filter((filePath) => (normalized ? filePath.toLowerCase().includes(normalized) : true))
+    .slice(0, 14);
+
+  return (
+    <Popover
+      triggerLabel="Add file context"
+      triggerClassName="size-8 rounded-lg border-transparent bg-transparent p-0 text-muted-foreground hover:bg-accent hover:text-foreground"
+      contentClassName="w-64 p-2"
+      trigger={<AtSign className="size-3.5" aria-hidden="true" />}
+    >
+      {(close) => (
+        <div className="flex flex-col gap-1.5">
+          <Input
+            id="composer-context-file-search"
+            name="contextFileSearch"
+            aria-label="Filter files to mention"
+            placeholder="Pick a file..."
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            className="h-7 text-xs"
+          />
+          {candidates.length === 0 ? (
+            <p className="px-2 py-2 text-xs text-muted-foreground">No files available.</p>
+          ) : (
+            <ul className="flex max-h-44 flex-col gap-0.5 overflow-y-auto">
+              {candidates.map((filePath) => (
+                <li key={filePath}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onAdd(filePath);
+                      setQuery("");
+                      close();
+                    }}
+                    className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left font-mono text-xs text-foreground hover:bg-accent"
+                  >
+                    <FileCode2 className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+                    <span className="truncate">{filePath}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </Popover>
+  );
+}
+
 function SelectedElementChip({
   selectedElement,
   onClear,
@@ -307,6 +409,201 @@ function SelectedElementChip({
   );
 }
 
+function ComposerToolbar({
+  compact,
+  disabled,
+  busy,
+  busyEnhance,
+  usingFreeStarter,
+  attachmentsCount,
+  draftHasText,
+  fileInputRef,
+  onPickFiles,
+  availableFiles,
+  contextFiles,
+  onAddContextFile,
+  chatIntent,
+  onChatIntentChange,
+  onEnhance,
+  lane,
+  tier,
+  canUseReasoning,
+  freeStarter,
+  puter,
+  hybridFreeEnabled,
+  onConnectPuter,
+  onLaneChange,
+  onStop,
+}: {
+  readonly compact: boolean;
+  readonly disabled: boolean;
+  readonly busy: boolean;
+  readonly busyEnhance: boolean;
+  readonly usingFreeStarter: boolean;
+  readonly attachmentsCount: number;
+  readonly draftHasText: boolean;
+  readonly fileInputRef: React.RefObject<HTMLInputElement | null>;
+  readonly onPickFiles: (files: FileList) => void;
+  readonly availableFiles: readonly string[];
+  readonly contextFiles: readonly string[];
+  readonly onAddContextFile?: (path: string) => void;
+  readonly chatIntent: ChatIntent;
+  readonly onChatIntentChange?: (intent: ChatIntent) => void;
+  readonly onEnhance?: () => void;
+  readonly lane: LaneSelection;
+  readonly tier: SubscriptionTier;
+  readonly canUseReasoning: boolean;
+  readonly freeStarter: FreeStarterStatus | null;
+  readonly puter?: PuterAuthState;
+  readonly hybridFreeEnabled: boolean;
+  readonly onConnectPuter?: () => void;
+  readonly onLaneChange: (lane: LaneSelection) => void;
+  readonly onStop?: () => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-2 pt-1">
+      <div className="flex flex-wrap items-center gap-1">
+        <Input
+          ref={fileInputRef}
+          id={compact ? "studio-image-upload" : "home-image-upload"}
+          name="attachments"
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          multiple
+          aria-label="Upload screenshot or image"
+          className="sr-only"
+          onChange={(event) => {
+            if (event.target.files) {
+              onPickFiles(event.target.files);
+              event.target.value = "";
+            }
+          }}
+        />
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label="Attach image"
+          title={
+            usingFreeStarter
+              ? "Image uploads require Pro ($20/mo) or your own API key"
+              : "Attach screenshot or image"
+          }
+          disabled={
+            disabled ||
+            busy ||
+            usingFreeStarter ||
+            attachmentsCount >= MAX_CHAT_IMAGE_ATTACHMENTS
+          }
+          onClick={() => fileInputRef.current?.click()}
+          className="size-8 rounded-lg text-muted-foreground hover:text-foreground"
+        >
+          <ImagePlus className="size-4" aria-hidden="true" />
+        </Button>
+
+        {onAddContextFile && availableFiles.length > 0 && (
+          <ContextFilePickerPopover
+            availableFiles={availableFiles}
+            contextFiles={contextFiles}
+            onAdd={onAddContextFile}
+          />
+        )}
+
+        {onChatIntentChange && (
+          <div
+            role="group"
+            aria-label="Chat mode"
+            className="inline-flex items-center rounded-lg border border-border bg-background p-0.5 text-xs"
+          >
+            <button
+              type="button"
+              aria-pressed={chatIntent === "build"}
+              onClick={() => onChatIntentChange("build")}
+              className={`rounded-md px-2 py-0.5 font-medium transition-colors ${
+                chatIntent === "build"
+                  ? "bg-accent text-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              Build
+            </button>
+            <button
+              type="button"
+              aria-pressed={chatIntent === "discuss"}
+              onClick={() => onChatIntentChange("discuss")}
+              className={`rounded-md px-2 py-0.5 font-medium transition-colors ${
+                chatIntent === "discuss"
+                  ? "bg-accent text-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              Discuss
+            </button>
+          </div>
+        )}
+
+        {onEnhance && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-label="Enhance prompt"
+            title="Enhance prompt"
+            disabled={disabled || busy || busyEnhance || !draftHasText}
+            onClick={onEnhance}
+            className="h-8 gap-1.5 rounded-lg px-2 text-xs text-muted-foreground hover:text-foreground"
+          >
+            {busyEnhance ? (
+              <Spinner size="sm" aria-hidden />
+            ) : (
+              <Wand2 className="size-3.5" aria-hidden="true" />
+            )}
+            <span className={compact ? "hidden sm:inline" : undefined}>Enhance</span>
+          </Button>
+        )}
+
+        <LanePickerPopover
+          lane={lane}
+          tier={tier}
+          canUseReasoning={canUseReasoning}
+          freeStarter={freeStarter}
+          puter={puter}
+          hybridFreeEnabled={hybridFreeEnabled}
+          usingFreeStarter={usingFreeStarter}
+          onConnectPuter={onConnectPuter}
+          onLaneChange={onLaneChange}
+        />
+      </div>
+
+      <div className="flex items-center gap-1.5">
+        {busy && onStop ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            aria-label="Stop generation"
+            onClick={onStop}
+            className="size-8 rounded-full"
+          >
+            <Square className="size-3" aria-hidden="true" />
+          </Button>
+        ) : (
+          <Button
+            type="submit"
+            variant="primary"
+            size="icon"
+            disabled={disabled || !draftHasText || busy}
+            aria-label="Send prompt"
+            className="size-8 rounded-full"
+          >
+            <ArrowUp className="size-4" aria-hidden="true" />
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function PromptComposer({
   lane,
   tier,
@@ -320,6 +617,12 @@ export function PromptComposer({
   hybridFreeEnabled = false,
   usingFreeStarter = false,
   onConnectPuter,
+  chatIntent = "build",
+  onChatIntentChange,
+  availableFiles = [],
+  contextFiles = [],
+  onAddContextFile,
+  onRemoveContextFile,
   selectedElement = null,
   onClearSelectedElement,
   onLaneChange,
@@ -404,6 +707,22 @@ export function PromptComposer({
     }
   };
 
+  const mentionMatch = onAddContextFile ? /(?:^|\s)@([a-zA-Z0-9_./-]*)$/.exec(draft) : null;
+  const mentionQuery = mentionMatch?.[1]?.toLowerCase() ?? null;
+  const inlineMentionFiles =
+    mentionQuery !== null
+      ? availableFiles
+          .filter((filePath) => !contextFiles.includes(filePath))
+          .filter((filePath) => filePath.toLowerCase().includes(mentionQuery))
+          .slice(0, 5)
+      : [];
+
+  const applyInlineMention = (filePath: string) => {
+    if (!onAddContextFile) return;
+    onAddContextFile(filePath);
+    setDraft((prev) => prev.replace(/(?:^|\s)@[a-zA-Z0-9_./-]*$/, " ").trimStart());
+  };
+
   return (
     <form
       data-vt="composer"
@@ -429,10 +748,32 @@ export function PromptComposer({
     >
       <AttachmentStrip attachments={attachments} onRemove={removeAttachment} />
 
+      <ContextChipsStrip contextFiles={contextFiles} onRemove={onRemoveContextFile} />
+
       <SelectedElementChip
         selectedElement={selectedElement}
         onClear={onClearSelectedElement}
       />
+
+      {inlineMentionFiles.length > 0 && (
+        <div
+          role="listbox"
+          aria-label="Matching workspace files"
+          className="flex flex-wrap items-center gap-1 rounded-lg border border-border bg-muted/40 p-1.5"
+        >
+          {inlineMentionFiles.map((filePath) => (
+            <button
+              key={filePath}
+              type="button"
+              onClick={() => applyInlineMention(filePath)}
+              className="inline-flex items-center gap-1 rounded-md bg-background px-2 py-0.5 font-mono text-xs text-foreground transition-colors hover:bg-accent"
+            >
+              <FileCode2 className="size-3 text-muted-foreground" aria-hidden="true" />
+              <span>{filePath}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       {attachmentError && (
         <p role="alert" className="px-1 text-xs text-destructive">
@@ -468,105 +809,32 @@ export function PromptComposer({
         className="resize-none border-none bg-transparent px-1 py-0.5 text-sm shadow-none focus-visible:ring-0"
       />
 
-      <div className="flex items-center justify-between gap-2 pt-1">
-        <div className="flex items-center gap-1">
-          <Input
-            ref={fileInputRef}
-            id={compact ? "studio-image-upload" : "home-image-upload"}
-            name="attachments"
-            type="file"
-            accept="image/png,image/jpeg,image/webp"
-            multiple
-            aria-label="Upload screenshot or image"
-            className="sr-only"
-            onChange={(event) => {
-              if (event.target.files) {
-                void addImageFiles(event.target.files);
-                event.target.value = "";
-              }
-            }}
-          />
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            aria-label="Attach image"
-            title={
-              usingFreeStarter
-                ? "Image uploads require Pro ($20/mo) or your own API key"
-                : "Attach screenshot or image"
-            }
-            disabled={
-              disabled ||
-              busy ||
-              usingFreeStarter ||
-              attachments.length >= MAX_CHAT_IMAGE_ATTACHMENTS
-            }
-            onClick={() => fileInputRef.current?.click()}
-            className="size-8 rounded-lg text-muted-foreground hover:text-foreground"
-          >
-            <ImagePlus className="size-4" aria-hidden="true" />
-          </Button>
-
-          {onEnhance && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              aria-label="Enhance prompt"
-              title="Enhance prompt"
-              disabled={disabled || busy || busyEnhance || draft.trim().length === 0}
-              onClick={() => void triggerEnhance()}
-              className="h-8 gap-1.5 rounded-lg px-2 text-xs text-muted-foreground hover:text-foreground"
-            >
-              {busyEnhance ? (
-                <Spinner size="sm" aria-hidden />
-              ) : (
-                <Wand2 className="size-3.5" aria-hidden="true" />
-              )}
-              <span className={compact ? "hidden sm:inline" : undefined}>Enhance</span>
-            </Button>
-          )}
-
-          <LanePickerPopover
-            lane={lane}
-            tier={tier}
-            canUseReasoning={canUseReasoning}
-            freeStarter={freeStarter}
-            puter={puter}
-            hybridFreeEnabled={hybridFreeEnabled}
-            usingFreeStarter={usingFreeStarter}
-            onConnectPuter={onConnectPuter}
-            onLaneChange={onLaneChange}
-          />
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          {busy && onStop ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="icon"
-              aria-label="Stop generation"
-              onClick={onStop}
-              className="size-8 rounded-full"
-            >
-              <Square className="size-3" aria-hidden="true" />
-            </Button>
-          ) : (
-            <Button
-              type="submit"
-              variant="primary"
-              size="icon"
-              disabled={disabled || draft.trim().length === 0 || busy}
-              aria-label="Send prompt"
-              className="size-8 rounded-full"
-            >
-              <ArrowUp className="size-4" aria-hidden="true" />
-            </Button>
-          )}
-        </div>
-      </div>
+      <ComposerToolbar
+        compact={compact}
+        disabled={disabled}
+        busy={busy}
+        busyEnhance={busyEnhance}
+        usingFreeStarter={usingFreeStarter}
+        attachmentsCount={attachments.length}
+        draftHasText={draft.trim().length > 0}
+        fileInputRef={fileInputRef}
+        onPickFiles={(list) => void addImageFiles(list)}
+        availableFiles={availableFiles}
+        contextFiles={contextFiles}
+        onAddContextFile={onAddContextFile}
+        chatIntent={chatIntent}
+        onChatIntentChange={onChatIntentChange}
+        onEnhance={onEnhance ? () => void triggerEnhance() : undefined}
+        lane={lane}
+        tier={tier}
+        canUseReasoning={canUseReasoning}
+        freeStarter={freeStarter}
+        puter={puter}
+        hybridFreeEnabled={hybridFreeEnabled}
+        onConnectPuter={onConnectPuter}
+        onLaneChange={onLaneChange}
+        onStop={onStop}
+      />
     </form>
   );
 }

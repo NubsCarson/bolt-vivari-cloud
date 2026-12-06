@@ -10,6 +10,7 @@ import type {
 } from "@repo/contracts";
 import { buildDemoRepairPatch, selectDemoAppBundle } from "./demo-templates.ts";
 import { detectBuildIntent } from "./models.ts";
+import { normalizeGatewayFilePath } from "./protocol.ts";
 
 function buildFollowUpChatResponse(prompt: string, personalContext?: PersonalContextProfile | null): string {
   const lower = prompt.toLowerCase();
@@ -265,6 +266,10 @@ export class MockDemoRuntimeAdapter implements AgentRuntimeAdapter {
       return toAsyncEventStream([{ type: "done", finishReason: "aborted" }]);
     }
 
+    const isDiscussMode = input.chatIntent === "discuss";
+    const lockedSet = new Set(
+      (input.lockedFiles ?? []).map((item) => normalizeGatewayFilePath(item)).filter(Boolean),
+    );
     const lastUserMessage = [...input.messages].reverse().find((msg) => msg.role === "user");
     const prompt = (lastUserMessage?.content ?? "").trim();
     const attachments = lastUserMessage?.attachments ?? [];
@@ -274,19 +279,24 @@ export class MockDemoRuntimeAdapter implements AgentRuntimeAdapter {
     );
 
     const forceBuild =
-      attachments.length > 0 ||
-      (input.lane === "frontier_code" && prompt.length > 0 && detected.mode === "build_app");
-    const mode = forceBuild ? "build_app" : detected.mode;
+      !isDiscussMode &&
+      (attachments.length > 0 ||
+        (input.lane === "frontier_code" && prompt.length > 0 && detected.mode === "build_app"));
+    const mode = isDiscussMode ? "chat" : forceBuild ? "build_app" : detected.mode;
     const events: AgentStreamEvent[] = [
       {
         type: "intent",
         mode,
-        reason: detected.reason,
+        reason: isDiscussMode
+          ? "Discuss mode requested; providing an architectural plan without modifying files."
+          : detected.reason,
       },
     ];
 
     if (mode === "chat") {
-      const reply = buildFollowUpChatResponse(prompt, input.personalContext);
+      const reply = isDiscussMode
+        ? `Plan for "${prompt || "your workspace"}":\n1. Review existing structure${input.contextFiles && input.contextFiles.length > 0 ? ` (${input.contextFiles.join(", ")})` : ""}.\n2. Keep changes scoped and respect any locked files${lockedSet.size > 0 ? ` (${[...lockedSet].join(", ")})` : ""}.\n3. Click **Build this plan** when you are ready to apply code edits.`
+        : buildFollowUpChatResponse(prompt, input.personalContext);
       const chunks = reply.match(/.{1,48}/g) ?? [reply];
       for (const chunk of chunks) {
         events.push({ type: "text_delta", delta: chunk });
@@ -315,6 +325,11 @@ export class MockDemoRuntimeAdapter implements AgentRuntimeAdapter {
 
     let totalOutputChars = visualPrefix.length + bundle.introText.length + bundle.summaryText.length;
     for (const [filePath, content] of Object.entries(bundle.files)) {
+      const normalized = normalizeGatewayFilePath(filePath);
+      if (normalized && lockedSet.has(normalized)) {
+        events.push({ type: "status", message: `Skipped locked file: ${normalized}` });
+        continue;
+      }
       totalOutputChars += content.length;
       events.push({
         type: "file_op",
