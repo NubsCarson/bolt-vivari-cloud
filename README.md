@@ -70,6 +70,12 @@ Copy `.env.example` to `.env` (auto-loaded via Node 26 `process.loadEnvFile` on 
    ```
 5. **VibeCloud Control Plane**. Set `VIBECLOUD_API_URL` to connect the [VibeCloud](https://github.com/lalalune/vibecloud) control plane. `MANAGED_PROVISIONING_ENABLED` is an explicit opt-in for managed provisioning.
 
+### Hosting and payment exposure
+
+The free browser studio uses the customer's OpenRouter key for model calls. Serving the app and storing workspaces can still incur Cloudflare charges. Workers and Durable Objects have separate account-wide spending limits. Usage reporting can lag, and those limits exclude stored data and the Workers Paid subscription fee. [Cloudflare spending limits](https://developers.cloudflare.com/billing/manage/spend-management/)
+
+Stripe can reverse the payment and debit a dispute fee after a customer has used hosted AI. Provider charges already incurred remain payable. An inference budget limits new requests based on the funds and usage known at admission. [Stripe dispute lifecycle](https://docs.stripe.com/disputes/how-disputes-work)
+
 ---
 
 ## Production Deployment (Cloudflare Workers + SQLite Durable Object)
