@@ -53,6 +53,8 @@ const PREVIEW_BRIDGE_PATHS = new Set([
   "/__vv-preview-boot.html",
 ]);
 
+const PREVIEW_ASSETS_PREFIX = "/__vv-preview";
+
 const FALLBACK_PREVIEW_BRIDGE_HTML = `<!doctype html>
 <html>
   <head>
@@ -113,6 +115,30 @@ export function isPreviewHost(hostHeader: string | null): boolean {
   );
 }
 
+async function fetchPreviewBridgeAsset(
+  assets: AssetsFetcherLike | undefined,
+  requestUrl: URL,
+  bridgePathname: string,
+  method: string,
+): Promise<Response | null> {
+  if (!assets) {
+    return null;
+  }
+  const assetUrl = new URL(`${PREVIEW_ASSETS_PREFIX}${bridgePathname}`, requestUrl.origin);
+  const assetReq = new Request(assetUrl.toString(), {
+    method: method === "HEAD" ? "HEAD" : "GET",
+  });
+  const response = await assets.fetch(assetReq);
+  if (response.status !== 200) {
+    return null;
+  }
+  const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+  if (bridgePathname === "/sw.js" && !contentType.includes("javascript")) {
+    return null;
+  }
+  return response;
+}
+
 function buildPreviewBridgeResponse(
   pathname: string,
   upstream: Response | null,
@@ -128,6 +154,7 @@ function buildPreviewBridgeResponse(
   headers.set("cross-origin-resource-policy", "cross-origin");
   headers.set("service-worker-allowed", "/");
   headers.set("x-content-type-options", "nosniff");
+  headers.set("cache-control", "no-cache");
   if (upstream && upstream.status === 200) {
     return new Response(upstream.body, { status: 200, headers });
   }
@@ -220,18 +247,42 @@ export default {
           },
         });
       }
-      if (!PREVIEW_BRIDGE_PATHS.has(url.pathname)) {
-        return new Response("Vivari preview service worker did not handle the request.", {
-          status: 404,
-          headers: {
-            "content-type": "text/plain; charset=utf-8",
-            "cross-origin-embedder-policy": "credentialless",
-            "cross-origin-resource-policy": "cross-origin",
-          },
-        });
+      if (PREVIEW_BRIDGE_PATHS.has(url.pathname)) {
+        const upstream = await fetchPreviewBridgeAsset(
+          env.ASSETS,
+          url,
+          url.pathname,
+          request.method,
+        );
+        return buildPreviewBridgeResponse(url.pathname, upstream);
       }
-      const upstream = env.ASSETS ? await env.ASSETS.fetch(request) : null;
-      return buildPreviewBridgeResponse(url.pathname, upstream);
+      if (url.pathname === "/preview" || url.pathname.startsWith("/preview/")) {
+        const upstream = await fetchPreviewBridgeAsset(
+          env.ASSETS,
+          url,
+          "/__vv-preview-boot.html",
+          request.method,
+        );
+        return buildPreviewBridgeResponse("/__vv-preview-boot.html", upstream);
+      }
+      return new Response("Vivari preview service worker did not handle the request.", {
+        status: 404,
+        headers: {
+          "content-type": "text/plain; charset=utf-8",
+          "cross-origin-embedder-policy": "credentialless",
+          "cross-origin-resource-policy": "cross-origin",
+        },
+      });
+    }
+
+    if (
+      url.pathname === PREVIEW_ASSETS_PREFIX ||
+      url.pathname.startsWith(`${PREVIEW_ASSETS_PREFIX}/`)
+    ) {
+      return new Response("Not found", {
+        status: 404,
+        headers: { "content-type": "text/plain; charset=utf-8" },
+      });
     }
 
     if (url.pathname.startsWith("/api/")) {

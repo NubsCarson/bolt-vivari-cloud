@@ -125,6 +125,11 @@ function AccountMenu({ snapshot, store }: TopBarProps) {
           <div className="px-2.5 py-1.5">
             <p className="truncate text-xs font-semibold text-foreground">{auth.user?.name}</p>
             <p className="truncate text-xs text-muted-foreground">{auth.user?.email}</p>
+            {auth.isDemo && (
+              <p className="mt-0.5 font-mono text-xs text-muted-foreground">
+                Sandbox Demo · Canned preview
+              </p>
+            )}
           </div>
           <Separator className="my-1" />
           <button
@@ -166,6 +171,20 @@ function AccountMenu({ snapshot, store }: TopBarProps) {
             <span>Publish &amp; Cloud</span>
           </button>
           <Separator className="my-1" />
+          {auth.isDemo && (
+            <button
+              type="button"
+              data-auth-url="/api/auth/google/start?mode=signin"
+              onClick={() => {
+                close();
+                void store.startGoogleAuth("signin");
+              }}
+              className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-foreground hover:bg-accent"
+            >
+              <User className="size-3.5 text-muted-foreground" aria-hidden="true" />
+              <span>Sign in with Google</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -285,6 +304,12 @@ export function TopBar({ snapshot, store }: TopBarProps) {
 
           <ThemeToggleButton theme={theme} onToggle={() => store.setTheme(nextTheme(theme))} />
 
+          {auth.authenticated && auth.isDemo && (
+            <span className="hidden h-6 items-center rounded-md border border-border bg-card px-2 font-mono text-xs text-muted-foreground md:inline-flex">
+              Sandbox Demo
+            </span>
+          )}
+
           {auth.authenticated && <AccountMenu snapshot={snapshot} store={store} />}
         </nav>
       </header>
@@ -352,6 +377,12 @@ export function TopBar({ snapshot, store }: TopBarProps) {
           )}
 
           <ThemeToggleButton theme={theme} onToggle={() => store.setTheme(nextTheme(theme))} />
+
+          {auth.authenticated && auth.isDemo && (
+            <span className="hidden h-6 items-center rounded-md border border-border bg-card px-2 font-mono text-xs text-muted-foreground md:inline-flex">
+              Sandbox Demo
+            </span>
+          )}
 
           {auth.authenticated ? (
             <AccountMenu snapshot={snapshot} store={store} />

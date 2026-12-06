@@ -67,10 +67,26 @@ function forwardedWorkerEnv(): Record<string, string> {
   return out;
 }
 
+export function buildWorkerDomainConfig(
+  customDomain?: string,
+): Workers.WorkerDomainConfig | undefined {
+  const trimmed = customDomain?.trim().toLowerCase();
+  if (!trimmed) {
+    return undefined;
+  }
+  const previewAlias = trimmed.startsWith("preview.") ? undefined : `preview.${trimmed}`;
+  return {
+    name: trimmed,
+    ...(previewAlias ? { aliases: [previewAlias] } : {}),
+  };
+}
+
 export function makeBoltCloudWorker(
   assets: HashedAssetDirectory,
-  customDomain?: string,
+  customDomain?: string | Workers.WorkerDomainConfig,
 ) {
+  const domain =
+    typeof customDomain === "string" ? buildWorkerDomainConfig(customDomain) : customDomain;
   return Workers.Worker("App", {
     main: workerEntry,
     compatibility: {
@@ -91,7 +107,7 @@ export function makeBoltCloudWorker(
       ...forwardedWorkerEnv(),
     },
     workersDev: true,
-    ...(customDomain ? { domain: customDomain } : {}),
+    ...(domain ? { domain } : {}),
   });
 }
 
@@ -146,15 +162,19 @@ export default Alchemy.Stack(
     const stageName = yield* Alchemy.Stage;
     const stageTarget = resolveStage({ stage: stageName, cwd: import.meta.dirname });
     const customDomain = stageTarget.kind === "production" ? process.env.APP_DOMAIN : undefined;
+    const domainConfig = buildWorkerDomainConfig(customDomain);
+    const prodDomainConfig = buildWorkerDomainConfig(process.env.APP_DOMAIN);
     assertStageGuard(stageTarget, {
-      domains: customDomain ? [customDomain] : [],
-      productionDomains: process.env.APP_DOMAIN ? [process.env.APP_DOMAIN] : [],
+      domains: domainConfig ? [domainConfig.name, ...(domainConfig.aliases ?? [])] : [],
+      productionDomains: prodDomainConfig
+        ? [prodDomainConfig.name, ...(prodDomainConfig.aliases ?? [])]
+        : [],
     });
 
     const hasPrebuilt = fs.existsSync(path.join(distDir, "index.html"));
     if (hasPrebuilt) {
       const assets = hashAssetDirectory(distDir);
-      const app = yield* makeBoltCloudWorker(assets, customDomain).pipe(
+      const app = yield* makeBoltCloudWorker(assets, domainConfig).pipe(
         Alchemy.AdoptPolicy.adopt(true),
       );
       if (ctx.dev) {
@@ -169,7 +189,7 @@ export default Alchemy.Stack(
       rootDir: appDir,
       assets: { notFoundHandling: "single-page-application" },
       workersDev: true,
-      ...(customDomain ? { domain: customDomain } : {}),
+      ...(domainConfig ? { domain: domainConfig } : {}),
     }).pipe(Alchemy.AdoptPolicy.adopt(true));
     if (ctx.dev) {
       return { url: app.url, stage: stageTarget.stage };

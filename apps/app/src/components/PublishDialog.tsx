@@ -5,6 +5,7 @@ import {
   ChevronRight,
   CloudUpload,
   Database,
+  Download,
   ExternalLink,
   Layers,
   Play,
@@ -157,7 +158,7 @@ function VibeCloudManagedBackendCard({
 
       {overview && (
         <div className="flex flex-col gap-2.5 border-t border-border pt-3 text-xs">
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-2">
             <div className="flex flex-col gap-0.5 rounded-lg border border-border bg-background px-2.5 py-2">
               <span className="text-muted-foreground">Tables</span>
               <span className="font-mono font-medium text-foreground tabular-nums">
@@ -170,15 +171,15 @@ function VibeCloudManagedBackendCard({
                 {overview.userCount} · {overview.storageObjectCount} R2
               </span>
             </div>
-            <div className="col-span-2 flex flex-col gap-0.5 rounded-lg border border-border bg-background px-2.5 py-2 sm:col-span-1">
+            <div className="flex flex-col gap-0.5 rounded-lg border border-border bg-background px-2.5 py-2">
               <span className="text-muted-foreground">AI Spend</span>
-              <span className="truncate font-mono font-medium text-foreground tabular-nums">
+              <span className="font-mono font-medium text-foreground tabular-nums">
                 {formatUsdCents(overview.aiUsage.providerCents)} +{" "}
                 {formatUsdCents(overview.aiUsage.markupCents)} ={" "}
                 {formatUsdCents(overview.aiUsage.totalCents)}
               </span>
             </div>
-            <div className="col-span-2 flex flex-col gap-0.5 rounded-lg border border-border bg-background px-2.5 py-2 sm:col-span-1">
+            <div className="flex flex-col gap-0.5 rounded-lg border border-border bg-background px-2.5 py-2">
               <span className="text-muted-foreground">Checkout</span>
               <span className="font-mono font-medium text-foreground tabular-nums">
                 {overview.billing.plans.length} plans ·{" "}
@@ -207,6 +208,116 @@ function VibeCloudManagedBackendCard({
   );
 }
 
+function VibeCloudSelfHostSection({
+  snapshot,
+  store,
+  storedConn,
+  apiUrl,
+  token,
+  onApiUrlChange,
+  onTokenChange,
+}: {
+  readonly snapshot: PlatformSnapshot;
+  readonly store: PlatformStore;
+  readonly storedConn: PlatformSnapshot["cloud"]["vibecloud"]["connection"];
+  readonly apiUrl: string;
+  readonly token: string;
+  readonly onApiUrlChange: (value: string) => void;
+  readonly onTokenChange: (value: string) => void;
+}) {
+  const vibe = snapshot.cloud.vibecloud;
+
+  return (
+    <div className="flex flex-col gap-4">
+      <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs">
+            <span className="size-2 rounded-full bg-muted-foreground" />
+            <span className="font-medium text-foreground">Self-hosted VibeCloud not connected</span>
+          </div>
+          <Button variant="outline" size="sm" asChild className="h-7 px-2.5 text-xs">
+            <a
+              href="https://github.com/lalalune/vibecloud"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span>Self-host VibeCloud</span>
+              <ExternalLink className="size-3" aria-hidden="true" />
+            </a>
+          </Button>
+        </div>
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          Direct VibeCloud hosting requires a reachable VibeCloud control plane. Enter your
+          self-hosted VibeCloud API URL below to connect, or ship immediately via Vercel, Supabase,
+          or Export ZIP.
+        </p>
+      </section>
+
+      {vibe.deployError && <Alert variant="destructive">{vibe.deployError}</Alert>}
+
+      <section className="rounded-xl border border-border/80 bg-muted/20 p-3.5 text-xs">
+        <p className="font-medium text-foreground">Connect Custom VibeCloud Server</p>
+        <form
+          className="mt-3 flex flex-col gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const trimmedUrl = apiUrl.trim();
+            if (!trimmedUrl) return;
+            const trimmedToken = token.trim();
+            void store.connectVibeCloud({
+              apiUrl: trimmedUrl,
+              ...(trimmedToken ? { token: trimmedToken } : {}),
+            });
+            onTokenChange("");
+          }}
+        >
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <Input
+              aria-label="VibeCloud API URL"
+              placeholder="https://vibecloud.yourdomain.com"
+              value={apiUrl}
+              onChange={(event) => onApiUrlChange(event.target.value)}
+              className="h-8 font-mono text-xs"
+            />
+            <Input
+              type="password"
+              aria-label="VibeCloud API Token"
+              placeholder="Optional token (encrypted server-side)"
+              value={token}
+              onChange={(event) => onTokenChange(event.target.value)}
+              className="h-8 text-xs"
+            />
+          </div>
+          <div className="flex items-center justify-end gap-2">
+            {storedConn && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={vibe.busy}
+                onClick={() => void store.disconnectVibeCloud()}
+                className="h-7 text-xs"
+              >
+                Disconnect
+              </Button>
+            )}
+            <Button
+              type="submit"
+              variant="outline"
+              size="sm"
+              loading={vibe.busy}
+              disabled={!apiUrl.trim()}
+              className="h-7 text-xs"
+            >
+              Save &amp; Verify Server
+            </Button>
+          </div>
+        </form>
+      </section>
+    </div>
+  );
+}
+
 function VibeCloudPrimaryTab({ snapshot, store }: PublishDialogProps) {
   const { cloud, activeWorkspace } = snapshot;
   const vibe = cloud.vibecloud;
@@ -215,10 +326,13 @@ function VibeCloudPrimaryTab({ snapshot, store }: PublishDialogProps) {
     vibe.connection ?? cloud.connections.find((c) => c.provider === "vibecloud" && c.connected) ?? null;
 
   const [projectName, setProjectName] = useState(() => defaultProjectSlug(activeWorkspace?.title));
-  const [apiUrl, setApiUrl] = useState(probe?.apiUrl ?? "http://127.0.0.1:4326");
+  const [apiUrl, setApiUrl] = useState(() =>
+    probe?.reachable && probe.apiUrl ? probe.apiUrl : snapshot.auth.isDemo ? "http://127.0.0.1:4326" : "",
+  );
   const [token, setToken] = useState("");
 
   const isLive = Boolean(probe?.reachable && probe.mode === "live");
+  const vibeCloudUnavailable = !snapshot.auth.isDemo && !isLive;
   const cacheQuotaGb = probe?.cacheQuotaGb ?? 20;
   const estimate = vibe.lastDeploy?.estimatedMonthlyUsd ?? {
     provider: "$0.10",
@@ -226,6 +340,20 @@ function VibeCloudPrimaryTab({ snapshot, store }: PublishDialogProps) {
     total: "$0.12",
   };
   const lastDeploy = vibe.lastDeploy;
+
+  if (vibeCloudUnavailable) {
+    return (
+      <VibeCloudSelfHostSection
+        snapshot={snapshot}
+        store={store}
+        storedConn={storedConn}
+        apiUrl={apiUrl}
+        token={token}
+        onApiUrlChange={setApiUrl}
+        onTokenChange={setToken}
+      />
+    );
+  }
 
   return (
     <div className="flex flex-col gap-4">
@@ -401,10 +529,101 @@ function VibeCloudPrimaryTab({ snapshot, store }: PublishDialogProps) {
   );
 }
 
+function VercelDeploySection({ snapshot, store }: PublishDialogProps) {
+  const { cloud, activeWorkspace } = snapshot;
+  const vercelConn = cloud.connections.find((c) => c.provider === "vercel" && c.connected);
+  const [vercelToken, setVercelToken] = useState("");
+  const [vercelProjectName, setVercelProjectName] = useState(() =>
+    defaultProjectSlug(activeWorkspace?.title),
+  );
+
+  return (
+    <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+          <Rocket className="size-4 text-muted-foreground" aria-hidden="true" />
+          <span>Vercel</span>
+        </div>
+        <span className="text-xs text-muted-foreground">
+          {vercelConn ? vercelConn.accountLabel : cloud.demoMode ? "Sandbox" : "Not connected"}
+        </span>
+      </div>
+
+      {!vercelConn ? (
+        <form
+          className="flex flex-col gap-2 sm:flex-row"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!vercelToken.trim()) return;
+            void store.connectVercel(vercelToken.trim());
+            setVercelToken("");
+          }}
+        >
+          <Input
+            type="password"
+            aria-label="Vercel API Token"
+            placeholder="Vercel token (encrypted server-side)"
+            value={vercelToken}
+            onChange={(event) => setVercelToken(event.target.value)}
+            className="h-8 text-xs"
+          />
+          <Button type="submit" variant="outline" size="sm" loading={cloud.busy} disabled={!vercelToken.trim()}>
+            Connect
+          </Button>
+        </form>
+      ) : (
+        <div className="flex justify-end">
+          <Button variant="ghost" size="sm" onClick={() => void store.disconnectVercel()}>
+            Disconnect
+          </Button>
+        </div>
+      )}
+
+      <div className="flex flex-col gap-2 sm:flex-row">
+        <Input
+          aria-label="Vercel project name"
+          value={vercelProjectName}
+          onChange={(event) => setVercelProjectName(event.target.value)}
+          placeholder="my-vibecel-app"
+          className="h-8 font-mono text-xs"
+        />
+        <Button
+          variant="primary"
+          size="sm"
+          loading={cloud.busy}
+          onClick={() => void store.deployToVercel(vercelProjectName.trim() || "vibecel-app")}
+          className="h-8 shrink-0 text-xs"
+        >
+          Deploy to Vercel
+        </Button>
+      </div>
+
+      {cloud.deployStatus && (
+        <div className="flex flex-col gap-2 rounded-lg border border-border bg-muted/30 p-3 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-mono text-foreground">Status: {cloud.deployStatus}</span>
+            {cloud.liveUrl && (
+              <a
+                href={cloud.liveUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-foreground underline underline-offset-4"
+              >
+                <span>Open</span>
+                <ExternalLink className="size-3" aria-hidden="true" />
+              </a>
+            )}
+          </div>
+          {cloud.deployError && <Alert variant="destructive">{cloud.deployError}</Alert>}
+        </div>
+      )}
+    </section>
+  );
+}
+
 function IntegrationsSecondaryTab({ snapshot, store }: PublishDialogProps) {
   const { cloud, activeWorkspace } = snapshot;
   const supabaseConn = cloud.connections.find((c) => c.provider === "supabase" && c.connected);
-  const vercelConn = cloud.connections.find((c) => c.provider === "vercel" && c.connected);
 
   const [supabaseToken, setSupabaseToken] = useState("");
   const [newDbName, setNewDbName] = useState(() => defaultProjectSlug(activeWorkspace?.title));
@@ -412,11 +631,10 @@ function IntegrationsSecondaryTab({ snapshot, store }: PublishDialogProps) {
   const [migrationSql, setMigrationSql] = useState(DEFAULT_SQL_MIGRATION);
   const [migrationConfirmed, setMigrationConfirmed] = useState(false);
 
-  const [vercelToken, setVercelToken] = useState("");
-  const [vercelProjectName, setVercelProjectName] = useState(() => defaultProjectSlug(activeWorkspace?.title));
-
   return (
     <div className="flex flex-col gap-4">
+      <VercelDeploySection snapshot={snapshot} store={store} />
+
       <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-sm font-medium text-foreground">
@@ -569,85 +787,26 @@ function IntegrationsSecondaryTab({ snapshot, store }: PublishDialogProps) {
         )}
       </section>
 
-      <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
-        <div className="flex items-center justify-between gap-2">
+      <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4">
+        <div className="flex flex-col gap-0.5">
           <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-            <Rocket className="size-4 text-muted-foreground" aria-hidden="true" />
-            <span>Vercel</span>
+            <Download className="size-4 text-muted-foreground" aria-hidden="true" />
+            <span>Export Runnable ZIP</span>
           </div>
-          <span className="text-xs text-muted-foreground">
-            {vercelConn ? vercelConn.accountLabel : cloud.demoMode ? "Sandbox" : "Not connected"}
-          </span>
+          <p className="text-xs text-muted-foreground">
+            Download the complete workspace archive to run locally or push to GitHub.
+          </p>
         </div>
-
-        {!vercelConn ? (
-          <form
-            className="flex flex-col gap-2 sm:flex-row"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!vercelToken.trim()) return;
-              void store.connectVercel(vercelToken.trim());
-              setVercelToken("");
-            }}
-          >
-            <Input
-              type="password"
-              aria-label="Vercel API Token"
-              placeholder="Vercel token (encrypted server-side)"
-              value={vercelToken}
-              onChange={(event) => setVercelToken(event.target.value)}
-              className="h-8 text-xs"
-            />
-            <Button type="submit" variant="outline" size="sm" loading={cloud.busy} disabled={!vercelToken.trim()}>
-              Connect
-            </Button>
-          </form>
-        ) : (
-          <div className="flex justify-end">
-            <Button variant="ghost" size="sm" onClick={() => void store.disconnectVercel()}>
-              Disconnect
-            </Button>
-          </div>
-        )}
-
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <Input
-            aria-label="Vercel project name"
-            value={vercelProjectName}
-            onChange={(event) => setVercelProjectName(event.target.value)}
-            placeholder="my-vibecel-app"
-            className="h-8 font-mono text-xs"
-          />
-          <Button
-            variant="outline"
-            size="sm"
-            loading={cloud.busy}
-            onClick={() => void store.deployToVercel(vercelProjectName.trim() || "vibecel-app")}
-            className="h-8 shrink-0 text-xs"
-          >
-            Deploy to Vercel
-          </Button>
-        </div>
-
-        {cloud.deployStatus && (
-          <div className="flex flex-col gap-2 rounded-lg border border-border bg-muted/30 p-3 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-mono text-foreground">Status: {cloud.deployStatus}</span>
-              {cloud.liveUrl && (
-                <a
-                  href={cloud.liveUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-foreground underline underline-offset-4"
-                >
-                  <span>Open</span>
-                  <ExternalLink className="size-3" aria-hidden="true" />
-                </a>
-              )}
-            </div>
-            {cloud.deployError && <Alert variant="destructive">{cloud.deployError}</Alert>}
-          </div>
-        )}
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => void store.exportWorkspaceZip()}
+          className="h-8 shrink-0 text-xs"
+        >
+          <Download className="size-3.5" aria-hidden="true" />
+          <span>Export ZIP</span>
+        </Button>
       </section>
 
       <Separator />
@@ -663,23 +822,47 @@ function IntegrationsSecondaryTab({ snapshot, store }: PublishDialogProps) {
 
 export function PublishDialog({ snapshot, store }: PublishDialogProps) {
   const open = snapshot.openModal === "publish";
+  const probe = snapshot.cloud.vibecloud.status;
+  const isVibeCloudLive = Boolean(probe?.reachable && probe.mode === "live");
+  const showVibeCloudFirst = isVibeCloudLive || snapshot.auth.isDemo;
 
   return (
     <NativeDialog
       open={open}
       onOpenChange={(next) => store.openModal(next ? "publish" : null)}
       title="Publish"
-      description="Ship your live workspace to VibeCloud or connect external cloud providers."
+      description={
+        showVibeCloudFirst
+          ? "Ship your live workspace to VibeCloud, deploy to Vercel & Supabase, or export a runnable ZIP."
+          : "Deploy directly to Vercel, bind Supabase Postgres, export a runnable ZIP, or connect self-hosted VibeCloud."
+      }
       className="w-[min(94vw,44rem)]"
     >
-      <Tabs defaultValue="vibecloud" className="flex flex-col gap-4">
+      <Tabs
+        key={showVibeCloudFirst ? "vc-first" : "deploy-first"}
+        defaultValue={showVibeCloudFirst ? "vibecloud" : "integrations"}
+        className="flex flex-col gap-4"
+      >
         <TabsList className="w-fit">
-          <TabsTrigger value="vibecloud" className="text-xs">
-            VibeCloud
-          </TabsTrigger>
-          <TabsTrigger value="integrations" className="text-xs">
-            Integrations
-          </TabsTrigger>
+          {showVibeCloudFirst ? (
+            <>
+              <TabsTrigger value="vibecloud" className="text-xs">
+                VibeCloud
+              </TabsTrigger>
+              <TabsTrigger value="integrations" className="text-xs">
+                Vercel · Supabase · ZIP
+              </TabsTrigger>
+            </>
+          ) : (
+            <>
+              <TabsTrigger value="integrations" className="text-xs">
+                Vercel · Supabase · ZIP
+              </TabsTrigger>
+              <TabsTrigger value="vibecloud" className="text-xs">
+                VibeCloud (Self-Host)
+              </TabsTrigger>
+            </>
+          )}
         </TabsList>
 
         <TabsContent value="vibecloud">

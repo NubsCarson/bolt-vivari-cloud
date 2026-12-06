@@ -228,18 +228,60 @@ test(
     expect(refRes.status).toBe(302);
     expect(refRes.headers.get("location")).toContain("ref=");
 
+    const previewSw = yield* Effect.promise(() =>
+      httpRequestWithHost(url, "/sw.js", "preview.vibecel.dev"),
+    );
+    expect(previewSw.status).toBe(200);
+    expect(previewSw.headers["content-type"]).toContain("javascript");
+    expect(previewSw.headers["cross-origin-embedder-policy"]).toBe("credentialless");
+    expect(previewSw.headers["cross-origin-resource-policy"]).toBe("cross-origin");
+    expect(previewSw.headers["service-worker-allowed"]).toBe("/");
+    expect(previewSw.headers["x-frame-options"]).toBeUndefined();
+    expect(previewSw.body.length).toBeGreaterThan(50_000);
+    expect(previewSw.body).toContain("vv-connect");
+    expect(previewSw.body).toContain("BOLT_PREVIEW_READY");
+
     const previewBridge = yield* Effect.promise(() =>
-      httpRequestWithHost(url, "/__vv-bridge.html", "ws1.preview.bolt-vivari.test"),
+      httpRequestWithHost(url, "/__vv-bridge.html", "preview.vibecel.dev"),
     );
     expect(previewBridge.status).toBe(200);
+    expect(previewBridge.headers["content-type"]).toContain("text/html");
     expect(previewBridge.headers["cross-origin-embedder-policy"]).toBe("credentialless");
     expect(previewBridge.headers["cross-origin-resource-policy"]).toBe("cross-origin");
     expect(previewBridge.headers["service-worker-allowed"]).toBe("/");
     expect(previewBridge.headers["x-frame-options"]).toBeUndefined();
+    expect(previewBridge.body).toContain("vv-bridge-ready");
+    expect(previewBridge.body).toContain("vv-connect");
+
+    const previewBoot = yield* Effect.promise(() =>
+      httpRequestWithHost(url, "/__vv-preview-boot.html", "preview.vibecel.dev"),
+    );
+    expect(previewBoot.status).toBe(200);
+    expect(previewBoot.headers["content-type"]).toContain("text/html");
+    expect(previewBoot.headers["cross-origin-embedder-policy"]).toBe("credentialless");
+    expect(previewBoot.headers["cross-origin-resource-policy"]).toBe("cross-origin");
+    expect(previewBoot.headers["service-worker-allowed"]).toBe("/");
+    expect(previewBoot.headers["x-frame-options"]).toBeUndefined();
+    expect(previewBoot.body).toContain("Starting your Vivari preview");
+
+    const previewStandaloneRoute = yield* Effect.promise(() =>
+      httpRequestWithHost(url, "/preview/5173/", "preview.vibecel.dev"),
+    );
+    expect(previewStandaloneRoute.status).toBe(200);
+    expect(previewStandaloneRoute.headers["cross-origin-embedder-policy"]).toBe("credentialless");
+    expect(previewStandaloneRoute.headers["cross-origin-resource-policy"]).toBe("cross-origin");
+    expect(previewStandaloneRoute.headers["service-worker-allowed"]).toBe("/");
+    expect(previewStandaloneRoute.headers["x-frame-options"]).toBeUndefined();
+    expect(previewStandaloneRoute.body).toContain("Starting your Vivari preview");
 
     const previewApiBlocked = yield* Effect.promise(() =>
-      httpRequestWithHost(url, "/api/health", "ws1.preview.bolt-vivari.test"),
+      httpRequestWithHost(url, "/api/health", "preview.vibecel.dev"),
     );
     expect(previewApiBlocked.status).toBe(404);
+
+    const ideInternalPreviewBlocked = yield* Effect.promise(() =>
+      fetch(`${base}/__vv-preview/sw.js`),
+    );
+    expect(ideInternalPreviewBlocked.status).toBe(404);
   }),
 );

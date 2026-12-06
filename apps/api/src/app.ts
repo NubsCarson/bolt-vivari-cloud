@@ -104,11 +104,19 @@ function resolveGoogleOAuthConfig(
   if (!clientId || !clientSecret) {
     return null;
   }
+  const oauthBaseUrl = env.GOOGLE_OAUTH_BASE_URL?.trim() || env.GOOGLE_BASE_URL?.trim() || undefined;
   return {
     clientId,
     clientSecret,
     redirectUri: env.GOOGLE_REDIRECT_URI?.trim() || `${appBaseUrl.replace(/\/$/, "")}/api/auth/google/callback`,
     stateSigningKey,
+    ...(oauthBaseUrl
+      ? {
+          authBaseUrl: oauthBaseUrl,
+          tokenBaseUrl: oauthBaseUrl,
+          userInfoBaseUrl: oauthBaseUrl,
+        }
+      : {}),
     ...(fetchImpl ? { fetchImpl } : {}),
   };
 }
@@ -508,9 +516,20 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
         return finalizeResponse(request, publicGrowthResponse);
       }
 
-      const authResponse = await authRoutes.handle(request);
-      if (authResponse) {
-        return finalizeResponse(request, authResponse);
+      try {
+        const authResponse = await authRoutes.handle(request);
+        if (authResponse) {
+          return finalizeResponse(request, authResponse);
+        }
+      } catch (error) {
+        if (url.pathname === "/api/auth/google/callback") {
+          const message = error instanceof Error ? error.message : "Google OAuth callback failed";
+          return finalizeResponse(
+            request,
+            jsonResponse({ code: "GOOGLE_OAUTH_UPSTREAM_ERROR", error: message }, 502),
+          );
+        }
+        throw error;
       }
 
       if (url.pathname.startsWith("/api/")) {

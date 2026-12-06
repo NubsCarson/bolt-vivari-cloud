@@ -83,7 +83,7 @@ function serveCachedVivariFile(
   stream.pipe(res);
 }
 
-function copyVivariCacheDir(sourceDir: string, targetDir: string): void {
+function copyVivariCacheDir(sourceDir: string, targetDir: string, overwrite = false): void {
   if (!existsSync(sourceDir)) {
     return;
   }
@@ -93,7 +93,7 @@ function copyVivariCacheDir(sourceDir: string, targetDir: string): void {
       continue;
     }
     const target = path.join(targetDir, entry.name);
-    if (!existsSync(target)) {
+    if (overwrite || !existsSync(target)) {
       copyFileSync(path.join(sourceDir, entry.name), target);
     }
   }
@@ -154,6 +154,11 @@ function localVivariAssets(): Plugin {
       copyVivariCacheDir(
         path.resolve(import.meta.dirname, ".cache/vivari-vendor"),
         path.join(outDir, "vendor"),
+      );
+      copyVivariCacheDir(
+        path.resolve(import.meta.dirname, ".cache/vivari-preview"),
+        path.join(outDir, "__vv-preview"),
+        true,
       );
     },
   };

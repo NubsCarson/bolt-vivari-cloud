@@ -49,7 +49,14 @@ export interface StripeClientLike {
     };
   };
   readonly webhooks: {
-    constructEvent(payload: string | Buffer, header: string, secret: string): Stripe.Event;
+    constructEventAsync?(
+      payload: string | Buffer,
+      header: string,
+      secret: string,
+      tolerance?: number,
+      cryptoProvider?: Stripe.CryptoProvider,
+    ): Promise<Stripe.Event>;
+    constructEvent?(payload: string | Buffer, header: string, secret: string): Stripe.Event;
   };
 }
 
@@ -98,7 +105,7 @@ export interface BillingService extends CreditMeteringEngine {
   createBillingPortalSession(
     input: CreateBillingPortalSessionInput,
   ): Promise<BillingPortalResponse>;
-  handleStripeWebhook(input: HandleStripeWebhookInput): StripeWebhookResult;
+  handleStripeWebhook(input: HandleStripeWebhookInput): Promise<StripeWebhookResult>;
 }
 
 interface WebhookDispatchContext {
@@ -434,12 +441,12 @@ function handleSubscriptionDeletedEvent(
   return { handled: true, userId };
 }
 
-function verifyStripeEvent(
+async function verifyStripeEvent(
   client: StripeClientLike | null,
   rawBody: string | Uint8Array,
   signatureHeader: string | null | undefined,
   signingKey: string | null | undefined,
-): Stripe.Event {
+): Promise<Stripe.Event> {
   if (!signatureHeader || signatureHeader.trim().length === 0) {
     throw new BillingError("INVALID_WEBHOOK_SIGNATURE", "Missing Stripe-Signature header.", 400);
   }
@@ -450,12 +457,28 @@ function verifyStripeEvent(
       400,
     );
   }
-  const payload = typeof rawBody === "string" ? rawBody : Buffer.from(rawBody);
+  const payload = typeof rawBody === "string" ? rawBody : new TextDecoder().decode(rawBody);
+  const cryptoProvider = Stripe.createSubtleCryptoProvider();
   try {
-    if (client) {
+    if (client?.webhooks.constructEventAsync) {
+      return await client.webhooks.constructEventAsync(
+        payload,
+        signatureHeader,
+        signingKey,
+        undefined,
+        cryptoProvider,
+      );
+    }
+    if (client?.webhooks.constructEvent) {
       return client.webhooks.constructEvent(payload, signatureHeader, signingKey);
     }
-    return Stripe.webhooks.constructEvent(payload, signatureHeader, signingKey);
+    return await Stripe.webhooks.constructEventAsync(
+      payload,
+      signatureHeader,
+      signingKey,
+      undefined,
+      cryptoProvider,
+    );
   } catch {
     throw new BillingError(
       "INVALID_WEBHOOK_SIGNATURE",
@@ -618,9 +641,16 @@ export function createBillingService(
     };
   };
 
-  const handleStripeWebhook = (input: HandleStripeWebhookInput): StripeWebhookResult => {
+  const handleStripeWebhook = async (
+    input: HandleStripeWebhookInput,
+  ): Promise<StripeWebhookResult> => {
     const signingKey = input.webhookSecret ?? config.webhookSigningKey;
-    const event = verifyStripeEvent(stripeClient, input.rawBody, input.signatureHeader, signingKey);
+    const event = await verifyStripeEvent(
+      stripeClient,
+      input.rawBody,
+      input.signatureHeader,
+      signingKey,
+    );
 
     return db.transaction(() => {
       const existing = db.get<{ readonly event_id: string }>(

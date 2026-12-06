@@ -275,11 +275,15 @@ function buildMockBackendResult(
 
 function makeMockApi(options?: {
   readonly failChatWith402?: boolean;
+  readonly initialAuthenticatedRealUser?: boolean;
+  readonly vibeCloudReachable?: boolean;
   readonly onChatRequest?: (body: ChatTurnRequest) => void;
   readonly onVibeCloudDeploy?: (env: Readonly<Record<string, string>> | undefined) => void;
   readonly onVibeCloudBackendProvision?: (capabilities: readonly string[]) => void;
 }): PlatformApiClient {
-  let authenticated = false;
+  let authenticated = options?.initialAuthenticatedRealUser ?? false;
+  let isDemoSession = !(options?.initialAuthenticatedRealUser ?? false);
+  const vibeCloudReachable = options?.vibeCloudReachable ?? true;
   let tier: "free" | "pro" | "scale" = "free";
   let credits = 150;
   let monthlySpendCapCents: number | null = null;
@@ -316,18 +320,18 @@ function makeMockApi(options?: {
       ? {
           authenticated: true,
           user: {
-            id: "u-maya",
-            googleSub: null,
-            email: "maya@atelier.demo",
-            name: "Maya Lin",
+            id: isDemoSession ? "u-maya" : "u-real-google",
+            googleSub: isDemoSession ? null : "google-sub-real-1",
+            email: isDemoSession ? "maya@atelier.demo" : "alex@studio.dev",
+            name: isDemoSession ? "Maya Lin" : "Alex Rivera",
             avatarUrl: null,
-            isDemo: true,
+            isDemo: isDemoSession,
             createdAt: Date.now(),
             updatedAt: Date.now(),
           },
           scopes: ["openid", "email", "profile"],
           hasContextScopes: contextConnected,
-          isDemo: true,
+          isDemo: isDemoSession,
           billing: makeCreditSummary(tier, credits),
         }
       : {
@@ -343,19 +347,20 @@ function makeMockApi(options?: {
     getHealth: () =>
       Promise.resolve({
         ok: true,
-        demoMode: true,
+        demoMode: isDemoSession,
         providers: {
           openrouter: true,
           anthropic: false,
           openai: false,
           gemini: false,
           googleOAuth: false,
-          stripeLive: false,
+          stripeLive: !isDemoSession,
         },
       }),
     getAuthMe: () => Promise.resolve(getAuth()),
     startDemoSession: () => {
       authenticated = true;
+      isDemoSession = true;
       return Promise.resolve(getAuth());
     },
     logout: () => {
@@ -598,7 +603,7 @@ function makeMockApi(options?: {
       monthlySpendCapCents = capCents;
       return Promise.resolve(makeBillingResponse(tier, credits, monthlySpendCapCents));
     },
-    getCloudStatus: () => Promise.resolve({ connections: [], demoMode: true }),
+    getCloudStatus: () => Promise.resolve({ connections: [], demoMode: isDemoSession }),
     getByokStatus: () =>
       Promise.resolve({ providers: [...byokProviders], byokAllowed: true, tier }),
     saveByokKey: (provider: ByokProvider, _apiKey: string, label?: string) => {
@@ -680,12 +685,13 @@ function makeMockApi(options?: {
     getVibeCloudStatus: () =>
       Promise.resolve({
         probe: {
-          reachable: true,
-          mode: "live",
+          reachable: vibeCloudReachable,
+          mode: vibeCloudReachable ? "live" : "sandbox",
           apiUrl: "http://127.0.0.1:4326",
-          cacheEnabled: true,
+          cacheEnabled: vibeCloudReachable,
           cacheQuotaGb: 20,
           checkedAt: Date.now(),
+          ...(vibeCloudReachable ? {} : { error: "connect ECONNREFUSED" }),
         },
         connection: null,
       }),
@@ -818,7 +824,9 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
     expect(container.textContent).toContain("What would you like to build?");
     expect(container.textContent).not.toContain("Frontier cloud AI · Powered by VibeCloud");
     expect(container.textContent).not.toContain("Try it immediately with zero setup");
-    expect(container.textContent).toContain("Try instant demo");
+    expect(container.textContent).toContain("Try sandbox demo");
+    expect(container.querySelector('a[href="/privacy"]')).not.toBeNull();
+    expect(container.querySelector('a[href="/terms"]')).not.toBeNull();
     expect(container.querySelector('button[data-auth-url="/api/auth/google/start?mode=signin"]')).not.toBeNull();
     expect(container.querySelector("iframe")).toBeNull();
 
@@ -831,6 +839,8 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
       await store.startDemoMode();
     });
 
+    expect(container.textContent).toContain("Sandbox Demo");
+    expect(container.textContent).toContain("Sign in with Google for real AI");
     expect(container.textContent).toContain("Best things to build for you");
     expect(container.textContent).toContain("Client Retainer & Friday Invoice Tracker");
     expect(container.textContent).toContain("Product Studio Founder");
@@ -1324,5 +1334,51 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
     expect(container.textContent).toContain("Checkout");
     expect(container.textContent).toContain("1 plans · $29.00");
     expect(container.textContent).toContain("7 VIBECLOUD_* vars synced to .env.local");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("defaults real Google users to Vercel, Supabase, and Export ZIP when self-hosted VibeCloud is offline", async () => {
+    const api = makeMockApi({
+      initialAuthenticatedRealUser: true,
+      vibeCloudReachable: false,
+    });
+    const { store, container, root } = mountApp(api);
+
+    await act(async () => {
+      await store.hydrate();
+      root.render(<PlatformApp store={store} />);
+    });
+
+    expect(store.getSnapshot().auth.isDemo).toBe(false);
+    expect(container.textContent).not.toContain("Sandbox Demo");
+    expect(container.textContent).not.toContain("Sign in with Google for real AI");
+
+    await act(async () => {
+      store.openModal("publish");
+      await store.refreshCloud();
+    });
+
+    expect(container.textContent).toContain("Vercel · Supabase · ZIP");
+    expect(container.textContent).toContain("Deploy to Vercel");
+    expect(container.textContent).toContain("Export Runnable ZIP");
+    expect(container.textContent).not.toContain("VibeCloud sandbox");
+    expect(container.textContent).not.toContain("Publish to VibeCloud");
+
+    const vibeCloudTab = [...container.querySelectorAll('button[role="tab"]')].find((btn) =>
+      btn.textContent?.includes("VibeCloud (Self-Host)"),
+    );
+    expect(vibeCloudTab).toBeDefined();
+
+    await act(() => {
+      vibeCloudTab?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+      vibeCloudTab?.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+      return Promise.resolve();
+    });
+
+    expect(container.textContent).toContain("Self-hosted VibeCloud not connected");
+    expect(container.textContent).toContain("Connect Custom VibeCloud Server");
+    expect(container.querySelector('a[href="https://github.com/lalalune/vibecloud"]')).not.toBeNull();
+    expect(container.textContent).not.toContain("Publish to VibeCloud");
+    expect(container.textContent).not.toContain("preview.vibecloud.example");
   });
 });

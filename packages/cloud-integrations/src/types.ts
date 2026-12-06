@@ -13,9 +13,10 @@ export type CloudErrorCode =
   | "MIGRATION_HASH_MISMATCH"
   | "DEPLOY_FAILED"
   | "ELIZA_CLOUD_COMING_SOON"
+  | "VIBECLOUD_UNAVAILABLE"
   | "VALIDATION_ERROR";
 
-export type CloudProviderId = "supabase" | "vercel" | "eliza_cloud" | "demo";
+export type CloudProviderId = "supabase" | "vercel" | "vibecloud" | "eliza_cloud" | "demo";
 
 export class CloudIntegrationError extends Error {
   readonly code: CloudErrorCode;

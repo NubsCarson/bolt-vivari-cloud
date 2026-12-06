@@ -6,7 +6,7 @@ import type {
   VibeCloudProbeStatus,
 } from "@repo/contracts";
 import { detectFrameworkFromFiles, sanitizeProjectName } from "./framework.ts";
-import type { FetchLike } from "./types.ts";
+import { CloudIntegrationError, type FetchLike } from "./types.ts";
 import {
   buildSandboxBackendProvisionResult,
   fetchLiveVibeCloudBackendOverview,
@@ -37,6 +37,7 @@ export interface DeployToVibeCloudInput {
   readonly baseUrl?: string | null;
   readonly appUrl?: string | null;
   readonly token?: string | null;
+  readonly allowSandboxFallback?: boolean;
   readonly fetchImpl?: FetchLike;
 }
 
@@ -333,15 +334,30 @@ async function pushPublicEnvToVibeCloud(
   return pushed;
 }
 
+function throwVibeCloudUnavailable(apiUrl: string, reason?: string): never {
+  throw new CloudIntegrationError({
+    code: "VIBECLOUD_UNAVAILABLE",
+    provider: "vibecloud",
+    statusCode: 503,
+    message: reason
+      ? `VibeCloud server at ${apiUrl} is unavailable (${reason}). Self-host VibeCloud (https://github.com/lalalune/vibecloud) and connect your server URL, or deploy to Vercel / export ZIP.`
+      : `No reachable VibeCloud server at ${apiUrl}. Self-host VibeCloud (https://github.com/lalalune/vibecloud) and connect your server URL, or deploy to Vercel / export ZIP.`,
+  });
+}
+
 export async function deployToVibeCloud(
   input: DeployToVibeCloudInput,
 ): Promise<VibeCloudDeployResult> {
   const apiUrl = resolveVibeCloudApiUrl(input.baseUrl);
   const appUrl = resolveVibeCloudAppUrl(input.appUrl);
   const fetchFn = resolveFetch(input.fetchImpl);
+  const allowFallback = input.allowSandboxFallback ?? true;
 
   const probe = await probeVibeCloud(apiUrl, fetchFn);
   if (!probe.reachable) {
+    if (!allowFallback) {
+      throwVibeCloudUnavailable(apiUrl, probe.error);
+    }
     return buildSandboxDeployResult(input, apiUrl, appUrl, probe.error);
   }
 
@@ -406,9 +422,11 @@ export async function deployToVibeCloud(
     }
     const previewPayload = (await previewRes.json()) as VibeCloudPreviewDeployResponse;
     const deployId = previewPayload.deployment?.id?.trim() || `vc_dpl_${projectSlug}`;
-    const liveUrl =
-      previewPayload.deployment?.liveUrl?.trim() ||
-      `https://${projectSlug}.preview.vibecloud.example`;
+    const resolvedLiveUrl = previewPayload.deployment?.liveUrl?.trim();
+    if (!resolvedLiveUrl && !allowFallback) {
+      throw new Error("VibeCloud preview deployment returned no live URL");
+    }
+    const liveUrl = resolvedLiveUrl || `https://${projectSlug}.preview.vibecloud.example`;
     const dashboardUrl = `${appUrl}/#p/${encodeURIComponent(projectSlug)}/ship`;
 
     const logs: string[] = [
@@ -440,6 +458,12 @@ export async function deployToVibeCloud(
     };
   } catch (error) {
     const reason = error instanceof Error ? error.message : "Live deploy failed";
+    if (!allowFallback) {
+      if (error instanceof CloudIntegrationError) {
+        throw error;
+      }
+      throwVibeCloudUnavailable(apiUrl, reason);
+    }
     return buildSandboxDeployResult(input, apiUrl, appUrl, reason);
   }
 }
@@ -449,9 +473,13 @@ export async function provisionVibeCloudBackend(
 ): Promise<VibeCloudBackendProvisionResult> {
   const apiUrl = resolveVibeCloudApiUrl(input.baseUrl);
   const fetchFn = resolveFetch(input.fetchImpl);
+  const allowFallback = input.allowSandboxFallback ?? true;
 
   const probe = await probeVibeCloud(apiUrl, fetchFn);
   if (!probe.reachable) {
+    if (!allowFallback) {
+      throwVibeCloudUnavailable(apiUrl, probe.error);
+    }
     return buildSandboxBackendProvisionResult(input, apiUrl);
   }
 
@@ -463,7 +491,14 @@ export async function provisionVibeCloudBackend(
       authHeaders,
       fetchFn,
     });
-  } catch {
+  } catch (error) {
+    if (!allowFallback) {
+      if (error instanceof CloudIntegrationError) {
+        throw error;
+      }
+      const reason = error instanceof Error ? error.message : "Backend provision failed";
+      throwVibeCloudUnavailable(apiUrl, reason);
+    }
     return buildSandboxBackendProvisionResult(input, apiUrl);
   }
 }
@@ -473,8 +508,12 @@ export async function fetchVibeCloudBackendOverview(
 ): Promise<VibeCloudBackendOverview> {
   const apiUrl = resolveVibeCloudApiUrl(input.baseUrl);
   const fetchFn = resolveFetch(input.fetchImpl);
+  const allowFallback = input.allowSandboxFallback ?? true;
 
   if (input.projectId.startsWith("vc_prj_")) {
+    if (!allowFallback) {
+      throwVibeCloudUnavailable(apiUrl, "Workspace references a sandbox project");
+    }
     return normalizeBackendOverview(null, {
       mode: "sandbox",
       projectId: input.projectId,
@@ -485,6 +524,9 @@ export async function fetchVibeCloudBackendOverview(
 
   const probe = await probeVibeCloud(apiUrl, fetchFn);
   if (!probe.reachable) {
+    if (!allowFallback) {
+      throwVibeCloudUnavailable(apiUrl, probe.error);
+    }
     return normalizeBackendOverview(null, {
       mode: "sandbox",
       projectId: input.projectId,
@@ -501,7 +543,14 @@ export async function fetchVibeCloudBackendOverview(
       authHeaders,
       fetchFn,
     });
-  } catch {
+  } catch (error) {
+    if (!allowFallback) {
+      if (error instanceof CloudIntegrationError) {
+        throw error;
+      }
+      const reason = error instanceof Error ? error.message : "Backend overview failed";
+      throwVibeCloudUnavailable(apiUrl, reason);
+    }
     return normalizeBackendOverview(null, {
       mode: "sandbox",
       projectId: input.projectId,
