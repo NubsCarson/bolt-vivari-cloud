@@ -536,7 +536,7 @@ function createContextRepos(db: DbStore) {
   return { contextProfiles, buildSuggestions };
 }
 
-function createWorkspacesRepos(db: DbStore) {
+function createWorkspacesRepo(db: DbStore) {
   const workspaces = {
     listByUserId(userId: string): readonly Workspace[] {
       return db
@@ -615,17 +615,78 @@ function createWorkspacesRepos(db: DbStore) {
       );
       return workspaces.findByIdForUser(workspaceId, userId);
     },
+    createWithinCap(input: {
+      readonly userId: string;
+      readonly title: string;
+      readonly maxWorkspaces: number;
+      readonly mode?: WorkspaceMode;
+      readonly templateId?: string | null;
+      readonly runtimeAdapter?: WorkspaceRuntimeAdapterId;
+      readonly cloudAdapter?: WorkspaceCloudAdapterId;
+    }):
+      | { readonly ok: true; readonly workspace: Workspace }
+      | { readonly ok: false; readonly currentCount: number } {
+      return db.transaction(() => {
+        const currentCount = workspaces.countByUserId(input.userId);
+        if (currentCount >= input.maxWorkspaces) {
+          return { ok: false as const, currentCount };
+        }
+        const workspace = workspaces.create(input);
+        return { ok: true as const, workspace };
+      });
+    },
     deleteByIdForUser(workspaceId: string, userId: string): boolean {
-      const result = db.execute("DELETE FROM workspaces WHERE id = ? AND user_id = ?", [workspaceId, userId]);
-      return result.changes > 0;
+      return db.transaction(() => {
+        const existing = db.queryOne<{ readonly id: string }>(
+          "SELECT id FROM workspaces WHERE id = ? AND user_id = ?",
+          [workspaceId, userId],
+        );
+        if (!existing) {
+          return false;
+        }
+        const blobRows = db.query<{ readonly archive_blob_key: string }>(
+          "SELECT archive_blob_key FROM workspace_snapshots WHERE workspace_id = ?",
+          [workspaceId],
+        );
+        db.execute("DELETE FROM workspace_snapshots WHERE workspace_id = ?", [workspaceId]);
+        for (const row of blobRows) {
+          db.execute(
+            `DELETE FROM snapshot_blobs
+             WHERE blob_key = ?
+               AND NOT EXISTS (SELECT 1 FROM workspace_snapshots WHERE archive_blob_key = ?)`,
+            [row.archive_blob_key, row.archive_blob_key],
+          );
+        }
+        const result = db.execute("DELETE FROM workspaces WHERE id = ? AND user_id = ?", [
+          workspaceId,
+          userId,
+        ]);
+        return result.changes > 0;
+      });
     },
   };
+  return workspaces;
+}
 
-  const chatMessages = {
-    listByWorkspaceId(workspaceId: string): readonly ChatMessage[] {
+function createChatMessagesRepo(db: DbStore) {
+  return {
+    listByWorkspaceId(workspaceId: string, limit?: number): readonly ChatMessage[] {
+      if (typeof limit === "number" && Number.isInteger(limit) && limit > 0) {
+        return db
+          .query<ChatMessageRow>(
+            `SELECT * FROM (
+               SELECT *, rowid AS _rid FROM chat_messages
+               WHERE workspace_id = ?
+               ORDER BY created_at DESC, rowid DESC
+               LIMIT ?
+             ) ORDER BY created_at ASC, _rid ASC`,
+            [workspaceId, limit],
+          )
+          .map(mapChatMessage);
+      }
       return db
         .query<ChatMessageRow>(
-          "SELECT * FROM chat_messages WHERE workspace_id = ? ORDER BY created_at ASC",
+          "SELECT * FROM chat_messages WHERE workspace_id = ? ORDER BY created_at ASC, rowid ASC",
           [workspaceId],
         )
         .map(mapChatMessage);
@@ -677,9 +738,46 @@ function createWorkspacesRepos(db: DbStore) {
       };
     },
   };
+}
+
+function createSnapshotsRepo(
+  db: DbStore,
+  workspaces: ReturnType<typeof createWorkspacesRepo>,
+) {
+  const pruneSnapshotsToLimit = (workspaceId: string, maxSnapshots: number): number => {
+    if (!Number.isInteger(maxSnapshots) || maxSnapshots < 1) {
+      return 0;
+    }
+    const staleRows = db.query<{ readonly id: string; readonly archive_blob_key: string }>(
+      `SELECT id, archive_blob_key
+       FROM workspace_snapshots
+       WHERE workspace_id = ?
+       ORDER BY created_at DESC, rowid DESC
+       LIMIT -1 OFFSET ?`,
+      [workspaceId, maxSnapshots],
+    );
+    if (staleRows.length === 0) {
+      return 0;
+    }
+    for (const stale of staleRows) {
+      db.execute("DELETE FROM workspace_snapshots WHERE id = ?", [stale.id]);
+      db.execute(
+        `DELETE FROM snapshot_blobs
+         WHERE blob_key = ?
+           AND NOT EXISTS (SELECT 1 FROM workspace_snapshots WHERE archive_blob_key = ?)`,
+        [stale.archive_blob_key, stale.archive_blob_key],
+      );
+    }
+    return staleRows.length;
+  };
 
   const snapshots = {
-    save(workspaceId: string, userId: string, files: Readonly<Record<string, string>>): WorkspaceSnapshot | undefined {
+    save(
+      workspaceId: string,
+      userId: string,
+      files: Readonly<Record<string, string>>,
+      options?: { readonly maxSnapshots?: number },
+    ): WorkspaceSnapshot | undefined {
       const workspace = workspaces.findByIdForUser(workspaceId, userId);
       if (!workspace) {
         return undefined;
@@ -708,6 +806,9 @@ function createWorkspacesRepos(db: DbStore) {
           "UPDATE workspaces SET last_snapshot_id = ?, updated_at = ? WHERE id = ? AND user_id = ?",
           [id, now, workspaceId, userId],
         );
+        if (typeof options?.maxSnapshots === "number" && options.maxSnapshots > 0) {
+          pruneSnapshotsToLimit(workspaceId, options.maxSnapshots);
+        }
         return {
           id,
           workspaceId,
@@ -717,6 +818,9 @@ function createWorkspacesRepos(db: DbStore) {
           createdAt: now,
         };
       });
+    },
+    pruneToLimit(workspaceId: string, maxSnapshots: number): number {
+      return db.transaction(() => pruneSnapshotsToLimit(workspaceId, maxSnapshots));
     },
     getLatest(workspaceId: string): WorkspaceSnapshot | undefined {
       const row = db.queryOne<WorkspaceSnapshotRow>(
@@ -756,7 +860,7 @@ function createWorkspacesRepos(db: DbStore) {
     },
   };
 
-  return { workspaces, chatMessages, snapshots };
+  return snapshots;
 }
 
 function createCloudRepos(db: DbStore) {
@@ -899,14 +1003,127 @@ function createCloudRepos(db: DbStore) {
   return { cloudConnections, deployments };
 }
 
+function createFreeInferenceUsageRepo(db: DbStore) {
+  const utcDay = (now: number): number => Math.floor(now / 86_400_000);
+  return {
+    consumeTurn(
+      userId: string,
+      now: number,
+      userLimit: number,
+      globalLimit: number,
+    ): "allowed" | "user_limit" | "global_limit" {
+      const day = utcDay(now);
+      return db.transaction(() => {
+        const usage = db.queryOne<{ readonly total: number; readonly user_turns: number }>(
+          `SELECT COALESCE(SUM(turns), 0) AS total,
+                  COALESCE(SUM(CASE WHEN user_id = ? THEN turns ELSE 0 END), 0) AS user_turns
+           FROM free_inference_usage WHERE utc_day = ?`,
+          [userId, day],
+        );
+        if ((usage?.total ?? 0) >= globalLimit) {
+          return "global_limit";
+        }
+        if ((usage?.user_turns ?? 0) >= userLimit) {
+          return "user_limit";
+        }
+        db.execute(
+          `INSERT INTO free_inference_usage (utc_day, user_id, turns) VALUES (?, ?, 1)
+           ON CONFLICT (utc_day, user_id) DO UPDATE SET turns = turns + 1`,
+          [day, userId],
+        );
+        return "allowed";
+      });
+    },
+    prunePreviousDays(now: number): void {
+      db.execute("DELETE FROM free_inference_usage WHERE utc_day < ?", [utcDay(now)]);
+    },
+  };
+}
+
+function createStorageMaintenanceRepo(db: DbStore) {
+  return {
+    getUserStorageBytes(userId: string): number {
+      const snapRow = db.queryOne<{ readonly total: number | null }>(
+        `SELECT COALESCE(
+           SUM(
+             LENGTH(CAST(sb.payload_json AS BLOB)) +
+             LENGTH(CAST(ws.manifest_json AS BLOB))
+           ),
+           0
+         ) AS total
+         FROM workspace_snapshots ws
+         INNER JOIN workspaces w ON w.id = ws.workspace_id
+         LEFT JOIN snapshot_blobs sb ON sb.blob_key = ws.archive_blob_key
+         WHERE w.user_id = ?`,
+        [userId],
+      );
+      const msgRow = db.queryOne<{ readonly total: number | null }>(
+        `SELECT COALESCE(SUM(LENGTH(CAST(cm.content_json AS BLOB))), 0) AS total
+         FROM chat_messages cm
+         INNER JOIN workspaces w ON w.id = cm.workspace_id
+         WHERE w.user_id = ?`,
+        [userId],
+      );
+      return Number(snapRow?.total ?? 0) + Number(msgRow?.total ?? 0);
+    },
+    getSqliteDatabaseBytes(): number {
+      try {
+        const countRow = db.queryOne<{ readonly page_count?: number }>("PRAGMA page_count");
+        const sizeRow = db.queryOne<{ readonly page_size?: number }>("PRAGMA page_size");
+        const pages = Number(countRow?.page_count ?? 0);
+        const pageSize = Number(sizeRow?.page_size ?? 0);
+        return Number.isFinite(pages * pageSize) && pages * pageSize >= 0 ? pages * pageSize : 0;
+      } catch {
+        return 0;
+      }
+    },
+    pruneExpiredSessions(now = Date.now(), revokedRetentionMs = 86_400_000): number {
+      const revokedCutoff = now - Math.max(0, revokedRetentionMs);
+      return db.execute(
+        "DELETE FROM sessions WHERE expires_at <= ? OR (revoked_at IS NOT NULL AND revoked_at <= ?)",
+        [now, revokedCutoff],
+      ).changes;
+    },
+    pruneSettledHolds(now = Date.now(), retentionMs = 7 * 86_400_000): number {
+      const cutoff = now - Math.max(0, retentionMs);
+      const columns = db.query<{ readonly name: string }>("PRAGMA table_info(credit_holds)");
+      const hasUnresolvedExposure = columns.some((col) => col.name === "unresolved_exposure_cents");
+      if (hasUnresolvedExposure) {
+        return db.execute(
+          `DELETE FROM credit_holds
+           WHERE settled_at IS NOT NULL
+             AND settled_at <= ?
+             AND COALESCE(unresolved_exposure_cents, 0) = 0`,
+          [cutoff],
+        ).changes;
+      }
+      return db.execute(
+        "DELETE FROM credit_holds WHERE settled_at IS NOT NULL AND settled_at <= ?",
+        [cutoff],
+      ).changes;
+    },
+    pruneOrphanedSnapshotBlobs(): number {
+      return db.execute(
+        `DELETE FROM snapshot_blobs
+         WHERE NOT EXISTS (
+           SELECT 1 FROM workspace_snapshots WHERE archive_blob_key = snapshot_blobs.blob_key
+         )`,
+      ).changes;
+    },
+  };
+}
+
 export function createDbRepositories(db: DbStore) {
   const users = createUsersRepo(db);
   const sessions = createSessionsRepo(db);
   const oauthTokens = createOAuthTokensRepo(db);
   const { contextProfiles, buildSuggestions } = createContextRepos(db);
-  const { workspaces, chatMessages, snapshots } = createWorkspacesRepos(db);
+  const workspaces = createWorkspacesRepo(db);
+  const chatMessages = createChatMessagesRepo(db);
+  const snapshots = createSnapshotsRepo(db, workspaces);
   const { cloudConnections, deployments } = createCloudRepos(db);
   const growth = createGrowthRepositories(db);
+  const storage = createStorageMaintenanceRepo(db);
 
   return {
     users,
@@ -920,6 +1137,8 @@ export function createDbRepositories(db: DbStore) {
     cloudConnections,
     deployments,
     growth,
+    freeInferenceUsage: createFreeInferenceUsageRepo(db),
+    storage,
   };
 }
 

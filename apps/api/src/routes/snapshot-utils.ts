@@ -40,6 +40,12 @@ export function buildInitialStarterFiles(title: string): Readonly<Record<string,
       null,
       2,
     )}\n`,
+    "vite.config.ts": [
+      'import react from "@vitejs/plugin-react";',
+      'import { defineConfig } from "vite";',
+      'export default defineConfig({ plugins: [react()] });',
+      "",
+    ].join("\n"),
     "index.html": [
       "<!doctype html>",
       '<html lang="en">',

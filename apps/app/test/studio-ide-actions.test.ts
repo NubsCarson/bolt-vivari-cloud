@@ -122,6 +122,35 @@ describe("Studio IDE file/terminal actions, error detection, and production auth
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("keeps early prompts from creating a different workspace while Studio opens", async () => {
+    const sent: string[] = [];
+    let workspaceCreations = 0;
+    const base = makeStudioTestApi({ onChat: (prompt) => sent.push(prompt) });
+    const pending = Promise.withResolvers<Awaited<ReturnType<PlatformApiClient["getWorkspace"]>>>();
+    const store = createPlatformStore({
+      ...base,
+      getWorkspace: () => pending.promise,
+      createWorkspace: (input) => {
+        workspaceCreations += 1;
+        return base.createWorkspace(input);
+      },
+    }, { autoHydrate: false, controllerFactory: () => createTestStudioController() });
+
+    await store.hydrate();
+    const opening = store.openWorkspace("ws-ide-1");
+    await store.sendPrompt("Early draft", true);
+    expect(workspaceCreations).toBe(0);
+    expect(sent).toEqual([]);
+    expect(store.getSnapshot().route).toEqual({ kind: "studio", workspaceId: "ws-ide-1" });
+
+    pending.resolve(await base.getWorkspace("ws-ide-1"));
+    await opening;
+    await store.sendPrompt("Build in the selected workspace", true);
+    expect(sent).toEqual(["Build in the selected workspace"]);
+    expect(workspaceCreations).toBe(0);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("supports createFile, deleteFile, runTerminalCommand, and persistent clearTerminal", async () => {
     const savedSnapshots: Readonly<Record<string, string>>[] = [];
     const api = makeStudioTestApi({

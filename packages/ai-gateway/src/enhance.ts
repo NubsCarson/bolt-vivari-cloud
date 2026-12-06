@@ -1,14 +1,30 @@
-import type { ByokProvider, EnhancePromptResponse } from "@repo/contracts";
-import { DIRECT_PROVIDER_LANE_MODELS, OPENROUTER_LANE_FALLBACK_MODELS } from "./models.ts";
-import type { PlatformGatewayConfig } from "./platform-gateway.ts";
+import {
+  FREE_OPENROUTER_MODEL,
+  type AgentUsageMetrics,
+  type ByokProvider,
+  type EnhancePromptResponse,
+} from "@repo/contracts";
+import {
+  DIRECT_PROVIDER_LANE_MODELS,
+  OPENROUTER_LANE_FALLBACK_MODELS,
+  quoteWorstCaseTurn,
+  type WireMaxPrice,
+} from "./models.ts";
+import type { PlatformGatewayConfig, UpstreamDispatchHook } from "./platform-gateway.ts";
 import { completeAnthropicJson } from "./providers/anthropic.ts";
 import { completeGeminiJson } from "./providers/gemini.ts";
 import { completeOpenAiJson } from "./providers/openai.ts";
 import { completeOpenRouterJson } from "./providers/openrouter.ts";
-import type { CloudProviderId, ProviderCallRequest, ProviderCompletionResult } from "./providers/types.ts";
+import {
+  ProviderHttpError,
+  type CloudProviderId,
+  type ProviderCallRequest,
+  type ProviderCompletionResult,
+} from "./providers/types.ts";
 import { composeAbortSignal } from "./sse.ts";
 
 const DEFAULT_ENHANCE_TIMEOUT_MS = 12_000;
+const DEFAULT_ENHANCE_MAX_OUTPUT_TOKENS = 640;
 
 export interface EnhancePromptOptions {
   readonly prompt: string;
@@ -17,8 +33,44 @@ export interface EnhancePromptOptions {
   readonly existingFiles?: readonly string[];
   readonly gatewayConfig?: PlatformGatewayConfig;
   readonly forceDemo?: boolean;
+  readonly freeOnly?: boolean;
+  readonly maxOutputTokens?: number;
+  readonly wireMaxPrice?: WireMaxPrice;
+  readonly onUpstreamDispatched?: UpstreamDispatchHook;
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
+}
+
+export interface EnhancePromptResult extends EnhancePromptResponse {
+  readonly usage?: AgentUsageMetrics;
+  readonly upstreamDispatched: boolean;
+}
+
+export class EnhancePromptError extends Error {
+  readonly code: string;
+  readonly status: number;
+  readonly provider: string;
+  readonly upstreamDispatched: boolean;
+  readonly usage?: AgentUsageMetrics;
+
+  constructor(input: {
+    readonly code: string;
+    readonly status: number;
+    readonly provider: string;
+    readonly message: string;
+    readonly upstreamDispatched: boolean;
+    readonly usage?: AgentUsageMetrics;
+  }) {
+    super(input.message);
+    this.name = "EnhancePromptError";
+    this.code = input.code;
+    this.status = input.status;
+    this.provider = input.provider;
+    this.upstreamDispatched = input.upstreamDispatched;
+    if (input.usage) {
+      this.usage = input.usage;
+    }
+  }
 }
 
 interface FastEnhanceCandidate {
@@ -112,8 +164,9 @@ function parseEnhancedPromptText(rawText: string): string | null {
       if (typeof parsed.enhancedPrompt === "string" && parsed.enhancedPrompt.trim().length > 0) {
         return parsed.enhancedPrompt.trim();
       }
+      return null;
     } catch {
-      return cleaned;
+      return null;
     }
   }
   return cleaned;
@@ -166,7 +219,7 @@ function buildEnhancerUserMessage(options: EnhancePromptOptions): string {
 
 export async function enhancePrompt(
   options: EnhancePromptOptions,
-): Promise<EnhancePromptResponse> {
+): Promise<EnhancePromptResult> {
   const deterministic = buildDeterministicEnhancedPrompt(options.prompt, {
     ...(options.stack ? { stack: options.stack } : {}),
     ...(options.workspaceTitle ? { workspaceTitle: options.workspaceTitle } : {}),
@@ -178,59 +231,127 @@ export async function enhancePrompt(
       enhancedPrompt: deterministic,
       provider: "demo",
       mode: "demo",
+      upstreamDispatched: false,
     };
   }
 
   const candidates = resolveFastCandidates(options.gatewayConfig);
-  if (candidates.length === 0) {
-    return {
-      enhancedPrompt: deterministic,
-      provider: "demo",
-      mode: "demo",
-    };
+  const target = candidates[0];
+  if (!target) {
+    throw new EnhancePromptError({
+      code: "NO_CLOUD_PROVIDER_CONFIGURED",
+      status: 503,
+      provider: "none",
+      message: "No hosted AI provider API key is configured for prompt enhancement.",
+      upstreamDispatched: false,
+    });
   }
 
-  const fetchFn = options.gatewayConfig?.fetchFn ?? fetch;
+  const baseFetch = options.gatewayConfig?.fetchFn ?? fetch;
+  let dispatched = false;
+  let barrierFailed = false;
+  const guardedFetch: typeof fetch = async (input, init) => {
+    if (barrierFailed) {
+      throw new Error("HOLD_DISPATCH_REJECTED");
+    }
+    if (!dispatched) {
+      try {
+        await options.onUpstreamDispatched?.();
+      } catch (err) {
+        barrierFailed = true;
+        throw err;
+      }
+      dispatched = true;
+    }
+    return baseFetch(input, init);
+  };
+
   const signal = composeAbortSignal(options.signal, options.timeoutMs ?? DEFAULT_ENHANCE_TIMEOUT_MS);
   const userMessage = buildEnhancerUserMessage(options);
   const systemPrompt =
     "You are a senior product engineer refining a short app prompt into a crisp, concrete build specification for a React + Vite browser builder. Preserve user intent, specify layout, core interactive flows, realistic seed data, and visual polish. Return strict JSON with an enhancedPrompt string.";
+  const maxOutputTokens =
+    typeof options.maxOutputTokens === "number" &&
+    Number.isFinite(options.maxOutputTokens) &&
+    options.maxOutputTokens > 0
+      ? Math.floor(options.maxOutputTokens)
+      : DEFAULT_ENHANCE_MAX_OUTPUT_TOKENS;
+  const isFreeOnly = Boolean(options.freeOnly) || target.model === FREE_OPENROUTER_MODEL;
+  const wireMaxPrice =
+    !isFreeOnly && target.provider === "openrouter"
+      ? options.wireMaxPrice ??
+        quoteWorstCaseTurn({
+          lane: "fast",
+          inputChars: 0,
+          maxOutputTokens,
+          candidateModels: [target.model, ...(target.fallbackModels ?? [])],
+        }).wireMaxPrice
+      : undefined;
 
-  for (const target of candidates) {
-    try {
-      const result = await invokeFastJson(target.provider, {
-        apiKey: target.apiKey,
-        model: target.model,
-        ...(target.fallbackModels ? { fallbackModels: target.fallbackModels } : {}),
-        systemPrompt,
-        messages: [{ role: "user", content: userMessage }],
-        maxOutputTokens: 640,
-        temperature: 0.3,
-        jsonMode: true,
-        ...(options.gatewayConfig?.appReferer ? { appReferer: options.gatewayConfig.appReferer } : {}),
-        ...(options.gatewayConfig?.appTitle ? { appTitle: options.gatewayConfig.appTitle } : {}),
-        ...(target.baseUrl ? { baseUrl: target.baseUrl } : {}),
-        ...(signal ? { signal } : {}),
-        fetchFn,
+  try {
+    const result = await invokeFastJson(target.provider, {
+      apiKey: target.apiKey,
+      model: target.model,
+      ...(target.fallbackModels ? { fallbackModels: target.fallbackModels } : {}),
+      systemPrompt,
+      messages: [{ role: "user", content: userMessage }],
+      maxOutputTokens,
+      temperature: 0.3,
+      jsonMode: true,
+      ...(isFreeOnly ? { freeOnly: true } : {}),
+      ...(wireMaxPrice ? { wireMaxPrice } : {}),
+      ...(options.gatewayConfig?.appReferer ? { appReferer: options.gatewayConfig.appReferer } : {}),
+      ...(options.gatewayConfig?.appTitle ? { appTitle: options.gatewayConfig.appTitle } : {}),
+      ...(target.baseUrl ? { baseUrl: target.baseUrl } : {}),
+      ...(signal ? { signal } : {}),
+      fetchFn: guardedFetch,
+    });
+    const parsed = parseEnhancedPromptText(result.text);
+    if (!parsed) {
+      throw new EnhancePromptError({
+        code: "ENHANCE_PARSE_FAILED",
+        status: 502,
+        provider: target.provider,
+        message: "Upstream model returned an empty or malformed enhanced prompt.",
+        upstreamDispatched: dispatched,
+        usage: result.usage,
       });
-      const parsed = parseEnhancedPromptText(result.text);
-      if (parsed) {
-        return {
-          enhancedPrompt: parsed,
-          provider: target.provider,
-          mode: "live",
-        };
-      }
-    } catch {
-      if (options.signal?.aborted) {
-        break;
-      }
     }
+    return {
+      enhancedPrompt: parsed,
+      provider: target.provider,
+      mode: "live",
+      usage: result.usage,
+      upstreamDispatched: dispatched,
+    };
+  } catch (err) {
+    if (err instanceof EnhancePromptError) {
+      throw err;
+    }
+    if (err instanceof ProviderHttpError) {
+      throw new EnhancePromptError({
+        code: err.code,
+        status: err.status,
+        provider: err.provider,
+        message: err.message,
+        upstreamDispatched: dispatched,
+      });
+    }
+    if (barrierFailed) {
+      throw new EnhancePromptError({
+        code: "HOLD_DISPATCH_REJECTED",
+        status: 409,
+        provider: target.provider,
+        message: err instanceof Error ? err.message : "Hold dispatch rejected.",
+        upstreamDispatched: false,
+      });
+    }
+    throw new EnhancePromptError({
+      code: "ENHANCE_UPSTREAM_FAILED",
+      status: 502,
+      provider: target.provider,
+      message: err instanceof Error ? err.message : "Prompt enhancement request failed.",
+      upstreamDispatched: dispatched,
+    });
   }
-
-  return {
-    enhancedPrompt: deterministic,
-    provider: "demo",
-    mode: "demo",
-  };
 }

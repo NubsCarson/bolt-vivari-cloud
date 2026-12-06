@@ -8,6 +8,7 @@ export interface DurableObjectSqlCursorLike<Row = Record<string, unknown>> {
 }
 
 export interface DurableObjectSqlStorageLike {
+  readonly databaseSize?: number;
   exec<Row extends Record<string, unknown> = Record<string, unknown>>(
     query: string,
     ...bindings: readonly unknown[]
@@ -87,6 +88,8 @@ export function createDurableObjectSqlDbStore(
       return;
     },
   };
+
+  store.exec("PRAGMA foreign_keys = ON;");
 
   if (options.applyMigrations !== false) {
     applySchema(store);

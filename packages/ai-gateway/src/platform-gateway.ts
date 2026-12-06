@@ -16,9 +16,12 @@ import {
   DIRECT_PROVIDER_LANE_MODELS,
   OPENROUTER_LANE_FALLBACK_MODELS,
   detectBuildIntent,
+  quoteWorstCaseTurn,
   resolveEffectiveLane,
+  type WireMaxPrice,
 } from "./models.ts";
 import {
+  boundAgentMessageHistory,
   buildChatSystemPrompt,
   buildContextExtractionPrompt,
   buildRepairSystemPrompt,
@@ -37,6 +40,18 @@ import {
   type ProviderStreamChunk,
 } from "./providers/types.ts";
 import { composeAbortSignal } from "./sse.ts";
+
+export type UpstreamDispatchHook = () => void | Promise<void>;
+
+export interface PlatformTurnCostControls {
+  readonly maxOutputTokens?: number;
+  readonly wireMaxPrice?: WireMaxPrice;
+  readonly onUpstreamDispatched?: UpstreamDispatchHook;
+}
+
+export type PlatformStreamTurnInput = AgentContextInput & PlatformTurnCostControls;
+export type PlatformPlanRepairInput = PlanRepairInput & PlatformTurnCostControls;
+export type PlatformExtractContextInput = ExtractContextProfileInput & PlatformTurnCostControls;
 
 export interface PlatformGatewayConfig {
   readonly openRouterApiKey?: string;
@@ -150,6 +165,60 @@ function buildProviderCandidates(
   return targets;
 }
 
+function createDispatchGuardedFetch(
+  baseFetch: typeof fetch,
+  onDispatched?: UpstreamDispatchHook,
+): {
+  readonly fetchFn: typeof fetch;
+  readonly wasDispatched: () => boolean;
+  readonly didBarrierFail: () => boolean;
+} {
+  let dispatched = false;
+  let barrierFailed = false;
+  const wrapped: typeof fetch = async (input, init) => {
+    if (barrierFailed) {
+      throw new Error("HOLD_DISPATCH_REJECTED");
+    }
+    if (!dispatched) {
+      try {
+        await onDispatched?.();
+      } catch (err) {
+        barrierFailed = true;
+        throw err;
+      }
+      dispatched = true;
+    }
+    return baseFetch(input, init);
+  };
+  return {
+    fetchFn: wrapped,
+    wasDispatched: () => dispatched || barrierFailed,
+    didBarrierFail: () => barrierFailed,
+  };
+}
+
+function resolveWireMaxPriceForTarget(
+  target: ResolvedProviderTarget,
+  lane: ModelLane,
+  maxOutputTokens: number,
+  isFreeOnly: boolean,
+  explicitWireMaxPrice?: WireMaxPrice,
+): WireMaxPrice | undefined {
+  if (isFreeOnly || target.provider !== "openrouter" || target.model === FREE_OPENROUTER_MODEL) {
+    return undefined;
+  }
+  if (explicitWireMaxPrice) {
+    return explicitWireMaxPrice;
+  }
+  const candidateModels = [target.model, ...(target.fallbackModels ?? [])];
+  return quoteWorstCaseTurn({
+    lane,
+    inputChars: 0,
+    maxOutputTokens,
+    candidateModels,
+  }).wireMaxPrice;
+}
+
 function invokeProviderStream(
   provider: CloudProviderId,
   request: ProviderCallRequest,
@@ -192,10 +261,15 @@ export class PlatformGatewayAdapter implements AgentRuntimeAdapter {
     this.fetchFn = config.fetchFn ?? fetch;
   }
 
-  async *streamTurn(input: AgentContextInput): AsyncIterable<AgentStreamEvent> {
+  generateTurn(input: PlatformStreamTurnInput): AsyncIterable<AgentStreamEvent> {
+    return this.streamTurn(input);
+  }
+
+  async *streamTurn(input: PlatformStreamTurnInput): AsyncIterable<AgentStreamEvent> {
     const effectiveLane = resolveEffectiveLane(input.lane, input.tier);
     const allowByok = TIER_DEFINITIONS[input.tier].allowByok;
     const activeByok = allowByok || input.byok?.freeOnly ? input.byok : null;
+    const isFreeOnly = Boolean(activeByok?.freeOnly);
     const candidates = buildProviderCandidates(this.config, effectiveLane, activeByok);
 
     if (candidates.length === 0) {
@@ -209,12 +283,20 @@ export class PlatformGatewayAdapter implements AgentRuntimeAdapter {
       return;
     }
 
+    const boundedMessages = boundAgentMessageHistory(input.messages);
     const systemPrompt = buildChatSystemPrompt(input);
     const signal = composeAbortSignal(input.signal, this.config.timeoutMs ?? 90_000);
     const fallbackIntent = detectBuildIntent(
-      input.messages,
+      boundedMessages,
       (input.workspaceSummary?.files.length ?? 0) > 0,
     );
+    const maxOutputTokens =
+      typeof input.maxOutputTokens === "number" && Number.isFinite(input.maxOutputTokens) && input.maxOutputTokens > 0
+        ? Math.floor(input.maxOutputTokens)
+        : effectiveLane === "fast"
+          ? 2048
+          : 16384;
+    const dispatchGuard = createDispatchGuardedFetch(this.fetchFn, input.onUpstreamDispatched);
 
     let lastError: ProviderHttpError | null = null;
 
@@ -228,6 +310,13 @@ export class PlatformGatewayAdapter implements AgentRuntimeAdapter {
       let emittedIntent = false;
       let emittedUsage: AgentUsageMetrics | null = null;
       let finishReason: "stop" | "length" | "tool" | "aborted" = "stop";
+      const wireMaxPrice = resolveWireMaxPriceForTarget(
+        target,
+        effectiveLane,
+        maxOutputTokens,
+        isFreeOnly,
+        input.wireMaxPrice,
+      );
 
       try {
         const callReq: ProviderCallRequest = {
@@ -235,14 +324,16 @@ export class PlatformGatewayAdapter implements AgentRuntimeAdapter {
           model: target.model,
           ...(target.fallbackModels ? { fallbackModels: target.fallbackModels } : {}),
           systemPrompt,
-          messages: input.messages,
-          maxOutputTokens: effectiveLane === "fast" ? 2048 : 16384,
+          messages: boundedMessages,
+          maxOutputTokens,
           temperature: effectiveLane === "frontier_code" ? 0.2 : 0.4,
+          ...(isFreeOnly ? { freeOnly: true } : {}),
+          ...(wireMaxPrice ? { wireMaxPrice } : {}),
           ...(this.config.appReferer ? { appReferer: this.config.appReferer } : {}),
           ...(this.config.appTitle ? { appTitle: this.config.appTitle } : {}),
           ...(target.baseUrl ? { baseUrl: target.baseUrl } : {}),
           ...(signal ? { signal } : {}),
-          fetchFn: this.fetchFn,
+          fetchFn: dispatchGuard.fetchFn,
         };
 
         for await (const chunk of invokeProviderStream(target.provider, callReq)) {
@@ -298,15 +389,27 @@ export class PlatformGatewayAdapter implements AgentRuntimeAdapter {
         const httpErr =
           err instanceof ProviderHttpError
             ? err
-            : new ProviderHttpError({
-                provider: target.provider,
-                status: 502,
-                code: "PROVIDER_STREAM_FAILURE",
-                message: err instanceof Error ? err.message : "Unknown provider stream failure.",
-                retryable: true,
-              });
+            : dispatchGuard.didBarrierFail()
+              ? new ProviderHttpError({
+                  provider: target.provider,
+                  status: 409,
+                  code: "HOLD_DISPATCH_REJECTED",
+                  message: err instanceof Error ? err.message : "Hold dispatch rejected.",
+                  retryable: false,
+                })
+              : new ProviderHttpError({
+                  provider: target.provider,
+                  status: 502,
+                  code: "PROVIDER_STREAM_FAILURE",
+                  message: err instanceof Error ? err.message : "Unknown provider stream failure.",
+                  retryable: true,
+                });
         lastError = httpErr;
-        const canFailover = !emittedAnyChunk && httpErr.retryable && idx + 1 < candidates.length;
+        const canFailover =
+          !emittedAnyChunk &&
+          !dispatchGuard.wasDispatched() &&
+          httpErr.retryable &&
+          idx + 1 < candidates.length;
         if (canFailover) {
           continue;
         }
@@ -333,7 +436,7 @@ export class PlatformGatewayAdapter implements AgentRuntimeAdapter {
   }
 
   async extractContextProfile(
-    input: ExtractContextProfileInput,
+    input: PlatformExtractContextInput,
   ): Promise<ExtractContextProfileResult> {
     const candidates = buildProviderCandidates(this.config, "fast", null);
     if (candidates.length === 0) {
@@ -348,6 +451,11 @@ export class PlatformGatewayAdapter implements AgentRuntimeAdapter {
 
     const prompt = buildContextExtractionPrompt(input.signals);
     const signal = composeAbortSignal(input.signal, this.config.timeoutMs ?? 45_000);
+    const maxOutputTokens =
+      typeof input.maxOutputTokens === "number" && Number.isFinite(input.maxOutputTokens) && input.maxOutputTokens > 0
+        ? Math.floor(input.maxOutputTokens)
+        : 2048;
+    const dispatchGuard = createDispatchGuardedFetch(this.fetchFn, input.onUpstreamDispatched);
     let lastError: unknown = null;
 
     for (let idx = 0; idx < candidates.length; idx += 1) {
@@ -355,6 +463,13 @@ export class PlatformGatewayAdapter implements AgentRuntimeAdapter {
       if (!target) {
         continue;
       }
+      const wireMaxPrice = resolveWireMaxPriceForTarget(
+        target,
+        "fast",
+        maxOutputTokens,
+        false,
+        input.wireMaxPrice,
+      );
       try {
         const result = await invokeProviderJson(target.provider, {
           apiKey: target.apiKey,
@@ -363,15 +478,16 @@ export class PlatformGatewayAdapter implements AgentRuntimeAdapter {
           systemPrompt:
             "You extract privacy-safe structured workflow profiles and app build ideas as strict JSON.",
           messages: [{ role: "user", content: prompt }],
-          maxOutputTokens: 2048,
+          maxOutputTokens,
           temperature: 0.2,
           jsonMode: true,
           zeroDataRetention: true,
+          ...(wireMaxPrice ? { wireMaxPrice } : {}),
           ...(this.config.appReferer ? { appReferer: this.config.appReferer } : {}),
           ...(this.config.appTitle ? { appTitle: this.config.appTitle } : {}),
           ...(target.baseUrl ? { baseUrl: target.baseUrl } : {}),
           ...(signal ? { signal } : {}),
-          fetchFn: this.fetchFn,
+          fetchFn: dispatchGuard.fetchFn,
         });
 
         const parsed = parseContextExtractionJson(result.text);
@@ -382,12 +498,13 @@ export class PlatformGatewayAdapter implements AgentRuntimeAdapter {
             provider: result.usage.provider,
             model: result.usage.model,
             exactCostMicroUsd: result.usage.exactCostMicroUsd,
+            providerReportedCost: result.usage.providerReportedCost === true,
           },
         };
       } catch (err) {
         lastError = err;
         const retryable = err instanceof ProviderHttpError ? err.retryable : false;
-        if (retryable && idx + 1 < candidates.length) {
+        if (retryable && !dispatchGuard.wasDispatched() && idx + 1 < candidates.length) {
           continue;
         }
         throw err;
@@ -399,7 +516,8 @@ export class PlatformGatewayAdapter implements AgentRuntimeAdapter {
       : new Error("Failed to extract personal context profile.");
   }
 
-  async *planRepair(input: PlanRepairInput): AsyncIterable<AgentStreamEvent> {
+  async *planRepair(input: PlatformPlanRepairInput): AsyncIterable<AgentStreamEvent> {
+    const isFreeOnly = Boolean(input.byok?.freeOnly);
     const candidates = buildProviderCandidates(this.config, "frontier_code", input.byok ?? null);
     if (candidates.length === 0) {
       yield {
@@ -414,6 +532,11 @@ export class PlatformGatewayAdapter implements AgentRuntimeAdapter {
 
     const systemPrompt = buildRepairSystemPrompt(input);
     const signal = composeAbortSignal(input.signal, this.config.timeoutMs ?? 90_000);
+    const maxOutputTokens =
+      typeof input.maxOutputTokens === "number" && Number.isFinite(input.maxOutputTokens) && input.maxOutputTokens > 0
+        ? Math.floor(input.maxOutputTokens)
+        : 16384;
+    const dispatchGuard = createDispatchGuardedFetch(this.fetchFn, input.onUpstreamDispatched);
 
     for (let idx = 0; idx < candidates.length; idx += 1) {
       const target = candidates[idx];
@@ -425,6 +548,13 @@ export class PlatformGatewayAdapter implements AgentRuntimeAdapter {
       let emittedRepairPlan = false;
       let emittedUsage: AgentUsageMetrics | null = null;
       let finishReason: "stop" | "length" | "tool" | "aborted" = "stop";
+      const wireMaxPrice = resolveWireMaxPriceForTarget(
+        target,
+        "frontier_code",
+        maxOutputTokens,
+        isFreeOnly,
+        input.wireMaxPrice,
+      );
 
       try {
         for await (const chunk of invokeProviderStream(target.provider, {
@@ -438,13 +568,15 @@ export class PlatformGatewayAdapter implements AgentRuntimeAdapter {
               content: `Fix the error in workspace ${input.workspaceId} (attempt ${String(input.attempt)}).`,
             },
           ],
-          maxOutputTokens: 16384,
+          maxOutputTokens,
           temperature: 0.1,
+          ...(isFreeOnly ? { freeOnly: true } : {}),
+          ...(wireMaxPrice ? { wireMaxPrice } : {}),
           ...(this.config.appReferer ? { appReferer: this.config.appReferer } : {}),
           ...(this.config.appTitle ? { appTitle: this.config.appTitle } : {}),
           ...(target.baseUrl ? { baseUrl: target.baseUrl } : {}),
           ...(signal ? { signal } : {}),
-          fetchFn: this.fetchFn,
+          fetchFn: dispatchGuard.fetchFn,
         })) {
           if (chunk.type === "text") {
             emittedAnyChunk = true;
@@ -489,14 +621,22 @@ export class PlatformGatewayAdapter implements AgentRuntimeAdapter {
         const httpErr =
           err instanceof ProviderHttpError
             ? err
-            : new ProviderHttpError({
-                provider: target.provider,
-                status: 502,
-                code: "REPAIR_STREAM_FAILURE",
-                message: err instanceof Error ? err.message : "Auto-repair stream failed.",
-                retryable: true,
-              });
-        if (!emittedAnyChunk && httpErr.retryable && idx + 1 < candidates.length) {
+            : dispatchGuard.didBarrierFail()
+              ? new ProviderHttpError({
+                  provider: target.provider,
+                  status: 409,
+                  code: "HOLD_DISPATCH_REJECTED",
+                  message: err instanceof Error ? err.message : "Hold dispatch rejected.",
+                  retryable: false,
+                })
+              : new ProviderHttpError({
+                  provider: target.provider,
+                  status: 502,
+                  code: "REPAIR_STREAM_FAILURE",
+                  message: err instanceof Error ? err.message : "Auto-repair stream failed.",
+                  retryable: true,
+                });
+        if (!emittedAnyChunk && !dispatchGuard.wasDispatched() && httpErr.retryable && idx + 1 < candidates.length) {
           continue;
         }
         yield {

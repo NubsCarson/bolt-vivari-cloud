@@ -59,8 +59,8 @@ export function calculateMarkupCents(
   if (meter === "OwnInference" || !Number.isFinite(providerCents) || providerCents <= 0) {
     return 0;
   }
-  const wholeCents = Math.floor(providerCents);
-  return Math.floor((wholeCents * MARKUP_PERCENT) / 100);
+  const wholeCents = Math.ceil(providerCents);
+  return Math.ceil((wholeCents * MARKUP_PERCENT) / 100);
 }
 
 export function calculatePriceCents(
@@ -70,7 +70,7 @@ export function calculatePriceCents(
   if (meter === "OwnInference" || !Number.isFinite(providerCents) || providerCents <= 0) {
     return 0;
   }
-  const wholeCents = Math.floor(providerCents);
+  const wholeCents = Math.ceil(providerCents);
   return wholeCents + calculateMarkupCents(wholeCents, meter);
 }
 
@@ -119,8 +119,7 @@ export function convertMicroUsdToProviderCents(
   if (meter === "OwnInference" || !Number.isFinite(costMicroUsd) || costMicroUsd <= 0) {
     return 0;
   }
-  const floored = Math.floor(costMicroUsd / CREDIT_MICRO_USD_UNIT);
-  return Math.max(1, floored);
+  return Math.ceil(costMicroUsd / CREDIT_MICRO_USD_UNIT);
 }
 
 export function calculateCreditsFromMicroUsd(

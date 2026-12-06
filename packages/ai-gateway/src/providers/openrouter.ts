@@ -1,4 +1,5 @@
-import { calculateCostMicroUsd } from "../models.ts";
+import { FREE_OPENROUTER_MODEL, type AgentUsageMetrics } from "@repo/contracts";
+import { calculateCostMicroUsd, lookupModelPricing, type WireMaxPrice } from "../models.ts";
 import { parseSseStream } from "../sse.ts";
 import { toOpenAiMessageContent } from "./multimodal.ts";
 import {
@@ -40,14 +41,40 @@ function buildOpenRouterHeaders(req: ProviderCallRequest): Record<string, string
   };
 }
 
+function isModelWithinWireMaxPrice(model: string, maxPrice: WireMaxPrice): boolean {
+  const rates = lookupModelPricing(model);
+  const inputUsdPerMillion = rates.inputMicroUsdPerMillion / 1_000_000;
+  const outputUsdPerMillion = rates.outputMicroUsdPerMillion / 1_000_000;
+  return inputUsdPerMillion <= maxPrice.prompt + 1e-9 && outputUsdPerMillion <= maxPrice.completion + 1e-9;
+}
+
 function buildOpenRouterBody(req: ProviderCallRequest, stream: boolean): Record<string, unknown> {
   const messages = [
     { role: "system", content: req.systemPrompt },
     ...req.messages.map((msg) => ({ role: msg.role, content: toOpenAiMessageContent(msg) })),
   ];
-  const models =
-    req.fallbackModels && req.fallbackModels.length > 0
-      ? [req.model, ...req.fallbackModels.filter((item) => item !== req.model)]
+  const isFreeCall = Boolean(req.freeOnly) || req.model === FREE_OPENROUTER_MODEL;
+  const wireMaxPrice = !isFreeCall ? req.wireMaxPrice : undefined;
+  const rawFallbacks = (req.fallbackModels ?? []).filter((item) => item !== req.model);
+  const permittedFallbacks = wireMaxPrice
+    ? rawFallbacks.filter((item) => isModelWithinWireMaxPrice(item, wireMaxPrice))
+    : rawFallbacks;
+  const models = permittedFallbacks.length > 0 ? [req.model, ...permittedFallbacks] : undefined;
+
+  const providerConfig: Record<string, unknown> | undefined = wireMaxPrice
+    ? {
+        ...(req.zeroDataRetention ? { data_collection: "deny" } : {}),
+        allow_fallbacks: false,
+        require_parameters: true,
+        max_price: {
+          prompt: wireMaxPrice.prompt,
+          completion: wireMaxPrice.completion,
+          request: 0,
+          image: 0,
+        },
+      }
+    : req.zeroDataRetention
+      ? { data_collection: "deny" }
       : undefined;
 
   return {
@@ -60,7 +87,7 @@ function buildOpenRouterBody(req: ProviderCallRequest, stream: boolean): Record<
     ...(typeof req.maxOutputTokens === "number" ? { max_tokens: req.maxOutputTokens } : {}),
     ...(typeof req.temperature === "number" ? { temperature: req.temperature } : {}),
     ...(req.jsonMode ? { response_format: { type: "json_object" } } : {}),
-    ...(req.zeroDataRetention ? { provider: { data_collection: "deny" } } : {}),
+    ...(providerConfig ? { provider: providerConfig } : {}),
   };
 }
 
@@ -77,23 +104,19 @@ function mapFinishReason(raw: string | null | undefined): "stop" | "length" | "t
 function buildUsageFromPayload(
   model: string,
   usage: OpenRouterUsagePayload | undefined,
-): {
-  readonly provider: string;
-  readonly model: string;
-  readonly inputTokens: number;
-  readonly outputTokens: number;
-  readonly cachedTokens?: number;
-  readonly exactCostMicroUsd: number;
-} {
+): AgentUsageMetrics {
   const inputTokens = usage?.prompt_tokens ?? 0;
   const outputTokens = usage?.completion_tokens ?? 0;
   const cachedTokens = usage?.prompt_tokens_details?.cached_tokens;
+  const reportedCost = usage?.cost;
+  const providerReportedCost =
+    typeof reportedCost === "number" && Number.isFinite(reportedCost) && reportedCost >= 0;
   const exactCostMicroUsd = calculateCostMicroUsd({
     model,
     inputTokens,
     outputTokens,
     ...(typeof cachedTokens === "number" ? { cachedTokens } : {}),
-    ...(typeof usage?.cost === "number" ? { reportedUsdCost: usage.cost } : {}),
+    ...(providerReportedCost ? { reportedUsdCost: reportedCost } : {}),
   });
   return {
     provider: "openrouter",
@@ -102,6 +125,7 @@ function buildUsageFromPayload(
     outputTokens,
     ...(typeof cachedTokens === "number" ? { cachedTokens } : {}),
     exactCostMicroUsd,
+    providerReportedCost,
   };
 }
 

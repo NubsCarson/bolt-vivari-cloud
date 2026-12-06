@@ -174,9 +174,18 @@ export function createBillingRoutes(deps: BillingRouteDeps): BillingRoutesHandle
     if (request.method.toUpperCase() !== "POST") {
       return methodNotAllowedResponse(["POST"]);
     }
+    const signatureHeader = request.headers.get("stripe-signature")?.trim() ?? null;
+    if (!signatureHeader) {
+      return jsonResponse(
+        {
+          error: "Stripe webhook signature header is required.",
+          code: "INVALID_WEBHOOK_SIGNATURE",
+        },
+        400,
+      );
+    }
     try {
       const rawBody = await request.text();
-      const signatureHeader = request.headers.get("stripe-signature");
       const result = await deps.billingService.handleStripeWebhook({
         rawBody,
         signatureHeader,

@@ -65,14 +65,36 @@ function readFallbackCreditSummary(
   isDemo: boolean,
   hasLiveStripe: boolean,
 ): CreditSummary | null {
-  const sub = db.queryOne<{
-    readonly tier: SubscriptionTier;
-    readonly status: SubscriptionStatus;
-    readonly period_start: number;
-    readonly cancel_at_period_end: number;
-  }>("SELECT tier, status, period_start, cancel_at_period_end FROM subscriptions WHERE user_id = ?", [
-    userId,
-  ]);
+  let sub:
+    | {
+        readonly tier: SubscriptionTier;
+        readonly status: SubscriptionStatus;
+        readonly period_start: number;
+        readonly cancel_at_period_end: number;
+        readonly dispute_frozen?: number;
+      }
+    | undefined;
+  try {
+    sub = db.queryOne<{
+      readonly tier: SubscriptionTier;
+      readonly status: SubscriptionStatus;
+      readonly period_start: number;
+      readonly cancel_at_period_end: number;
+      readonly dispute_frozen: number;
+    }>(
+      "SELECT tier, status, period_start, cancel_at_period_end, dispute_frozen FROM subscriptions WHERE user_id = ?",
+      [userId],
+    );
+  } catch {
+    sub = db.queryOne<{
+      readonly tier: SubscriptionTier;
+      readonly status: SubscriptionStatus;
+      readonly period_start: number;
+      readonly cancel_at_period_end: number;
+    }>("SELECT tier, status, period_start, cancel_at_period_end FROM subscriptions WHERE user_id = ?", [
+      userId,
+    ]);
+  }
   const bal = db.queryOne<{
     readonly monthly_allowance: number;
     readonly monthly_used: number;
@@ -83,10 +105,18 @@ function readFallbackCreditSummary(
     return null;
   }
   const now = Date.now();
-  const holds = db.queryOne<{ readonly reserved: number | null }>(
-    "SELECT SUM(reserved_credits) AS reserved FROM credit_holds WHERE user_id = ? AND settled_at IS NULL AND expires_at > ?",
-    [userId, now],
-  );
+  let holds: { readonly reserved: number | null } | undefined;
+  try {
+    holds = db.queryOne<{ readonly reserved: number | null }>(
+      "SELECT SUM(reserved_credits) AS reserved FROM credit_holds WHERE user_id = ? AND settled_at IS NULL AND (expires_at > ? OR dispatched_at IS NOT NULL)",
+      [userId, now],
+    );
+  } catch {
+    holds = db.queryOne<{ readonly reserved: number | null }>(
+      "SELECT SUM(reserved_credits) AS reserved FROM credit_holds WHERE user_id = ? AND settled_at IS NULL AND expires_at > ?",
+      [userId, now],
+    );
+  }
   const spendRow = db.queryOne<{ readonly total: number | null }>(
     "SELECT COALESCE(SUM(ABS(credits_delta)), 0) AS total FROM credit_ledger WHERE user_id = ? AND entry_type = 'usage_debit' AND created_at >= ?",
     [userId, sub.period_start],
@@ -104,10 +134,12 @@ function readFallbackCreditSummary(
   } catch {
     monthlySpendCapCents = null;
   }
+  const disputeFrozen = sub.dispute_frozen === 1;
   const isPaidTier = sub.tier === "pro" || sub.tier === "scale";
   const minPeriodGrantCreatedAt = Math.max(0, sub.period_start - 5_000);
   const hasConfirmedPeriodGrant = Boolean(
     !isDemo &&
+      !disputeFrozen &&
       isPaidTier &&
       sub.status === "active" &&
       db.queryOne<{ readonly id: string }>(
@@ -115,9 +147,11 @@ function readFallbackCreditSummary(
         [userId, minPeriodGrantCreatedAt],
       ),
   );
-  const paidEntitlementActive = isDemo
-    ? sub.status === "active"
-    : isPaidTier && sub.status === "active" && hasConfirmedPeriodGrant;
+  const paidEntitlementActive = disputeFrozen
+    ? false
+    : isDemo
+      ? sub.status === "active"
+      : isPaidTier && sub.status === "active" && hasConfirmedPeriodGrant;
   const effectiveAllowance = !isDemo && sub.tier === "free" ? 0 : bal.monthly_allowance;
   const effectiveUsed = !isDemo && sub.tier === "free" ? 0 : Math.min(bal.monthly_used, effectiveAllowance);
   const monthlyRemaining = Math.max(0, effectiveAllowance - effectiveUsed);
@@ -149,6 +183,7 @@ function readFallbackCreditSummary(
     billingMode: isDemo || !hasLiveStripe ? "demo_sandbox" : "stripe_live",
     cancelAtPeriodEnd: sub.cancel_at_period_end === 1,
     paidEntitlementActive,
+    disputeFrozen,
     includedUsageCents: effectiveAllowance,
     includedUsedCents: effectiveUsed,
     includedRemainingCents: monthlyRemaining,

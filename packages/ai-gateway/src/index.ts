@@ -1,17 +1,40 @@
 export {
+  ACTIVE_MODEL_PRICING_TABLE,
   DEFAULT_CLOUD_LANE_MODELS,
   DIRECT_PROVIDER_LANE_MODELS,
+  LEGACY_MODEL_PRICING_TABLE,
+  MAX_IMAGE_DIMENSION,
   MODEL_PRICING_TABLE,
   OPENROUTER_LANE_FALLBACK_MODELS,
+  QuoteValidationError,
+  SYSTEM_OVERHEAD_TOKENS_UPPER_BOUND,
+  TOKENS_PER_IMAGE_UPPER_BOUND,
   calculateCostMicroUsd,
+  clampMaxOutputTokensForBudget,
+  computeImageVisionTokenUpperBound,
   detectBuildIntent,
   isLaneAllowedForTier,
   lookupModelPricing,
+  measureUtf8ByteLength,
+  parseImageDimensions,
+  quoteExactWirePayload,
+  quoteWorstCaseTurn,
   resolveEffectiveLane,
+  type ClampMaxOutputTokensInput,
   type DetectedBuildIntent,
   type ModelPricingRates,
+  type ParsedImageDimensions,
+  type QuoteExactWirePayloadInput,
+  type QuoteValidationErrorCode,
+  type QuoteWorstCaseTurnInput,
+  type WireMaxPrice,
+  type WorstCaseTurnQuote,
 } from "./models.ts";
 export {
+  MAX_HISTORY_CHARS,
+  MAX_REPAIR_FILES_CHARS,
+  MAX_SYSTEM_HINTS_CHARS,
+  boundAgentMessageHistory,
   buildChatSystemPrompt,
   buildContextExtractionPrompt,
   buildRepairSystemPrompt,
@@ -46,11 +69,21 @@ export {
   type ParsedImageDataUrl,
 } from "./providers/multimodal.ts";
 export {
+  EnhancePromptError,
   buildDeterministicEnhancedPrompt,
   enhancePrompt,
   type EnhancePromptOptions,
+  type EnhancePromptResult,
 } from "./enhance.ts";
-export { PlatformGatewayAdapter, type PlatformGatewayConfig } from "./platform-gateway.ts";
+export {
+  PlatformGatewayAdapter,
+  type PlatformExtractContextInput,
+  type PlatformGatewayConfig,
+  type PlatformPlanRepairInput,
+  type PlatformStreamTurnInput,
+  type PlatformTurnCostControls,
+  type UpstreamDispatchHook,
+} from "./platform-gateway.ts";
 export {
   buildDemoRepairPatch,
   selectDemoAppBundle,

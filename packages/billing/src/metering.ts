@@ -25,6 +25,7 @@ import {
   calculateCapAlertLevel,
   calculateSettledCredits,
   convertMicroUsdToProviderCents,
+  CREDIT_MICRO_USD_UNIT,
   DAY_MS,
   DEFAULT_HOLD_TTL_MS,
   DEFAULT_MARGIN_MULTIPLIER,
@@ -40,6 +41,32 @@ import {
   MARKUP_PERCENT,
   type UpgradeOptions,
 } from "./catalog.ts";
+import {
+  assertProjectSpendAllowance,
+  computeProjectSpendSummary,
+  ensureCostSafetySchema,
+  findUserIdByDisputeOrCharge,
+  findUserIdByPaymentRef,
+  getAlreadyRefundedCentsForCharge,
+  hasActiveFreezingDispute,
+  insertProjectSpendEntry,
+  listAuditEvents,
+  readProjectSpendLimits,
+  recordAuditEvent,
+  recordBillingPaymentRef,
+  recordDisputeOpenOrLost,
+  recordDisputeWonOrReinstated,
+  writeProjectSpendLimits,
+  type BillingAuditEvent,
+  type BillingPaymentRefType,
+  type ProjectSpendLimits,
+  type ProjectSpendSummary,
+} from "./cost-safety.ts";
+import {
+  STALE_DISPATCHED_HOLD_MS,
+  type HoldPhase,
+  type StripeFundingBasis,
+} from "./eliza-metering-contract.ts";
 import { BillingError } from "./errors.ts";
 
 const SubscriptionTierSchema = z.enum(["free", "pro", "scale"]);
@@ -65,6 +92,7 @@ const SubscriptionRowSchema = z.object({
   period_start: z.number(),
   period_end: z.number(),
   cancel_at_period_end: z.number(),
+  dispute_frozen: z.number().optional(),
 });
 
 const CreditBalanceRowSchema = z.object({
@@ -83,7 +111,9 @@ const CreditHoldRowSchema = z.object({
   reserved_credits: z.number(),
   lane: ModelLaneSchema,
   expires_at: z.number(),
+  dispatched_at: z.number().nullable().optional(),
   settled_at: z.number().nullable(),
+  unresolved_exposure_cents: z.number().optional(),
 });
 
 const CreditLedgerRowSchema = z.object({
@@ -124,11 +154,95 @@ export interface BillingSummaryOptions {
 
 export interface ReserveHoldOptions {
   readonly reservedCredits?: number;
+  readonly requiredCredits?: number;
   readonly ttlMs?: number;
   readonly skipDailyCap?: boolean;
   readonly meter?: UsageMeter;
   readonly isDemo?: boolean;
   readonly allowFreeOwnInference?: boolean;
+}
+
+export interface MarkHoldDispatchedResult {
+  readonly marked: boolean;
+  readonly holdId: string;
+  readonly phase: HoldPhase;
+  readonly dispatchedAt: number | null;
+}
+
+export interface ReconcileStaleHoldsResult {
+  readonly releasedCount: number;
+  readonly releasedCredits: number;
+  readonly settledCount: number;
+  readonly settledCredits: number;
+}
+
+export interface ReconcileUnresolvedHoldOptions {
+  readonly marginMultiplier?: number;
+  readonly provider?: string | null;
+  readonly modelId?: string | null;
+}
+
+export interface ReconcileUnresolvedHoldResult {
+  readonly reconciled: boolean;
+  readonly idempotentReplay: boolean;
+  readonly holdId: string;
+  readonly previousUnresolvedExposureCents: number;
+  readonly releasedExposureCents: number;
+  readonly additionalCreditsCharged: number;
+  readonly uncollectedCredits: number;
+  readonly providerOverrunDetected: boolean;
+  readonly summary: CreditSummary;
+  readonly projectSpend: ProjectSpendSummary;
+}
+
+export interface ReconcileOpeningBalanceInput {
+  readonly reconciliationId: string;
+  readonly verifiedNetStripeProceedsCents: number;
+  readonly existingProviderSpendCents?: number;
+  readonly operatorNote?: string | null;
+}
+
+export interface ReconcileOpeningBalanceResult {
+  readonly applied: boolean;
+  readonly idempotentReplay: boolean;
+  readonly reconciliationId: string;
+  readonly verifiedNetStripeProceedsCents: number;
+  readonly existingProviderSpendCents: number;
+  readonly projectSpend: ProjectSpendSummary;
+}
+
+export interface ApplyRefundClawbackInput {
+  readonly userId: string;
+  readonly chargeId: string;
+  readonly cumulativeRefundedCents: number;
+  readonly chargeAmountCents: number;
+  readonly isSubscription: boolean;
+  readonly isFullRefund: boolean;
+}
+
+export interface ApplyRefundClawbackResult {
+  readonly applied: boolean;
+  readonly deltaRefundCents: number;
+  readonly monthlyClawedBack: number;
+  readonly topupClawedBack: number;
+  readonly entitlementRevoked: boolean;
+  readonly summary: CreditSummary;
+}
+
+export interface ApplyDisputeEventInput {
+  readonly userId: string;
+  readonly disputeId: string;
+  readonly chargeId: string | null;
+  readonly amountCents: number;
+  readonly action: "open" | "reinstated" | "won" | "lost";
+  readonly statusLabel?: string;
+}
+
+export interface ApplyDisputeEventResult {
+  readonly applied: boolean;
+  readonly staleIgnored: boolean;
+  readonly disputeFrozen: boolean;
+  readonly summary: CreditSummary;
 }
 
 export interface ReserveHoldGranted {
@@ -168,6 +282,7 @@ export interface SettleHoldUsage {
   readonly marginMultiplier?: number;
   readonly meter?: UsageMeter;
   readonly strictCapacity?: boolean;
+  readonly authoritativeUsage?: boolean;
   readonly idempotencyKey?: string;
 }
 
@@ -176,11 +291,15 @@ export interface SettleHoldResult {
   readonly alreadyReleased: boolean;
   readonly idempotentReplay: boolean;
   readonly holdId: string;
+  readonly reservedCredits: number;
   readonly creditsCharged: number;
   readonly requestedCredits: number;
   readonly monthlyDebited: number;
   readonly topupDebited: number;
   readonly uncollectedCredits: number;
+  readonly unresolvedExposureCents: number;
+  readonly providerOverrunDetected: boolean;
+  readonly overrunCents: number;
   readonly providerCents: number;
   readonly markupCents: number;
   readonly totalCents: number;
@@ -201,6 +320,10 @@ export interface GrantTopUpInput {
   readonly credits: number;
   readonly idempotencyKey: string;
   readonly costMicroUsd?: number;
+  readonly netInflowCents?: number;
+  readonly stripeObjectId?: string | null;
+  readonly fundingBasis?: StripeFundingBasis;
+  readonly fundingMetadata?: Readonly<Record<string, unknown>>;
 }
 
 export interface GrantTopUpResult {
@@ -221,6 +344,11 @@ export interface ApplySubscriptionChangeInput {
   readonly periodEnd?: number;
   readonly cancelAtPeriodEnd?: boolean;
   readonly grantMonthlyCredits?: boolean;
+  readonly monthlyAllowanceOverride?: number;
+  readonly netInflowCents?: number;
+  readonly stripeObjectId?: string | null;
+  readonly fundingBasis?: StripeFundingBasis;
+  readonly fundingMetadata?: Readonly<Record<string, unknown>>;
   readonly idempotencyKey: string;
 }
 
@@ -236,6 +364,10 @@ export interface CreditMeteringOptions {
   readonly holdTtlMs?: number;
   readonly marginMultiplier?: number;
   readonly defaultDemoMode?: boolean;
+  readonly projectDailySpendCapCents?: number | null;
+  readonly projectTotalSpendCapCents?: number | null;
+  readonly globalAiKillSwitch?: boolean;
+  readonly enforceNetInflowPool?: boolean;
 }
 
 export interface CreditMeteringEngine {
@@ -253,10 +385,27 @@ export interface CreditMeteringEngine {
     lane: ModelLane,
     options?: ReserveHoldOptions,
   ): ReserveHoldResult;
+  markHoldDispatched(holdId: string): MarkHoldDispatchedResult;
   settleHold(holdId: string, usage: SettleHoldUsage): SettleHoldResult;
   releaseHold(holdId: string): ReleaseHoldResult;
+  reconcileStaleHolds(now?: number): ReconcileStaleHoldsResult;
+  reconcileUnresolvedHold(
+    holdId: string,
+    authoritativeCostMicroUsd: number,
+    options?: ReconcileUnresolvedHoldOptions,
+  ): ReconcileUnresolvedHoldResult;
+  reconcileOpeningBalance(input: ReconcileOpeningBalanceInput): ReconcileOpeningBalanceResult;
   grantTopUpCredits(input: GrantTopUpInput): GrantTopUpResult;
   applySubscriptionChange(input: ApplySubscriptionChangeInput): ApplySubscriptionChangeResult;
+  applyRefundClawback(input: ApplyRefundClawbackInput): ApplyRefundClawbackResult;
+  applyDisputeEvent(input: ApplyDisputeEventInput): ApplyDisputeEventResult;
+  getProjectSpendSummary(): ProjectSpendSummary;
+  setProjectSpendLimits(limits: Partial<ProjectSpendLimits>): ProjectSpendSummary;
+  listAuditEvents(options?: {
+    readonly eventType?: string;
+    readonly holdId?: string;
+    readonly limit?: number;
+  }): readonly BillingAuditEvent[];
   getMonthlySpendCap(userId: string): number | null;
   setMonthlySpendCap(
     userId: string,
@@ -266,7 +415,18 @@ export interface CreditMeteringEngine {
   findUserIdByStripeIdentifiers(input: {
     readonly stripeCustomerId?: string | null;
     readonly stripeSubscriptionId?: string | null;
+    readonly paymentIntentId?: string | null;
+    readonly chargeId?: string | null;
+    readonly invoiceId?: string | null;
+    readonly checkoutSessionId?: string | null;
+    readonly disputeId?: string | null;
   }): string | null;
+  recordPaymentReference(input: {
+    readonly refId: string;
+    readonly refType: BillingPaymentRefType;
+    readonly userId: string;
+    readonly customerId?: string | null;
+  }): void;
   linkStripeCustomer(userId: string, stripeCustomerId: string): void;
 }
 
@@ -276,6 +436,7 @@ interface MeteringContext {
   readonly defaultHoldTtlMs: number;
   readonly defaultMarginMultiplier: number;
   readonly defaultDemoMode: boolean;
+  readonly defaultProjectLimits: ProjectSpendLimits;
 }
 
 interface NewLedgerRow {
@@ -304,6 +465,7 @@ function mapSubscriptionRow(row: unknown): SubscriptionRecord {
     periodStart: parsed.period_start,
     periodEnd: parsed.period_end,
     cancelAtPeriodEnd: parsed.cancel_at_period_end === 1,
+    disputeFrozen: parsed.dispute_frozen === 1,
   };
 }
 
@@ -328,7 +490,9 @@ function mapHoldRow(row: unknown): CreditHoldRecord {
     reservedCredits: parsed.reserved_credits,
     lane: parsed.lane,
     expiresAt: parsed.expires_at,
+    dispatchedAt: parsed.dispatched_at ?? null,
     settledAt: parsed.settled_at,
+    unresolvedExposureCents: parsed.unresolved_exposure_cents ?? 0,
   };
 }
 
@@ -383,7 +547,7 @@ export function hasConfirmedPaidEntitlement(
   subscription: SubscriptionRecord | null,
   options: { readonly isDemo?: boolean } = {},
 ): boolean {
-  if (!subscription) {
+  if (!subscription || subscription.disputeFrozen) {
     return false;
   }
   const userIsDemo = options.isDemo ?? isUserDemoInDb(db, subscription.userId);
@@ -479,7 +643,7 @@ function getActiveHoldsTotal(db: DbStore, userId: string, now: number): number {
   const row = db.get<{ readonly total: number | null }>(
     `SELECT COALESCE(SUM(reserved_credits), 0) AS total
      FROM credit_holds
-     WHERE user_id = ? AND settled_at IS NULL AND expires_at > ?`,
+     WHERE user_id = ? AND settled_at IS NULL AND (expires_at > ? OR dispatched_at IS NOT NULL)`,
     [userId, now],
   );
   return Number(row?.total ?? 0);
@@ -494,7 +658,7 @@ function getOtherActiveHoldsTotal(
   const row = db.get<{ readonly total: number | null }>(
     `SELECT COALESCE(SUM(reserved_credits), 0) AS total
      FROM credit_holds
-     WHERE user_id = ? AND id != ? AND settled_at IS NULL AND expires_at > ?`,
+     WHERE user_id = ? AND id != ? AND settled_at IS NULL AND (expires_at > ? OR dispatched_at IS NOT NULL)`,
     [userId, excludeHoldId, now],
   );
   return Number(row?.total ?? 0);
@@ -685,6 +849,7 @@ function buildCreditSummary(
     billingMode,
     cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
     paidEntitlementActive,
+    disputeFrozen: Boolean(subscription.disputeFrozen),
     includedUsageCents: effectiveMonthlyAllowance,
     includedUsedCents: effectiveMonthlyUsed,
     includedRemainingCents: monthlyRemaining,
@@ -698,13 +863,23 @@ function buildCreditSummary(
 }
 
 function selectSubscription(db: DbStore, userId: string): SubscriptionRecord | null {
-  const row = db.get<Record<string, unknown>>(
-    `SELECT id, user_id, tier, status, stripe_customer_id, stripe_subscription_id,
-            seat_count, period_start, period_end, cancel_at_period_end
-     FROM subscriptions WHERE user_id = ?`,
-    [userId],
-  );
-  return row ? mapSubscriptionRow(row) : null;
+  try {
+    const row = db.get<Record<string, unknown>>(
+      `SELECT id, user_id, tier, status, stripe_customer_id, stripe_subscription_id,
+              seat_count, period_start, period_end, cancel_at_period_end, dispute_frozen
+       FROM subscriptions WHERE user_id = ?`,
+      [userId],
+    );
+    return row ? mapSubscriptionRow(row) : null;
+  } catch {
+    const row = db.get<Record<string, unknown>>(
+      `SELECT id, user_id, tier, status, stripe_customer_id, stripe_subscription_id,
+              seat_count, period_start, period_end, cancel_at_period_end
+       FROM subscriptions WHERE user_id = ?`,
+      [userId],
+    );
+    return row ? mapSubscriptionRow(row) : null;
+  }
 }
 
 function selectBalance(db: DbStore, userId: string): CreditBalanceRecord | null {
@@ -745,6 +920,7 @@ function ensureAccountInTx(
       periodStart: now,
       periodEnd,
       cancelAtPeriodEnd: false,
+      disputeFrozen: false,
     };
   }
 
@@ -817,12 +993,20 @@ function reserveHoldInTx(
   const { subscription, balance } = ensureAccountInTx(ctx, userId);
   const meter: UsageMeter = holdOptions.meter ?? "MeteredInference";
   const isOwnInference = meter === "OwnInference";
+  const requestedHold = holdOptions.requiredCredits ?? holdOptions.reservedCredits;
   if (
     !isOwnInference &&
-    holdOptions.reservedCredits !== undefined &&
-    (!Number.isFinite(holdOptions.reservedCredits) || holdOptions.reservedCredits <= 0)
+    requestedHold !== undefined &&
+    (!Number.isFinite(requestedHold) || requestedHold <= 0)
   ) {
     throw new RangeError("Reserved credits must be a positive finite number.");
+  }
+  if (subscription.disputeFrozen) {
+    throw new BillingError(
+      "ACCOUNT_DISPUTE_FROZEN",
+      "This account is frozen due to an open or unresolved payment dispute.",
+      402,
+    );
   }
   const userIsDemo = holdOptions.isDemo ?? isUserDemoInDb(ctx.db, userId);
   const paidEntitlementActive = hasConfirmedPaidEntitlement(ctx.db, subscription, {
@@ -843,7 +1027,7 @@ function reserveHoldInTx(
   const summary = buildCreditSummary(ctx, subscription, balance, now, userIsDemo);
   const requiredCredits = isOwnInference
     ? 0
-    : Math.max(1, Math.ceil(holdOptions.reservedCredits ?? getLaneReservationFloor(lane)));
+    : Math.max(1, Math.ceil(requestedHold ?? getLaneReservationFloor(lane)));
 
   if (!isLaneAllowedForTier(subscription.tier, lane)) {
     return buildDeniedResult({
@@ -902,6 +1086,10 @@ function reserveHoldInTx(
         requiredLane: lane,
       });
     }
+
+    if (!userIsDemo) {
+      assertProjectSpendAllowance(ctx.db, now, requiredCredits, ctx.defaultProjectLimits);
+    }
   }
 
   const rawTtl = holdOptions.ttlMs ?? ctx.defaultHoldTtlMs;
@@ -955,11 +1143,15 @@ function buildAlreadySettledResult(
       alreadyReleased: true,
       idempotentReplay: true,
       holdId: hold.id,
+      reservedCredits: hold.reservedCredits,
       creditsCharged: 0,
       requestedCredits: 0,
       monthlyDebited: 0,
       topupDebited: 0,
       uncollectedCredits: 0,
+      unresolvedExposureCents: 0,
+      providerOverrunDetected: false,
+      overrunCents: 0,
       providerCents: 0,
       markupCents: 0,
       totalCents: 0,
@@ -979,16 +1171,38 @@ function buildAlreadySettledResult(
   const providerCents = receipts.reduce((sum, receipt) => sum + receipt.providerCents, 0);
   const markupCents = receipts.reduce((sum, receipt) => sum + receipt.markupCents, 0);
   const meter: UsageMeter = receipts[0]?.meter ?? "MeteredInference";
+  const overrunAudit = listAuditEvents(ctx.db, {
+    eventType: "provider_cost_overrun",
+    holdId: hold.id,
+    limit: 1,
+  })[0];
+  const recordedRequested =
+    typeof overrunAudit?.payload.requestedCredits === "number"
+      ? overrunAudit.payload.requestedCredits
+      : creditsCharged;
+  const recordedUncollected =
+    typeof overrunAudit?.payload.uncollectedCredits === "number"
+      ? overrunAudit.payload.uncollectedCredits
+      : 0;
+  const recordedOverrunCents =
+    typeof overrunAudit?.payload.overrunCents === "number"
+      ? overrunAudit.payload.overrunCents
+      : Math.max(0, recordedRequested - hold.reservedCredits);
   return {
     settled: true,
     alreadyReleased: false,
     idempotentReplay: true,
     holdId: hold.id,
+    reservedCredits: hold.reservedCredits,
     creditsCharged,
-    requestedCredits: creditsCharged,
+    requestedCredits: recordedRequested,
     monthlyDebited,
     topupDebited,
-    uncollectedCredits: 0,
+    uncollectedCredits: recordedUncollected,
+    unresolvedExposureCents: hold.unresolvedExposureCents ?? 0,
+    providerOverrunDetected:
+      Boolean(overrunAudit) || recordedRequested > hold.reservedCredits || recordedUncollected > 0,
+    overrunCents: recordedOverrunCents,
     providerCents,
     markupCents,
     totalCents: creditsCharged,
@@ -1079,7 +1293,8 @@ function settleHoldInTx(
 ): SettleHoldResult {
   const now = ctx.clock();
   const holdRow = ctx.db.get<Record<string, unknown>>(
-    `SELECT id, user_id, workspace_id, reserved_credits, lane, expires_at, settled_at
+    `SELECT id, user_id, workspace_id, reserved_credits, lane, expires_at,
+            dispatched_at, settled_at, unresolved_exposure_cents
      FROM credit_holds WHERE id = ?`,
     [holdId],
   );
@@ -1096,10 +1311,10 @@ function settleHoldInTx(
   const meter: UsageMeter = usage.meter ?? "MeteredInference";
 
   if (meter === "OwnInference") {
-    ctx.db.run(`UPDATE credit_holds SET settled_at = ? WHERE id = ? AND settled_at IS NULL`, [
-      now,
-      hold.id,
-    ]);
+    ctx.db.run(
+      `UPDATE credit_holds SET settled_at = ?, unresolved_exposure_cents = 0 WHERE id = ? AND settled_at IS NULL`,
+      [now, hold.id],
+    );
     const ownProvider = usage.provider
       ? usage.provider.toLowerCase().startsWith("byok")
         ? usage.provider
@@ -1122,11 +1337,15 @@ function settleHoldInTx(
       alreadyReleased: false,
       idempotentReplay: false,
       holdId: hold.id,
+      reservedCredits: hold.reservedCredits,
       creditsCharged: 0,
       requestedCredits: 0,
       monthlyDebited: 0,
       topupDebited: 0,
       uncollectedCredits: 0,
+      unresolvedExposureCents: 0,
+      providerOverrunDetected: false,
+      overrunCents: 0,
       providerCents: 0,
       markupCents: 0,
       totalCents: 0,
@@ -1157,16 +1376,21 @@ function settleHoldInTx(
   const effectiveCapacity = Math.min(walletCapacity, capCapacity);
 
   if (usage.strictCapacity && requestedCredits > effectiveCapacity) {
+    const strictOverrunCents = Math.max(0, requestedCredits - hold.reservedCredits);
     return {
       settled: false,
       alreadyReleased: false,
       idempotentReplay: false,
       holdId: hold.id,
+      reservedCredits: hold.reservedCredits,
       creditsCharged: 0,
       requestedCredits,
       monthlyDebited: 0,
       topupDebited: 0,
       uncollectedCredits: requestedCredits,
+      unresolvedExposureCents: 0,
+      providerOverrunDetected: strictOverrunCents > 0,
+      overrunCents: strictOverrunCents,
       providerCents: 0,
       markupCents: 0,
       totalCents: 0,
@@ -1191,6 +1415,16 @@ function settleHoldInTx(
   const monthlyDebited = Math.min(creditsCharged, monthlyRemaining);
   const topupDebited = creditsCharged - monthlyDebited;
   const uncollectedCredits = Math.max(0, requestedCredits - creditsCharged);
+  const overrunCents = Math.max(0, requestedCredits - hold.reservedCredits);
+  const providerOverrunDetected = overrunCents > 0 || uncollectedCredits > 0;
+  const safeMicroUsd = Math.max(0, Math.round(usage.exactCostMicroUsd));
+  const projectExposureCents = Math.max(creditsCharged, requestedCredits);
+  const isDispatched = hold.dispatchedAt !== null && hold.dispatchedAt !== undefined;
+  const authoritativeUsage = usage.authoritativeUsage ?? true;
+  const unresolvedExposureCents =
+    !userIsDemo && isDispatched && !authoritativeUsage
+      ? Math.max(0, hold.reservedCredits - projectExposureCents)
+      : 0;
 
   const nextMonthlyUsed = balance.monthlyUsed + monthlyDebited;
   const nextTopupRemaining = balance.topupRemaining - topupDebited;
@@ -1201,22 +1435,57 @@ function settleHoldInTx(
      WHERE user_id = ?`,
     [nextMonthlyUsed, nextTopupRemaining, now, hold.userId],
   );
-  ctx.db.run(`UPDATE credit_holds SET settled_at = ? WHERE id = ? AND settled_at IS NULL`, [
-    now,
-    hold.id,
-  ]);
+  ctx.db.run(
+    `UPDATE credit_holds
+     SET settled_at = ?, unresolved_exposure_cents = ?
+     WHERE id = ? AND settled_at IS NULL`,
+    [now, unresolvedExposureCents, hold.id],
+  );
 
   const ledgerEntries = appendSettlementLedgerEntries({
     db: ctx.db,
     hold,
     monthlyDebited,
     topupDebited,
-    safeMicroUsd: Math.max(0, Math.round(usage.exactCostMicroUsd)),
+    safeMicroUsd,
     provider: usage.provider ?? null,
     modelId: usage.modelId ?? usage.model ?? null,
     baseKey,
     now,
   });
+
+  if (!userIsDemo && projectExposureCents > 0) {
+    insertProjectSpendEntry(ctx.db, {
+      entryType: "platform_usage",
+      amountCents: -projectExposureCents,
+      userId: hold.userId,
+      stripeObjectId: hold.id,
+      idempotencyKey: `platform_usage:${baseKey}`,
+      createdAt: now,
+    });
+  }
+
+  if (providerOverrunDetected) {
+    recordAuditEvent(ctx.db, {
+      eventType: "provider_cost_overrun",
+      userId: hold.userId,
+      workspaceId: hold.workspaceId,
+      holdId: hold.id,
+      payload: {
+        holdId: hold.id,
+        lane: hold.lane,
+        reservedCredits: hold.reservedCredits,
+        requestedCredits,
+        creditsCharged,
+        uncollectedCredits,
+        overrunCents,
+        exactCostMicroUsd: safeMicroUsd,
+        provider: usage.provider ?? null,
+        modelId: usage.modelId ?? usage.model ?? null,
+      },
+      createdAt: now,
+    });
+  }
 
   const updatedBalance: CreditBalanceRecord = {
     ...balance,
@@ -1229,11 +1498,15 @@ function settleHoldInTx(
     alreadyReleased: false,
     idempotentReplay: false,
     holdId: hold.id,
+    reservedCredits: hold.reservedCredits,
     creditsCharged,
     requestedCredits,
     monthlyDebited,
     topupDebited,
     uncollectedCredits,
+    unresolvedExposureCents,
+    providerOverrunDetected,
+    overrunCents,
     providerCents: line.providerCents,
     markupCents: line.markupCents,
     totalCents: line.totalCents,
@@ -1246,7 +1519,7 @@ function settleHoldInTx(
 function releaseHoldInTx(ctx: MeteringContext, holdId: string): ReleaseHoldResult {
   const now = ctx.clock();
   const holdRow = ctx.db.get<Record<string, unknown>>(
-    `SELECT id, user_id, workspace_id, reserved_credits, lane, expires_at, settled_at
+    `SELECT id, user_id, workspace_id, reserved_credits, lane, expires_at, dispatched_at, settled_at
      FROM credit_holds WHERE id = ?`,
     [holdId],
   );
@@ -1285,6 +1558,668 @@ function releaseHoldInTx(ctx: MeteringContext, holdId: string): ReleaseHoldResul
   return { released: true, holdId: hold.id, releasedCredits: hold.reservedCredits };
 }
 
+function markHoldDispatchedInTx(
+  ctx: MeteringContext,
+  holdId: string,
+): MarkHoldDispatchedResult {
+  const now = ctx.clock();
+  const holdRow = ctx.db.get<Record<string, unknown>>(
+    `SELECT id, user_id, workspace_id, reserved_credits, lane, expires_at, dispatched_at, settled_at
+     FROM credit_holds WHERE id = ?`,
+    [holdId],
+  );
+  if (!holdRow) {
+    throw new BillingError("HOLD_NOT_FOUND", `Credit hold ${holdId} was not found.`, 404);
+  }
+  const hold = mapHoldRow(holdRow);
+  if (hold.settledAt !== null) {
+    let phase: HoldPhase = "settled";
+    if (hold.reservedCredits === 0) {
+      const settledLedger = ctx.db.get<{ readonly id: string }>(
+        `SELECT id FROM credit_ledger
+         WHERE user_id = ? AND workspace_id = ? AND entry_type = 'usage_debit' AND created_at = ?
+         LIMIT 1`,
+        [hold.userId, hold.workspaceId, hold.settledAt],
+      );
+      phase = settledLedger ? "settled" : "released";
+    }
+    return {
+      marked: false,
+      holdId: hold.id,
+      phase,
+      dispatchedAt: hold.dispatchedAt ?? null,
+    };
+  }
+  if (hold.dispatchedAt !== null && hold.dispatchedAt !== undefined) {
+    return {
+      marked: true,
+      holdId: hold.id,
+      phase: "dispatched",
+      dispatchedAt: hold.dispatchedAt,
+    };
+  }
+  if (hold.expiresAt <= now) {
+    return {
+      marked: false,
+      holdId: hold.id,
+      phase: "released",
+      dispatchedAt: null,
+    };
+  }
+  const updated = ctx.db.run(
+    `UPDATE credit_holds
+     SET dispatched_at = ?
+     WHERE id = ? AND settled_at IS NULL AND dispatched_at IS NULL AND expires_at > ?`,
+    [now, hold.id, now],
+  );
+  if (updated.changes === 0) {
+    return {
+      marked: false,
+      holdId: hold.id,
+      phase: "released",
+      dispatchedAt: null,
+    };
+  }
+  return {
+    marked: true,
+    holdId: hold.id,
+    phase: "dispatched",
+    dispatchedAt: now,
+  };
+}
+
+function reconcileStaleHoldsInTx(
+  ctx: MeteringContext,
+  nowOverride?: number,
+): ReconcileStaleHoldsResult {
+  const now = nowOverride ?? ctx.clock();
+  const staleDispatchedCutoff = now - STALE_DISPATCHED_HOLD_MS;
+  const openRows = ctx.db.query<Record<string, unknown>>(
+    `SELECT id, user_id, workspace_id, reserved_credits, lane, expires_at, dispatched_at, settled_at
+     FROM credit_holds
+     WHERE settled_at IS NULL
+       AND (
+         (dispatched_at IS NULL AND expires_at <= ?)
+         OR (dispatched_at IS NOT NULL AND (dispatched_at <= ? OR expires_at <= ?))
+       )
+     ORDER BY rowid ASC`,
+    [now, staleDispatchedCutoff, now],
+  );
+  let releasedCount = 0;
+  let releasedCredits = 0;
+  let settledCount = 0;
+  let settledCredits = 0;
+
+  for (const row of openRows) {
+    const hold = mapHoldRow(row);
+    if (hold.dispatchedAt === null || hold.dispatchedAt === undefined) {
+      const released = releaseHoldInTx(ctx, hold.id);
+      if (released.released) {
+        releasedCount += 1;
+        releasedCredits += released.releasedCredits;
+      }
+      continue;
+    }
+    const settled =
+      hold.reservedCredits === 0
+        ? settleHoldInTx(ctx, hold.id, {
+            exactCostMicroUsd: 0,
+            meter: "OwnInference",
+            idempotencyKey: `reconcile:${hold.id}`,
+          })
+        : settleHoldInTx(ctx, hold.id, {
+            exactCostMicroUsd: hold.reservedCredits * CREDIT_MICRO_USD_UNIT,
+            marginMultiplier: 1,
+            meter: "MeteredInference",
+            idempotencyKey: `reconcile:${hold.id}`,
+          });
+    if (settled.settled) {
+      settledCount += 1;
+      settledCredits += settled.creditsCharged;
+    }
+  }
+
+  return { releasedCount, releasedCredits, settledCount, settledCredits };
+}
+
+function reconcileUnresolvedHoldInTx(
+  ctx: MeteringContext,
+  holdId: string,
+  authoritativeCostMicroUsd: number,
+  options: ReconcileUnresolvedHoldOptions = {},
+): ReconcileUnresolvedHoldResult {
+  if (!Number.isFinite(authoritativeCostMicroUsd) || authoritativeCostMicroUsd < 0) {
+    throw new RangeError("authoritativeCostMicroUsd must be a non-negative finite number.");
+  }
+  const now = ctx.clock();
+  const holdRow = ctx.db.get<Record<string, unknown>>(
+    `SELECT id, user_id, workspace_id, reserved_credits, lane, expires_at,
+            dispatched_at, settled_at, unresolved_exposure_cents
+     FROM credit_holds WHERE id = ?`,
+    [holdId],
+  );
+  if (!holdRow) {
+    throw new BillingError("HOLD_NOT_FOUND", `Credit hold ${holdId} was not found.`, 404);
+  }
+  const hold = mapHoldRow(holdRow);
+  if (hold.settledAt === null) {
+    const settled = settleHoldInTx(ctx, holdId, {
+      exactCostMicroUsd: authoritativeCostMicroUsd,
+      marginMultiplier: options.marginMultiplier,
+      provider: options.provider,
+      modelId: options.modelId,
+      authoritativeUsage: true,
+    });
+    return {
+      reconciled: settled.settled,
+      idempotentReplay: settled.idempotentReplay,
+      holdId: hold.id,
+      previousUnresolvedExposureCents: 0,
+      releasedExposureCents: 0,
+      additionalCreditsCharged: settled.creditsCharged,
+      uncollectedCredits: settled.uncollectedCredits,
+      providerOverrunDetected: settled.providerOverrunDetected,
+      summary: settled.summary,
+      projectSpend: computeProjectSpendSummary(ctx.db, now, ctx.defaultProjectLimits),
+    };
+  }
+
+  const previousUnresolved = Math.max(0, hold.unresolvedExposureCents ?? 0);
+  const { subscription, balance } = ensureAccountInTx(ctx, hold.userId);
+  if (previousUnresolved === 0) {
+    return {
+      reconciled: false,
+      idempotentReplay: true,
+      holdId: hold.id,
+      previousUnresolvedExposureCents: 0,
+      releasedExposureCents: 0,
+      additionalCreditsCharged: 0,
+      uncollectedCredits: 0,
+      providerOverrunDetected: false,
+      summary: buildCreditSummary(ctx, subscription, balance, now),
+      projectSpend: computeProjectSpendSummary(ctx.db, now, ctx.defaultProjectLimits),
+    };
+  }
+
+  const marginMultiplier = options.marginMultiplier ?? ctx.defaultMarginMultiplier;
+  const authoritativeTotalCredits =
+    authoritativeCostMicroUsd > 0
+      ? calculateSettledCredits(authoritativeCostMicroUsd, marginMultiplier, "MeteredInference")
+      : 0;
+  const existingUsageRow = ctx.db.get<{ readonly total: number | null }>(
+    `SELECT COALESCE(SUM(ABS(amount_cents)), 0) AS total
+     FROM project_spend_ledger
+     WHERE entry_type = 'platform_usage' AND stripe_object_id = ?`,
+    [hold.id],
+  );
+  const existingPlatformUsage = Number(existingUsageRow?.total ?? 0);
+  const additionalRequested = Math.max(0, authoritativeTotalCredits - existingPlatformUsage);
+
+  const userIsDemo = isUserDemoInDb(ctx.db, hold.userId);
+  let nextBalance = balance;
+  let additionalCreditsCharged = 0;
+  let additionalUncollected = 0;
+
+  if (additionalRequested > 0) {
+    const effectiveMonthlyAllowance =
+      !userIsDemo && subscription.tier === "free" ? 0 : balance.monthlyAllowance;
+    const monthlyRemaining = Math.max(0, effectiveMonthlyAllowance - balance.monthlyUsed);
+    const topupRemaining = Math.max(0, balance.topupRemaining);
+    const otherActiveHolds = getOtherActiveHoldsTotal(ctx.db, hold.userId, hold.id, now);
+    const walletCapacity = Math.max(0, monthlyRemaining + topupRemaining - otherActiveHolds);
+    additionalCreditsCharged = Math.min(additionalRequested, walletCapacity);
+    additionalUncollected = Math.max(0, additionalRequested - additionalCreditsCharged);
+    const monthlyDebited = Math.min(additionalCreditsCharged, monthlyRemaining);
+    const topupDebited = additionalCreditsCharged - monthlyDebited;
+
+    if (additionalCreditsCharged > 0) {
+      const nextMonthlyUsed = balance.monthlyUsed + monthlyDebited;
+      const nextTopupRemaining = balance.topupRemaining - topupDebited;
+      ctx.db.run(
+        `UPDATE credit_balances
+         SET monthly_used = ?, topup_remaining = ?, updated_at = ?
+         WHERE user_id = ?`,
+        [nextMonthlyUsed, nextTopupRemaining, now, hold.userId],
+      );
+      appendSettlementLedgerEntries({
+        db: ctx.db,
+        hold,
+        monthlyDebited,
+        topupDebited,
+        safeMicroUsd: Math.max(0, Math.round(authoritativeCostMicroUsd)),
+        provider: options.provider ?? null,
+        modelId: options.modelId ?? null,
+        baseKey: `reconcile_unresolved:${hold.id}`,
+        now,
+      });
+      nextBalance = {
+        ...balance,
+        monthlyUsed: nextMonthlyUsed,
+        topupRemaining: nextTopupRemaining,
+        updatedAt: now,
+      };
+    }
+
+    if (!userIsDemo) {
+      insertProjectSpendEntry(ctx.db, {
+        entryType: "platform_usage",
+        amountCents: -additionalRequested,
+        userId: hold.userId,
+        stripeObjectId: hold.id,
+        idempotencyKey: `platform_usage:reconcile_unresolved:${hold.id}`,
+        createdAt: now,
+      });
+    }
+  }
+
+  ctx.db.run(`UPDATE credit_holds SET unresolved_exposure_cents = 0 WHERE id = ?`, [hold.id]);
+
+  const overrunCents = Math.max(0, authoritativeTotalCredits - hold.reservedCredits);
+  const providerOverrunDetected = overrunCents > 0 || additionalUncollected > 0;
+  if (providerOverrunDetected) {
+    recordAuditEvent(ctx.db, {
+      eventType: "provider_cost_overrun",
+      userId: hold.userId,
+      workspaceId: hold.workspaceId,
+      holdId: hold.id,
+      payload: {
+        holdId: hold.id,
+        lane: hold.lane,
+        reservedCredits: hold.reservedCredits,
+        requestedCredits: authoritativeTotalCredits,
+        creditsCharged: existingPlatformUsage + additionalCreditsCharged,
+        uncollectedCredits: additionalUncollected,
+        overrunCents,
+        exactCostMicroUsd: Math.max(0, Math.round(authoritativeCostMicroUsd)),
+        provider: options.provider ?? null,
+        modelId: options.modelId ?? null,
+      },
+      createdAt: now,
+    });
+  }
+
+  const releasedExposureCents = Math.max(0, previousUnresolved - additionalRequested);
+  recordAuditEvent(ctx.db, {
+    eventType: "hold_exposure_reconciled",
+    userId: hold.userId,
+    workspaceId: hold.workspaceId,
+    holdId: hold.id,
+    payload: {
+      holdId: hold.id,
+      previousUnresolvedExposureCents: previousUnresolved,
+      authoritativeCostMicroUsd: Math.max(0, Math.round(authoritativeCostMicroUsd)),
+      authoritativeTotalCredits,
+      existingPlatformUsage,
+      additionalRequested,
+      additionalCreditsCharged,
+      releasedExposureCents,
+    },
+    createdAt: now,
+  });
+
+  return {
+    reconciled: true,
+    idempotentReplay: false,
+    holdId: hold.id,
+    previousUnresolvedExposureCents: previousUnresolved,
+    releasedExposureCents,
+    additionalCreditsCharged,
+    uncollectedCredits: additionalUncollected,
+    providerOverrunDetected,
+    summary: buildCreditSummary(ctx, subscription, nextBalance, now),
+    projectSpend: computeProjectSpendSummary(ctx.db, now, ctx.defaultProjectLimits),
+  };
+}
+
+function reconcileOpeningBalanceInTx(
+  ctx: MeteringContext,
+  input: ReconcileOpeningBalanceInput,
+): ReconcileOpeningBalanceResult {
+  const reconciliationId = input.reconciliationId.trim();
+  if (reconciliationId.length === 0) {
+    throw new RangeError("reconciliationId must be a non-empty string.");
+  }
+  if (
+    !Number.isInteger(input.verifiedNetStripeProceedsCents) ||
+    input.verifiedNetStripeProceedsCents < 0
+  ) {
+    throw new RangeError("verifiedNetStripeProceedsCents must be a non-negative integer.");
+  }
+  const existingProviderSpendCents = input.existingProviderSpendCents ?? 0;
+  if (!Number.isInteger(existingProviderSpendCents) || existingProviderSpendCents < 0) {
+    throw new RangeError("existingProviderSpendCents must be a non-negative integer.");
+  }
+
+  const now = ctx.clock();
+  const inserted = ctx.db.run(
+    `INSERT OR IGNORE INTO billing_opening_reconciliations (
+      reconciliation_id, verified_net_stripe_proceeds_cents,
+      existing_provider_spend_cents, operator_note, created_at
+    ) VALUES (?, ?, ?, ?, ?)`,
+    [
+      reconciliationId,
+      input.verifiedNetStripeProceedsCents,
+      existingProviderSpendCents,
+      input.operatorNote ?? null,
+      now,
+    ],
+  );
+  if (inserted.changes === 0) {
+    const existing = ctx.db.get<{
+      readonly verified_net_stripe_proceeds_cents: number;
+      readonly existing_provider_spend_cents: number;
+    }>(
+      `SELECT verified_net_stripe_proceeds_cents, existing_provider_spend_cents
+       FROM billing_opening_reconciliations
+       WHERE reconciliation_id = ?`,
+      [reconciliationId],
+    );
+    return {
+      applied: false,
+      idempotentReplay: true,
+      reconciliationId,
+      verifiedNetStripeProceedsCents: Number(
+        existing?.verified_net_stripe_proceeds_cents ?? input.verifiedNetStripeProceedsCents,
+      ),
+      existingProviderSpendCents: Number(
+        existing?.existing_provider_spend_cents ?? existingProviderSpendCents,
+      ),
+      projectSpend: computeProjectSpendSummary(ctx.db, now, ctx.defaultProjectLimits),
+    };
+  }
+
+  if (input.verifiedNetStripeProceedsCents > 0) {
+    insertProjectSpendEntry(ctx.db, {
+      entryType: "net_inflow",
+      amountCents: input.verifiedNetStripeProceedsCents,
+      userId: null,
+      stripeObjectId: reconciliationId,
+      fundingBasis: "reconciled_balance_tx",
+      idempotencyKey: `opening_reconciliation:inflow:${reconciliationId}`,
+      createdAt: now,
+    });
+  }
+  if (existingProviderSpendCents > 0) {
+    insertProjectSpendEntry(ctx.db, {
+      entryType: "opening_provider_spend",
+      amountCents: -existingProviderSpendCents,
+      userId: null,
+      stripeObjectId: reconciliationId,
+      idempotencyKey: `opening_reconciliation:spend:${reconciliationId}`,
+      createdAt: now,
+    });
+  }
+
+  recordAuditEvent(ctx.db, {
+    eventType: "opening_balance_reconciled",
+    userId: null,
+    workspaceId: null,
+    holdId: null,
+    payload: {
+      reconciliationId,
+      verifiedNetStripeProceedsCents: input.verifiedNetStripeProceedsCents,
+      existingProviderSpendCents,
+      operatorNote: input.operatorNote ?? null,
+    },
+    createdAt: now,
+  });
+
+  return {
+    applied: true,
+    idempotentReplay: false,
+    reconciliationId,
+    verifiedNetStripeProceedsCents: input.verifiedNetStripeProceedsCents,
+    existingProviderSpendCents,
+    projectSpend: computeProjectSpendSummary(ctx.db, now, ctx.defaultProjectLimits),
+  };
+}
+
+function applyRefundClawbackInTx(
+  ctx: MeteringContext,
+  input: ApplyRefundClawbackInput,
+): ApplyRefundClawbackResult {
+  const now = ctx.clock();
+  const { subscription, balance } = ensureAccountInTx(ctx, input.userId);
+  const cumulative =
+    Number.isFinite(input.cumulativeRefundedCents) && input.cumulativeRefundedCents > 0
+      ? Math.floor(input.cumulativeRefundedCents)
+      : 0;
+  const alreadyRefunded = getAlreadyRefundedCentsForCharge(ctx.db, input.chargeId);
+  const deltaRefundCents = Math.max(0, cumulative - alreadyRefunded);
+
+  if (deltaRefundCents === 0 && !input.isFullRefund) {
+    return {
+      applied: false,
+      deltaRefundCents: 0,
+      monthlyClawedBack: 0,
+      topupClawedBack: 0,
+      entitlementRevoked: false,
+      summary: buildCreditSummary(ctx, subscription, balance, now),
+    };
+  }
+
+  let monthlyClawedBack = 0;
+  let topupClawedBack = 0;
+  let nextMonthlyAllowance = balance.monthlyAllowance;
+  let nextMonthlyUsed = balance.monthlyUsed;
+  let nextTopupRemaining = balance.topupRemaining;
+  let nextSubscription = subscription;
+  let entitlementRevoked = false;
+
+  if (deltaRefundCents > 0) {
+    insertProjectSpendEntry(ctx.db, {
+      entryType: "refund_clawback",
+      amountCents: -deltaRefundCents,
+      userId: input.userId,
+      stripeObjectId: input.chargeId,
+      idempotencyKey: `stripe:refund_pool:${input.chargeId}:${String(cumulative)}`,
+      createdAt: now,
+    });
+
+    const currentMonthlyRemaining = Math.max(0, nextMonthlyAllowance - nextMonthlyUsed);
+    if (input.isSubscription) {
+      monthlyClawedBack = Math.min(currentMonthlyRemaining, deltaRefundCents);
+      nextMonthlyAllowance = Math.max(0, nextMonthlyAllowance - monthlyClawedBack);
+      nextMonthlyUsed = Math.min(nextMonthlyUsed, nextMonthlyAllowance);
+      const remainder = deltaRefundCents - monthlyClawedBack;
+      if (remainder > 0) {
+        topupClawedBack = Math.min(nextTopupRemaining, remainder);
+        nextTopupRemaining = Math.max(0, nextTopupRemaining - topupClawedBack);
+      }
+    } else {
+      topupClawedBack = Math.min(nextTopupRemaining, deltaRefundCents);
+      nextTopupRemaining = Math.max(0, nextTopupRemaining - topupClawedBack);
+      const remainder = deltaRefundCents - topupClawedBack;
+      if (remainder > 0) {
+        monthlyClawedBack = Math.min(currentMonthlyRemaining, remainder);
+        nextMonthlyAllowance = Math.max(0, nextMonthlyAllowance - monthlyClawedBack);
+        nextMonthlyUsed = Math.min(nextMonthlyUsed, nextMonthlyAllowance);
+      }
+    }
+
+    const totalClawedBack = monthlyClawedBack + topupClawedBack;
+    if (totalClawedBack > 0) {
+      insertLedgerRow(ctx.db, {
+        userId: input.userId,
+        workspaceId: null,
+        entryType: "refund",
+        creditsDelta: -totalClawedBack,
+        bucket: input.isSubscription ? "monthly" : "topup",
+        provider: "stripe",
+        modelId: null,
+        costMicroUsd: 0,
+        idempotencyKey: `stripe:refund:${input.chargeId}:${String(cumulative)}`,
+        createdAt: now,
+      });
+    }
+  }
+
+  const alreadyRevoked =
+    subscription.tier === "free" &&
+    subscription.status === "canceled" &&
+    subscription.stripeSubscriptionId === null &&
+    balance.monthlyAllowance === 0;
+  if (input.isSubscription && input.isFullRefund && !alreadyRevoked) {
+    nextMonthlyAllowance = 0;
+    nextMonthlyUsed = 0;
+    ctx.db.run(
+      `UPDATE subscriptions
+       SET tier = 'free', status = 'canceled', stripe_subscription_id = NULL, cancel_at_period_end = 0
+       WHERE user_id = ?`,
+      [input.userId],
+    );
+    nextSubscription = {
+      ...subscription,
+      tier: "free",
+      status: "canceled",
+      stripeSubscriptionId: null,
+      cancelAtPeriodEnd: false,
+    };
+    entitlementRevoked = true;
+  }
+
+  ctx.db.run(
+    `UPDATE credit_balances
+     SET monthly_allowance = ?, monthly_used = ?, topup_remaining = ?, updated_at = ?
+     WHERE user_id = ?`,
+    [nextMonthlyAllowance, nextMonthlyUsed, nextTopupRemaining, now, input.userId],
+  );
+
+  const updatedBalance: CreditBalanceRecord = {
+    ...balance,
+    monthlyAllowance: nextMonthlyAllowance,
+    monthlyUsed: nextMonthlyUsed,
+    topupRemaining: nextTopupRemaining,
+    updatedAt: now,
+  };
+  return {
+    applied: deltaRefundCents > 0 || entitlementRevoked,
+    deltaRefundCents,
+    monthlyClawedBack,
+    topupClawedBack,
+    entitlementRevoked,
+    summary: buildCreditSummary(ctx, nextSubscription, updatedBalance, now),
+  };
+}
+
+function applyDisputeEventInTx(
+  ctx: MeteringContext,
+  input: ApplyDisputeEventInput,
+): ApplyDisputeEventResult {
+  const now = ctx.clock();
+  const { subscription, balance } = ensureAccountInTx(ctx, input.userId);
+
+  if (input.action === "open" || input.action === "lost") {
+    const recordOutcome = recordDisputeOpenOrLost(ctx.db, {
+      disputeId: input.disputeId,
+      userId: input.userId,
+      chargeId: input.chargeId,
+      amountCents: input.amountCents,
+      terminalLost: input.action === "lost",
+      now,
+    });
+    if (recordOutcome.staleIgnored) {
+      const frozenNow = hasActiveFreezingDispute(ctx.db, input.userId);
+      return {
+        applied: false,
+        staleIgnored: true,
+        disputeFrozen: frozenNow,
+        summary: buildCreditSummary(ctx, subscription, balance, now),
+      };
+    }
+
+    let nextSub: SubscriptionRecord;
+    let nextBal: CreditBalanceRecord = balance;
+    if (input.action === "lost") {
+      const topupClaw = recordOutcome.alreadyLost
+        ? 0
+        : Math.min(balance.topupRemaining, Math.max(0, Math.floor(input.amountCents)));
+      const nextTopup = Math.max(0, balance.topupRemaining - topupClaw);
+      if (topupClaw > 0) {
+        insertLedgerRow(ctx.db, {
+          userId: input.userId,
+          workspaceId: null,
+          entryType: "refund",
+          creditsDelta: -topupClaw,
+          bucket: "topup",
+          provider: "stripe",
+          modelId: null,
+          costMicroUsd: 0,
+          idempotencyKey: `stripe:dispute_lost:${input.disputeId}`,
+          createdAt: now,
+        });
+      }
+      ctx.db.run(
+        `UPDATE subscriptions
+         SET tier = 'free', status = 'canceled', stripe_subscription_id = NULL,
+             cancel_at_period_end = 0, dispute_frozen = 1
+         WHERE user_id = ?`,
+        [input.userId],
+      );
+      ctx.db.run(
+        `UPDATE credit_balances
+         SET monthly_allowance = 0, monthly_used = 0, topup_remaining = ?, updated_at = ?
+         WHERE user_id = ?`,
+        [nextTopup, now, input.userId],
+      );
+      nextSub = {
+        ...subscription,
+        tier: "free",
+        status: "canceled",
+        stripeSubscriptionId: null,
+        cancelAtPeriodEnd: false,
+        disputeFrozen: true,
+      };
+      nextBal = {
+        ...balance,
+        monthlyAllowance: 0,
+        monthlyUsed: 0,
+        topupRemaining: nextTopup,
+        updatedAt: now,
+      };
+    } else {
+      ctx.db.run(`UPDATE subscriptions SET dispute_frozen = 1 WHERE user_id = ?`, [input.userId]);
+      nextSub = { ...subscription, disputeFrozen: true };
+    }
+    return {
+      applied: true,
+      staleIgnored: false,
+      disputeFrozen: true,
+      summary: buildCreditSummary(ctx, nextSub, nextBal, now),
+    };
+  }
+
+  const outcome = recordDisputeWonOrReinstated(ctx.db, {
+    disputeId: input.disputeId,
+    userId: input.userId,
+    chargeId: input.chargeId,
+    amountCents: input.amountCents,
+    terminal: input.action === "won",
+    statusLabel: input.statusLabel ?? (input.action === "won" ? "won" : "reinstated"),
+    now,
+  });
+  if (outcome.staleIgnored) {
+    return {
+      applied: false,
+      staleIgnored: true,
+      disputeFrozen: outcome.hasRemainingDisputes,
+      summary: buildCreditSummary(ctx, subscription, balance, now),
+    };
+  }
+  const nextFrozen = outcome.hasRemainingDisputes;
+  ctx.db.run(`UPDATE subscriptions SET dispute_frozen = ? WHERE user_id = ?`, [
+    nextFrozen ? 1 : 0,
+    input.userId,
+  ]);
+  const updatedSub: SubscriptionRecord = { ...subscription, disputeFrozen: nextFrozen };
+  return {
+    applied: true,
+    staleIgnored: false,
+    disputeFrozen: nextFrozen,
+    summary: buildCreditSummary(ctx, updatedSub, balance, now),
+  };
+}
+
 function grantTopUpInTx(ctx: MeteringContext, input: GrantTopUpInput): GrantTopUpResult {
   if (!Number.isFinite(input.credits) || input.credits < 0) {
     throw new RangeError("Top-up credits must be a non-negative finite number.");
@@ -1319,6 +2254,41 @@ function grantTopUpInTx(ctx: MeteringContext, input: GrantTopUpInput): GrantTopU
       creditsAdded: 0,
       summary: buildCreditSummary(ctx, subscription, balance, now),
     };
+  }
+  const userIsDemo = isUserDemoInDb(ctx.db, input.userId);
+  if (!userIsDemo && (input.netInflowCents !== undefined || input.idempotencyKey.startsWith("stripe:"))) {
+    const inflow =
+      input.netInflowCents !== undefined
+        ? Math.max(0, Math.floor(input.netInflowCents))
+        : creditsToAdd;
+    if (inflow > 0) {
+      insertProjectSpendEntry(ctx.db, {
+        entryType: "net_inflow",
+        amountCents: inflow,
+        userId: input.userId,
+        stripeObjectId: input.stripeObjectId ?? null,
+        fundingBasis: input.fundingBasis ?? null,
+        idempotencyKey: `inflow:${input.idempotencyKey}`,
+        createdAt: now,
+      });
+      if (input.fundingBasis) {
+        recordAuditEvent(ctx.db, {
+          eventType: "stripe_funding_grant",
+          userId: input.userId,
+          workspaceId: null,
+          holdId: null,
+          payload: {
+            kind: "topup",
+            fundingBasis: input.fundingBasis,
+            netInflowCents: inflow,
+            creditsGranted: creditsToAdd,
+            stripeObjectId: input.stripeObjectId ?? null,
+            ...(input.fundingMetadata ?? {}),
+          },
+          createdAt: now,
+        });
+      }
+    }
   }
   const nextTopup = balance.topupRemaining + creditsToAdd;
   ctx.db.run(
@@ -1385,7 +2355,10 @@ function applySubscriptionChangeInTx(
   let monthlyCreditsGranted = false;
 
   if (input.grantMonthlyCredits) {
-    const targetAllowance = tierDef.monthlyCredits;
+    const targetAllowance =
+      input.monthlyAllowanceOverride !== undefined && Number.isFinite(input.monthlyAllowanceOverride)
+        ? Math.max(0, Math.floor(input.monthlyAllowanceOverride))
+        : tierDef.monthlyCredits;
     const ledgerRow = insertLedgerRow(ctx.db, {
       userId: input.userId,
       workspaceId: null,
@@ -1402,6 +2375,44 @@ function applySubscriptionChangeInTx(
       nextMonthlyAllowance = targetAllowance;
       nextMonthlyUsed = 0;
       monthlyCreditsGranted = true;
+      if (
+        !userIsDemo &&
+        (input.netInflowCents !== undefined || input.idempotencyKey.startsWith("stripe:"))
+      ) {
+        const inflow =
+          input.netInflowCents !== undefined
+            ? Math.max(0, Math.floor(input.netInflowCents))
+            : targetAllowance;
+        if (inflow > 0) {
+          insertProjectSpendEntry(ctx.db, {
+            entryType: "net_inflow",
+            amountCents: inflow,
+            userId: input.userId,
+            stripeObjectId: input.stripeObjectId ?? nextStripeSubId,
+            fundingBasis: input.fundingBasis ?? null,
+            idempotencyKey: `inflow:${input.idempotencyKey}`,
+            createdAt: now,
+          });
+          if (input.fundingBasis) {
+            recordAuditEvent(ctx.db, {
+              eventType: "stripe_funding_grant",
+              userId: input.userId,
+              workspaceId: null,
+              holdId: null,
+              payload: {
+                kind: "subscription",
+                tier: input.tier,
+                fundingBasis: input.fundingBasis,
+                netInflowCents: inflow,
+                creditsGranted: targetAllowance,
+                stripeObjectId: input.stripeObjectId ?? nextStripeSubId,
+                ...(input.fundingMetadata ?? {}),
+              },
+              createdAt: now,
+            });
+          }
+        }
+      }
     }
   } else if (tierDef.monthlyCredits < baseMonthlyAllowance) {
     nextMonthlyAllowance = tierDef.monthlyCredits;
@@ -1446,12 +2457,22 @@ export function createCreditMeteringEngine(
   options: CreditMeteringOptions = {},
 ): CreditMeteringEngine {
   ensureSpendCapsTable(db);
+  ensureCostSafetySchema(db);
+  const defaultProjectLimits: ProjectSpendLimits = {
+    projectDailySpendCapCents:
+      options.projectDailySpendCapCents === undefined ? null : options.projectDailySpendCapCents,
+    projectTotalSpendCapCents:
+      options.projectTotalSpendCapCents === undefined ? null : options.projectTotalSpendCapCents,
+    globalAiKillSwitch: options.globalAiKillSwitch ?? false,
+    enforceNetInflowPool: options.enforceNetInflowPool ?? true,
+  };
   const ctx: MeteringContext = {
     db,
     clock: options.now ?? (() => Date.now()),
     defaultHoldTtlMs: options.holdTtlMs ?? DEFAULT_HOLD_TTL_MS,
     defaultMarginMultiplier: options.marginMultiplier ?? DEFAULT_MARGIN_MULTIPLIER,
     defaultDemoMode: options.defaultDemoMode ?? false,
+    defaultProjectLimits,
   };
 
   const buildBillingSummaryViewInTx = (
@@ -1533,11 +2554,25 @@ export function createCreditMeteringEngine(
     reserveHold(userId, workspaceId, lane, holdOptions = {}) {
       return db.transaction(() => reserveHoldInTx(ctx, userId, workspaceId, lane, holdOptions));
     },
+    markHoldDispatched(holdId) {
+      return db.transaction(() => markHoldDispatchedInTx(ctx, holdId));
+    },
     settleHold(holdId, usage) {
       return db.transaction(() => settleHoldInTx(ctx, holdId, usage));
     },
     releaseHold(holdId) {
       return db.transaction(() => releaseHoldInTx(ctx, holdId));
+    },
+    reconcileStaleHolds(nowOverride) {
+      return db.transaction(() => reconcileStaleHoldsInTx(ctx, nowOverride));
+    },
+    reconcileUnresolvedHold(holdId, authoritativeCostMicroUsd, reconcileOptions) {
+      return db.transaction(() =>
+        reconcileUnresolvedHoldInTx(ctx, holdId, authoritativeCostMicroUsd, reconcileOptions),
+      );
+    },
+    reconcileOpeningBalance(input) {
+      return db.transaction(() => reconcileOpeningBalanceInTx(ctx, input));
     },
     grantTopUpCredits(input) {
       return db.transaction(() => grantTopUpInTx(ctx, input));
@@ -1545,7 +2580,67 @@ export function createCreditMeteringEngine(
     applySubscriptionChange(input) {
       return db.transaction(() => applySubscriptionChangeInTx(ctx, input));
     },
+    applyRefundClawback(input) {
+      return db.transaction(() => applyRefundClawbackInTx(ctx, input));
+    },
+    applyDisputeEvent(input) {
+      return db.transaction(() => applyDisputeEventInTx(ctx, input));
+    },
+    getProjectSpendSummary() {
+      return db.transaction(() =>
+        computeProjectSpendSummary(db, ctx.clock(), ctx.defaultProjectLimits),
+      );
+    },
+    setProjectSpendLimits(limits) {
+      return db.transaction(() => {
+        const current = readProjectSpendLimits(db, ctx.defaultProjectLimits);
+        writeProjectSpendLimits(
+          db,
+          {
+            projectDailySpendCapCents:
+              limits.projectDailySpendCapCents !== undefined
+                ? limits.projectDailySpendCapCents
+                : current.projectDailySpendCapCents,
+            projectTotalSpendCapCents:
+              limits.projectTotalSpendCapCents !== undefined
+                ? limits.projectTotalSpendCapCents
+                : current.projectTotalSpendCapCents,
+            globalAiKillSwitch:
+              limits.globalAiKillSwitch !== undefined
+                ? limits.globalAiKillSwitch
+                : current.globalAiKillSwitch,
+            enforceNetInflowPool:
+              limits.enforceNetInflowPool !== undefined
+                ? limits.enforceNetInflowPool
+                : current.enforceNetInflowPool,
+          },
+          ctx.clock(),
+        );
+        return computeProjectSpendSummary(db, ctx.clock(), ctx.defaultProjectLimits);
+      });
+    },
+    listAuditEvents(auditOptions) {
+      return listAuditEvents(db, auditOptions);
+    },
     findUserIdByStripeIdentifiers(input) {
+      const byPaymentRef = findUserIdByPaymentRef(db, [
+        input.paymentIntentId,
+        input.chargeId,
+        input.invoiceId,
+        input.checkoutSessionId,
+      ]);
+      if (byPaymentRef) {
+        return byPaymentRef;
+      }
+      if (input.disputeId || input.chargeId) {
+        const byDispute = findUserIdByDisputeOrCharge(db, {
+          disputeId: input.disputeId,
+          chargeId: input.chargeId,
+        });
+        if (byDispute) {
+          return byDispute;
+        }
+      }
       if (input.stripeSubscriptionId) {
         const bySub = db.get<{ readonly user_id: string }>(
           `SELECT user_id FROM subscriptions WHERE stripe_subscription_id = ?`,
@@ -1565,6 +2660,17 @@ export function createCreditMeteringEngine(
         }
       }
       return null;
+    },
+    recordPaymentReference(input) {
+      db.transaction(() => {
+        recordBillingPaymentRef(db, {
+          refId: input.refId,
+          refType: input.refType,
+          userId: input.userId,
+          customerId: input.customerId,
+          createdAt: ctx.clock(),
+        });
+      });
     },
     linkStripeCustomer(userId, stripeCustomerId) {
       db.transaction(() => {

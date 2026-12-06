@@ -17,6 +17,7 @@ export interface PromptComposerProps {
   readonly lane: LaneSelection;
   readonly tier: SubscriptionTier;
   readonly busy: boolean;
+  readonly disabled?: boolean;
   readonly busyEnhance?: boolean;
   readonly placeholder: string;
   readonly compact?: boolean;
@@ -150,6 +151,7 @@ export function PromptComposer({
   lane,
   tier,
   busy,
+  disabled = false,
   busyEnhance = false,
   placeholder,
   compact = false,
@@ -210,7 +212,7 @@ export function PromptComposer({
 
   const submitNow = () => {
     const clean = draft.trim();
-    if (!clean || busy) return;
+    if (!clean || disabled || busy) return;
     const outgoingAttachments = attachments.length > 0 ? [...attachments] : undefined;
     const snippet = selectedElement?.textSnippet.trim() ?? "";
     const outgoingPrompt = selectedElement
@@ -226,7 +228,7 @@ export function PromptComposer({
   };
 
   const triggerEnhance = async () => {
-    if (!onEnhance || busy || busyEnhance || draft.trim().length === 0) return;
+    if (!onEnhance || disabled || busy || busyEnhance || draft.trim().length === 0) return;
     const res = await onEnhance(draft);
     if (res?.enhancedPrompt) {
       setDraft(res.enhancedPrompt);
@@ -297,7 +299,7 @@ export function PromptComposer({
         placeholder={placeholder}
         value={draft}
         rows={compact ? 2 : 3}
-        disabled={busy}
+        disabled={disabled || busy}
         onChange={(event) => setDraft(event.target.value)}
         onPaste={(event) => {
           const files = event.clipboardData?.files;
@@ -341,7 +343,7 @@ export function PromptComposer({
             variant="ghost"
             size="icon"
             aria-label="Attach image"
-            disabled={busy || attachments.length >= MAX_CHAT_IMAGE_ATTACHMENTS}
+            disabled={disabled || busy || attachments.length >= MAX_CHAT_IMAGE_ATTACHMENTS}
             onClick={() => fileInputRef.current?.click()}
             className="size-8 rounded-lg text-muted-foreground hover:text-foreground"
           >
@@ -355,7 +357,7 @@ export function PromptComposer({
               size="sm"
               aria-label="Enhance prompt"
               title="Enhance prompt"
-              disabled={busy || busyEnhance || draft.trim().length === 0}
+              disabled={disabled || busy || busyEnhance || draft.trim().length === 0}
               onClick={() => void triggerEnhance()}
               className="h-8 gap-1.5 rounded-lg px-2 text-xs text-muted-foreground hover:text-foreground"
             >
@@ -392,7 +394,7 @@ export function PromptComposer({
               type="submit"
               variant="primary"
               size="icon"
-              disabled={draft.trim().length === 0 || busy}
+              disabled={disabled || draft.trim().length === 0 || busy}
               aria-label="Send prompt"
               className="size-8 rounded-full"
             >
