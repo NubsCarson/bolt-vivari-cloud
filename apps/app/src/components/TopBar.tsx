@@ -39,11 +39,16 @@ function Wordmark({ onClick }: { readonly onClick: () => void }) {
     <button
       type="button"
       onClick={onClick}
-      className="inline-flex items-center rounded-lg px-1.5 py-1 font-mono text-sm font-semibold tracking-tight text-foreground transition-colors hover:bg-accent"
+      className="inline-flex items-center gap-1.5 rounded-lg px-1.5 py-1 font-mono text-sm font-semibold tracking-tight text-foreground transition-colors hover:bg-accent"
     >
-      <span className="text-muted-foreground">&lt;</span>
-      <span>vibecel</span>
-      <span className="text-muted-foreground">/&gt;</span>
+      <svg viewBox="0 0 24 24" className="size-3.5 shrink-0 text-foreground" aria-hidden="true">
+        <polygon points="22,3 2,3 12,21" fill="currentColor" />
+      </svg>
+      <span>
+        <span className="text-muted-foreground">&lt;</span>
+        <span>vibecel</span>
+        <span className="text-muted-foreground">/&gt;</span>
+      </span>
     </button>
   );
 }
