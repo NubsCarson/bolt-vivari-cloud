@@ -12,6 +12,12 @@ import { chromium } from "playwright";
 import { buildTokenProject } from "vibestack/design/project";
 import { describe, expect, test, vi } from "vitest";
 import { commands, defineCommand, runCli, type CliIo } from "../src/index.ts";
+import { runDoctorCloudWithOptions } from "../src/commands/doctor-cloud.ts";
+import {
+  runSetupStripeWithOptions,
+  STRIPE_DASHBOARD_API_KEYS_URL,
+  updateEnvFileKeys,
+} from "../src/commands/setup-stripe.ts";
 
 const templateRoot = path.resolve(import.meta.dirname, "../../..");
 const mainPath = path.resolve(import.meta.dirname, "../src/main.ts");
@@ -308,11 +314,21 @@ describe("project CLI", () => {
           {
             name: "doctor-cloud",
             summary: "Check Vivari assets, Bug A shim, cloud env readiness, and Cloudflare/Alchemy status without printing secrets",
-            usage: "pnpm cli doctor-cloud [--app <path>] [--env-file <path>] [--strict] [--json]",
+            usage: "pnpm cli doctor-cloud [--app <path>] [--env-file <path>] [--strict] [--verify-live] [--json]",
             flags: {
               app: { kind: "string", short: "a", description: "App package directory to inspect (defaults to apps/app)" },
               "env-file": { kind: "string", description: "Explicit env file to inspect instead of .env/.env.local/.dev.vars + process.env" },
               strict: { kind: "boolean", description: "Exit non-zero unless all production cloud credentials are configured" },
+              "verify-live": { kind: "boolean", description: "Probe configured OpenRouter, Stripe, and Cloudflare keys against live APIs without printing secrets" },
+            },
+          },
+          {
+            name: "setup-stripe",
+            summary: "Idempotently create vibecel Stripe products and prices and write STRIPE_PRICE_* keys into .env",
+            usage: "pnpm cli setup-stripe [--dry-run] [--env-file <path>] [--json]",
+            flags: {
+              "dry-run": { kind: "boolean", description: "Print planned Stripe products and prices without calling Stripe or writing .env" },
+              "env-file": { kind: "string", description: "Target env file to read and update (defaults to repo root .env)" },
             },
           },
           {
@@ -1015,6 +1031,250 @@ describe("project CLI", () => {
       expect(strictCode).toBe(1);
       expect(parseJson(strictRun.out())).toMatchObject({ ok: false, command: "doctor-cloud" });
     } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
+  test("setup-stripe supports --dry-run, missing-key guidance, idempotent create/reuse, and 0600 .env updates", async () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "setup-stripe-test-"));
+    const products: Array<{ id: string; active: boolean; metadata: Record<string, string> }> = [];
+    const prices: Array<{
+      id: string;
+      active: boolean;
+      product: string;
+      currency: string;
+      unit_amount: number;
+      recurring: { interval: string } | null;
+      metadata: Record<string, string>;
+    }> = [];
+    let postProductCount = 0;
+    let postPriceCount = 0;
+    const expectedKey = "sk_test_synthetic_stripe_key_never_print";
+
+    const server = http.createServer(async (req, res) => {
+      if (req.headers.authorization !== `Bearer ${expectedKey}`) {
+        res.statusCode = 401;
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ error: { message: "Invalid API key" } }));
+        return;
+      }
+      const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+      res.setHeader("content-type", "application/json");
+      if (req.method === "GET" && reqUrl.pathname === "/v1/products") {
+        res.end(JSON.stringify({ data: products }));
+        return;
+      }
+      if (req.method === "GET" && reqUrl.pathname === "/v1/prices") {
+        res.end(JSON.stringify({ data: prices }));
+        return;
+      }
+      const rawBody = await readText(req);
+      const form = new URLSearchParams(rawBody);
+      if (req.method === "POST" && reqUrl.pathname === "/v1/products") {
+        postProductCount += 1;
+        const created = {
+          id: `prod_mock_${String(postProductCount)}`,
+          active: true,
+          metadata: { vibecel_key: form.get("metadata[vibecel_key]") ?? "" },
+        };
+        products.push(created);
+        res.end(JSON.stringify(created));
+        return;
+      }
+      if (req.method === "POST" && reqUrl.pathname === "/v1/prices") {
+        postPriceCount += 1;
+        const interval = form.get("recurring[interval]");
+        const created = {
+          id: `price_mock_${String(postPriceCount)}`,
+          active: true,
+          product: form.get("product") ?? "",
+          currency: form.get("currency") ?? "usd",
+          unit_amount: Number(form.get("unit_amount") ?? "0"),
+          recurring: interval ? { interval } : null,
+          metadata: { vibecel_key: form.get("metadata[vibecel_key]") ?? "" },
+        };
+        prices.push(created);
+        res.end(JSON.stringify(created));
+        return;
+      }
+      res.statusCode = 404;
+      res.end(JSON.stringify({ error: { message: "Not found" } }));
+    });
+
+    await new Promise<void>((resolve) => { server.listen(0, "127.0.0.1", () => { resolve(); }); });
+    const { port } = server.address() as AddressInfo;
+    const apiOrigin = `http://127.0.0.1:${String(port)}`;
+
+    try {
+      const envPath = path.join(scratch, ".env");
+      fs.writeFileSync(
+        envPath,
+        [
+          "# keep this comment",
+          "APP_BASE_URL=http://localhost:5173",
+          `STRIPE_SECRET_KEY=${expectedKey}`,
+          "STRIPE_PRICE_PRO_MONTHLY=",
+          "STRIPE_PRICE_SCALE_MONTHLY=",
+        ].join("\n"),
+        { mode: 0o644 },
+      );
+
+      const dryRecorder = createRecorder();
+      const dryExit = await runCli({
+        argv: ["setup-stripe", "--dry-run", "--env-file", envPath, "--json"],
+        commands,
+        rootDir: templateRoot,
+        cwd: templateRoot,
+        io: dryRecorder.io,
+      });
+      expect(dryExit).toBe(0);
+      expect(dryRecorder.out()).not.toContain(expectedKey);
+      expect(parseJson(dryRecorder.out())).toMatchObject({
+        ok: true,
+        command: "setup-stripe",
+        data: {
+          dryRun: true,
+          writtenKeys: [],
+        },
+      });
+      expect(postProductCount).toBe(0);
+
+      const missingEnvPath = path.join(scratch, "missing.env");
+      fs.writeFileSync(missingEnvPath, "APP_BASE_URL=http://localhost:5173\n");
+      const missingRes = await runSetupStripeWithOptions(
+        { flags: { "dry-run": false, "env-file": missingEnvPath }, positionals: [] },
+        { rootDir: scratch, cwd: scratch, json: true, io: createRecorder().io },
+        { apiOrigin, envOverride: {} },
+      );
+      expect(missingRes.ok).toBe(false);
+      if (!missingRes.ok) {
+        expect(missingRes.message).toContain(STRIPE_DASHBOARD_API_KEYS_URL);
+      }
+
+      const firstRes = await runSetupStripeWithOptions(
+        { flags: { "dry-run": false, "env-file": envPath }, positionals: [] },
+        { rootDir: scratch, cwd: scratch, json: true, io: createRecorder().io },
+        { apiOrigin, envOverride: {} },
+      );
+      expect(firstRes.ok).toBe(true);
+      expect(JSON.stringify(firstRes)).not.toContain(expectedKey);
+      if (firstRes.ok) {
+        expect(firstRes.data.items).toHaveLength(4);
+        expect(firstRes.data.items.every((item) => item.productAction === "created")).toBe(true);
+        expect(firstRes.data.items.every((item) => item.priceAction === "created")).toBe(true);
+      }
+      expect(postProductCount).toBe(4);
+      expect(postPriceCount).toBe(4);
+
+      const updatedEnv = fs.readFileSync(envPath, "utf8");
+      expect(updatedEnv).toContain("# keep this comment");
+      expect(updatedEnv).toContain("APP_BASE_URL=http://localhost:5173");
+      expect(updatedEnv).toContain("STRIPE_PRICE_PRO_MONTHLY=price_mock_1");
+      expect(updatedEnv).toContain("STRIPE_PRICE_SCALE_MONTHLY=price_mock_2");
+      expect(updatedEnv).toContain("STRIPE_PRICE_TOPUP_1000=price_mock_3");
+      expect(updatedEnv).toContain("STRIPE_PRICE_TOPUP_5000=price_mock_4");
+      expect(fs.statSync(envPath).mode & 0o777).toBe(0o600);
+
+      const secondRes = await runSetupStripeWithOptions(
+        { flags: { "dry-run": false, "env-file": envPath }, positionals: [] },
+        { rootDir: scratch, cwd: scratch, json: true, io: createRecorder().io },
+        { apiOrigin, envOverride: {} },
+      );
+      expect(secondRes.ok).toBe(true);
+      if (secondRes.ok) {
+        expect(secondRes.data.items.every((item) => item.productAction === "reused")).toBe(true);
+        expect(secondRes.data.items.every((item) => item.priceAction === "reused")).toBe(true);
+      }
+      expect(postProductCount).toBe(4);
+      expect(postPriceCount).toBe(4);
+
+      const helperEnvPath = path.join(scratch, "helper.env");
+      fs.writeFileSync(helperEnvPath, "EXISTING=1\nSTRIPE_PRICE_PRO_MONTHLY=old\n", { mode: 0o644 });
+      updateEnvFileKeys(helperEnvPath, { STRIPE_PRICE_PRO_MONTHLY: "price_new" });
+      expect(fs.readFileSync(helperEnvPath, "utf8")).toBe("EXISTING=1\nSTRIPE_PRICE_PRO_MONTHLY=price_new\n");
+      expect(fs.statSync(helperEnvPath).mode & 0o777).toBe(0o600);
+    } finally {
+      await new Promise<void>((resolve) => { server.close(() => { resolve(); }); });
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
+  test("doctor-cloud --verify-live probes configured OpenRouter, Stripe, and Cloudflare keys without printing values", async () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "doctor-live-test-"));
+    const fakeOrKey = "sk-or-live-probe-never-print";
+    const fakeStripeKey = "sk_test_live_probe_never_print";
+    const fakeCfToken = "cf_live_probe_never_print";
+    let rejectStripe = false;
+
+    const server = http.createServer((req, res) => {
+      res.setHeader("content-type", "application/json");
+      if (req.url === "/api/v1/models" && req.headers.authorization === `Bearer ${fakeOrKey}`) {
+        res.end(JSON.stringify({ data: [] }));
+        return;
+      }
+      if (req.url === "/v1/balance" && !rejectStripe && req.headers.authorization === `Bearer ${fakeStripeKey}`) {
+        res.end(JSON.stringify({ object: "balance", available: [] }));
+        return;
+      }
+      if (req.url === "/client/v4/user/tokens/verify" && req.headers.authorization === `Bearer ${fakeCfToken}`) {
+        res.end(JSON.stringify({ success: true, result: { status: "active" } }));
+        return;
+      }
+      res.statusCode = 401;
+      res.end(JSON.stringify({ success: false, error: { message: "Unauthorized" } }));
+    });
+
+    await new Promise<void>((resolve) => { server.listen(0, "127.0.0.1", () => { resolve(); }); });
+    const { port } = server.address() as AddressInfo;
+    const base = `http://127.0.0.1:${String(port)}`;
+    const endpoints = {
+      openrouterModelsUrl: `${base}/api/v1/models`,
+      stripeBalanceUrl: `${base}/v1/balance`,
+      cloudflareVerifyUrl: `${base}/client/v4/user/tokens/verify`,
+    };
+
+    try {
+      const envFile = path.join(scratch, "live.env");
+      fs.writeFileSync(
+        envFile,
+        [
+          `OPENROUTER_API_KEY=${fakeOrKey}`,
+          `STRIPE_SECRET_KEY=${fakeStripeKey}`,
+          `CLOUDFLARE_API_TOKEN=${fakeCfToken}`,
+        ].join("\n"),
+      );
+
+      const okRes = await runDoctorCloudWithOptions(
+        { flags: { "env-file": envFile, strict: false, "verify-live": true }, positionals: [] },
+        { rootDir: templateRoot, cwd: templateRoot, json: true, io: createRecorder().io },
+        { endpoints },
+      );
+      const okSerialized = JSON.stringify(okRes);
+      expect(okSerialized).not.toContain(fakeOrKey);
+      expect(okSerialized).not.toContain(fakeStripeKey);
+      expect(okSerialized).not.toContain(fakeCfToken);
+      expect(okRes.ok).toBe(true);
+      if (okRes.ok) {
+        expect(okRes.data.liveChecks).toEqual({
+          openrouter: { configured: true, ok: true, status: 200 },
+          stripe: { configured: true, ok: true, status: 200 },
+          cloudflare: { configured: true, ok: true, status: 200 },
+          allConfiguredOk: true,
+        });
+      }
+
+      rejectStripe = true;
+      const failRes = await runDoctorCloudWithOptions(
+        { flags: { "env-file": envFile, strict: false, "verify-live": true }, positionals: [] },
+        { rootDir: templateRoot, cwd: templateRoot, json: true, io: createRecorder().io },
+        { endpoints },
+      );
+      expect(failRes.ok).toBe(false);
+      expect(JSON.stringify(failRes)).not.toContain(fakeStripeKey);
+      expect(failRes.data?.liveChecks?.stripe).toEqual({ configured: true, ok: false, status: 401 });
+      expect(failRes.data?.liveChecks?.allConfiguredOk).toBe(false);
+    } finally {
+      await new Promise<void>((resolve) => { server.close(() => { resolve(); }); });
       fs.rmSync(scratch, { recursive: true, force: true });
     }
   });

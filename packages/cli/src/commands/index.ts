@@ -99,7 +99,7 @@ const prepareVivariCommand = defineLazyCommand({
 const doctorCloudCommand = defineLazyCommand({
   name: "doctor-cloud",
   summary: "Check Vivari assets, Bug A shim, cloud env readiness, and Cloudflare/Alchemy status without printing secrets",
-  usage: "pnpm cli doctor-cloud [--app <path>] [--env-file <path>] [--strict] [--json]",
+  usage: "pnpm cli doctor-cloud [--app <path>] [--env-file <path>] [--strict] [--verify-live] [--json]",
   flags: {
     app: {
       kind: "string",
@@ -114,8 +114,29 @@ const doctorCloudCommand = defineLazyCommand({
       kind: "boolean",
       description: "Exit non-zero unless all production cloud credentials are configured",
     },
+    "verify-live": {
+      kind: "boolean",
+      description: "Probe configured OpenRouter, Stripe, and Cloudflare keys against live APIs without printing secrets",
+    },
   },
   load: async () => (await import("./doctor-cloud.ts")).runDoctorCloud,
+});
+
+const setupStripeCommand = defineLazyCommand({
+  name: "setup-stripe",
+  summary: "Idempotently create vibecel Stripe products and prices and write STRIPE_PRICE_* keys into .env",
+  usage: "pnpm cli setup-stripe [--dry-run] [--env-file <path>] [--json]",
+  flags: {
+    "dry-run": {
+      kind: "boolean",
+      description: "Print planned Stripe products and prices without calling Stripe or writing .env",
+    },
+    "env-file": {
+      kind: "string",
+      description: "Target env file to read and update (defaults to repo root .env)",
+    },
+  },
+  load: async () => (await import("./setup-stripe.ts")).runSetupStripe,
 });
 
 const verifyVivariCommand = defineLazyCommand({
@@ -137,5 +158,6 @@ export const commands: readonly RegisteredCommand[] = [
   deviceCommand,
   prepareVivariCommand,
   doctorCloudCommand,
+  setupStripeCommand,
   verifyVivariCommand,
 ];

@@ -8,6 +8,7 @@ export interface DoctorCloudFlags {
   readonly app?: string;
   readonly "env-file"?: string;
   readonly strict: boolean;
+  readonly "verify-live": boolean;
 }
 
 export interface DoctorCheckItem {
@@ -16,6 +17,28 @@ export interface DoctorCheckItem {
   readonly label: string;
   readonly detail: string;
   readonly action?: string;
+}
+
+export interface LiveProbeResult {
+  readonly configured: boolean;
+  readonly ok: boolean | null;
+  readonly status: number | null;
+}
+
+export interface DoctorLiveChecks {
+  readonly openrouter: LiveProbeResult;
+  readonly stripe: LiveProbeResult;
+  readonly cloudflare: LiveProbeResult;
+  readonly allConfiguredOk: boolean;
+}
+
+export interface DoctorLiveProbeOptions {
+  readonly fetchImpl?: typeof fetch;
+  readonly endpoints?: {
+    readonly openrouterModelsUrl?: string;
+    readonly stripeBalanceUrl?: string;
+    readonly cloudflareVerifyUrl?: string;
+  };
 }
 
 export interface DoctorCloudReport {
@@ -71,8 +94,13 @@ export interface DoctorCloudReport {
     readonly wranglerConfigPresent: boolean;
     readonly ready: boolean;
   };
+  readonly liveChecks?: DoctorLiveChecks;
   readonly checks: readonly DoctorCheckItem[];
 }
+
+const DEFAULT_OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models";
+const DEFAULT_STRIPE_BALANCE_URL = "https://api.stripe.com/v1/balance";
+const DEFAULT_CLOUDFLARE_VERIFY_URL = "https://api.cloudflare.com/client/v4/user/tokens/verify";
 
 function parseEnvContent(raw: string): Record<string, string> {
   const result: Record<string, string> = {};
@@ -134,6 +162,84 @@ function hasValue(values: Readonly<Record<string, string>>, key: string): boolea
   return typeof raw === "string" && raw.trim().length > 0;
 }
 
+function readTrimmed(values: Readonly<Record<string, string>>, key: string): string | null {
+  const raw = values[key]?.trim() ?? "";
+  return raw.length > 0 ? raw : null;
+}
+
+async function probeBearerEndpoint(input: {
+  readonly fetchImpl: typeof fetch;
+  readonly url: string;
+  readonly token: string | null;
+  readonly checkCloudflareSuccess?: boolean;
+}): Promise<LiveProbeResult> {
+  if (!input.token) {
+    return { configured: false, ok: null, status: null };
+  }
+  try {
+    const response = await input.fetchImpl(input.url, {
+      method: "GET",
+      headers: {
+        authorization: `Bearer ${input.token}`,
+      },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!response.ok) {
+      return { configured: true, ok: false, status: response.status };
+    }
+    if (input.checkCloudflareSuccess) {
+      const parsed = (await response.json().catch(() => null)) as { readonly success?: boolean } | null;
+      return {
+        configured: true,
+        ok: parsed?.success === true,
+        status: response.status,
+      };
+    }
+    return { configured: true, ok: true, status: response.status };
+  } catch {
+    return { configured: true, ok: false, status: null };
+  }
+}
+
+async function runLiveProbes(
+  values: Readonly<Record<string, string>>,
+  options: DoctorLiveProbeOptions = {},
+): Promise<DoctorLiveChecks> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const openrouterUrl = options.endpoints?.openrouterModelsUrl ?? DEFAULT_OPENROUTER_MODELS_URL;
+  const stripeUrl = options.endpoints?.stripeBalanceUrl ?? DEFAULT_STRIPE_BALANCE_URL;
+  const cloudflareUrl = options.endpoints?.cloudflareVerifyUrl ?? DEFAULT_CLOUDFLARE_VERIFY_URL;
+
+  const [openrouter, stripe, cloudflare] = await Promise.all([
+    probeBearerEndpoint({
+      fetchImpl,
+      url: openrouterUrl,
+      token: readTrimmed(values, "OPENROUTER_API_KEY"),
+    }),
+    probeBearerEndpoint({
+      fetchImpl,
+      url: stripeUrl,
+      token: readTrimmed(values, "STRIPE_SECRET_KEY"),
+    }),
+    probeBearerEndpoint({
+      fetchImpl,
+      url: cloudflareUrl,
+      token: readTrimmed(values, "CLOUDFLARE_API_TOKEN"),
+      checkCloudflareSuccess: true,
+    }),
+  ]);
+
+  const configuredResults = [openrouter, stripe, cloudflare].filter((item) => item.configured);
+  const allConfiguredOk = configuredResults.every((item) => item.ok === true);
+
+  return {
+    openrouter,
+    stripe,
+    cloudflare,
+    allConfiguredOk,
+  };
+}
+
 function inspectVivariReadiness(appDir: string): DoctorCloudReport["vivari"] {
   const previewDir = path.join(appDir, ".cache/vivari-preview");
   const assetsDir = path.join(appDir, ".cache/vivari-assets");
@@ -182,10 +288,27 @@ function inspectVivariReadiness(appDir: string): DoctorCloudReport["vivari"] {
   };
 }
 
+function formatProbeSummary(liveChecks: DoctorLiveChecks): string {
+  const parts: string[] = [];
+  for (const [label, probe] of [
+    ["openrouter", liveChecks.openrouter],
+    ["stripe", liveChecks.stripe],
+    ["cloudflare", liveChecks.cloudflare],
+  ] as const) {
+    if (!probe.configured) {
+      parts.push(`${label}=unconfigured`);
+    } else {
+      parts.push(`${label}=${probe.ok ? "ok" : "failed"}${probe.status ? `(${String(probe.status)})` : ""}`);
+    }
+  }
+  return parts.join(", ");
+}
+
 function buildChecks(
   vivari: DoctorCloudReport["vivari"],
   envSummary: DoctorCloudReport["env"],
   cloudflare: DoctorCloudReport["cloudflare"],
+  liveChecks: DoctorLiveChecks | undefined,
 ): readonly DoctorCheckItem[] {
   const vivariAllReady =
     vivari.previewBridgeReady &&
@@ -196,7 +319,7 @@ function buildChecks(
     vivari.publicScriptsReady &&
     vivari.revisionMatches;
 
-  return [
+  const items: DoctorCheckItem[] = [
     {
       id: "vivari-assets",
       status: vivariAllReady ? "pass" : "fail",
@@ -252,7 +375,7 @@ function buildChecks(
         ? {}
         : {
             action:
-              "Set STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_{PRO_MONTHLY,SCALE_MONTHLY,TOPUP_1000,TOPUP_5000}",
+              "Set STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, and run `pnpm cli setup-stripe`",
           }),
     },
     {
@@ -269,6 +392,22 @@ function buildChecks(
         : { action: "Run `pnpm --filter @repo/app build` and configure CLOUDFLARE_API_TOKEN or `wrangler login`" }),
     },
   ];
+
+  if (liveChecks) {
+    const anyConfigured =
+      liveChecks.openrouter.configured || liveChecks.stripe.configured || liveChecks.cloudflare.configured;
+    items.push({
+      id: "live-key-verification",
+      status: !anyConfigured ? "warn" : liveChecks.allConfiguredOk ? "pass" : "fail",
+      label: "Live API credential probes",
+      detail: formatProbeSummary(liveChecks),
+      ...(!anyConfigured || liveChecks.allConfiguredOk
+        ? {}
+        : { action: "Check invalid/expired API tokens in .env and re-run `pnpm cli doctor-cloud --verify-live`" }),
+    });
+  }
+
+  return items;
 }
 
 function formatDoctorLines(report: DoctorCloudReport): readonly string[] {
@@ -284,10 +423,11 @@ function formatDoctorLines(report: DoctorCloudReport): readonly string[] {
   return lines;
 }
 
-export function runDoctorCloud(
+export async function runDoctorCloudWithOptions(
   args: { readonly flags: DoctorCloudFlags; readonly positionals: readonly string[] },
   ctx: CliContext,
-): CommandResult<DoctorCloudReport> {
+  options: DoctorLiveProbeOptions = {},
+): Promise<CommandResult<DoctorCloudReport>> {
   const appRel = args.flags.app ?? "apps/app";
   const appDir = path.resolve(ctx.rootDir, appRel);
   const vivari = inspectVivariReadiness(appDir);
@@ -305,8 +445,8 @@ export function runDoctorCloud(
 
   const stripeKey = hasValue(values, "STRIPE_SECRET_KEY");
   const stripeWebhook = hasValue(values, "STRIPE_WEBHOOK_SECRET");
-  const pricePro = hasValue(values, "STRIPE_PRICE_PRO_MONTHLY");
-  const priceScale = hasValue(values, "STRIPE_PRICE_SCALE_MONTHLY");
+  const pricePro = hasValue(values, "STRIPE_PRICE_PRO_MONTHLY") || hasValue(values, "STRIPE_PRICE_PRO");
+  const priceScale = hasValue(values, "STRIPE_PRICE_SCALE_MONTHLY") || hasValue(values, "STRIPE_PRICE_SCALE");
   const priceTopup1000 = hasValue(values, "STRIPE_PRICE_TOPUP_1000");
   const priceTopup5000 = hasValue(values, "STRIPE_PRICE_TOPUP_5000");
 
@@ -361,7 +501,8 @@ export function runDoctorCloud(
     ready: alchemyStackPresent && appBuilt && (apiTokenConfigured || wranglerConfigPresent),
   };
 
-  const checks = buildChecks(vivari, envSummary, cloudflare);
+  const liveChecks = args.flags["verify-live"] ? await runLiveProbes(values, options) : undefined;
+  const checks = buildChecks(vivari, envSummary, cloudflare, liveChecks);
   const demoReady = checks.every((item) => item.status !== "fail");
   const productionReady =
     demoReady &&
@@ -369,7 +510,8 @@ export function runDoctorCloud(
     envSummary.cloudAiGateway.anyConfigured &&
     envSummary.googleOAuth.ready &&
     envSummary.stripe.liveReady &&
-    cloudflare.ready;
+    cloudflare.ready &&
+    (liveChecks ? liveChecks.allConfiguredOk : true);
 
   const report: DoctorCloudReport = {
     mode: productionReady ? "production-ready" : "demo-sandbox",
@@ -378,13 +520,16 @@ export function runDoctorCloud(
     vivari,
     env: envSummary,
     cloudflare,
+    ...(liveChecks ? { liveChecks } : {}),
     checks,
   };
 
   if (!demoReady) {
     return {
       ok: false,
-      message: "Required Vivari or Alchemy checks failed. Run `pnpm cli prepare-vivari`.",
+      message: liveChecks && !liveChecks.allConfiguredOk
+        ? "One or more live API credential probes failed."
+        : "Required Vivari or Alchemy checks failed. Run `pnpm cli prepare-vivari`.",
       data: report,
       exitCode: 1,
     };
@@ -403,4 +548,11 @@ export function runDoctorCloud(
     data: report,
     lines: formatDoctorLines(report),
   };
+}
+
+export function runDoctorCloud(
+  args: { readonly flags: DoctorCloudFlags; readonly positionals: readonly string[] },
+  ctx: CliContext,
+): Promise<CommandResult<DoctorCloudReport>> {
+  return runDoctorCloudWithOptions(args, ctx);
 }

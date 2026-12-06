@@ -121,8 +121,8 @@ export function resolveStripeConfigFromEnv(
     webhookSigningKey: readEnvValue(env, "STRIPE_WEBHOOK_SECRET") ?? null,
     appBaseUrl: readEnvValue(env, "APP_BASE_URL") ?? readEnvValue(env, "PUBLIC_APP_URL"),
     prices: {
-      proMonthly: readEnvValue(env, "STRIPE_PRICE_PRO_MONTHLY"),
-      scaleMonthly: readEnvValue(env, "STRIPE_PRICE_SCALE_MONTHLY"),
+      proMonthly: readEnvValue(env, "STRIPE_PRICE_PRO_MONTHLY") ?? readEnvValue(env, "STRIPE_PRICE_PRO"),
+      scaleMonthly: readEnvValue(env, "STRIPE_PRICE_SCALE_MONTHLY") ?? readEnvValue(env, "STRIPE_PRICE_SCALE"),
       topup1000: readEnvValue(env, "STRIPE_PRICE_TOPUP_1000"),
       topup5000: readEnvValue(env, "STRIPE_PRICE_TOPUP_5000"),
     },
