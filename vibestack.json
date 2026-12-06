@@ -1,5 +1,13 @@
 {
   "mode": "typescript",
+  "spec": {
+    "owners": {
+      "app": {
+        "dir": "apps/app",
+        "lang": "vibelang"
+      }
+    }
+  },
   "remote": {
     "memoryGb": 6,
     "commands": {

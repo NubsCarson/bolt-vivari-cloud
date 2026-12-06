@@ -1,6 +1,6 @@
 # vibecel
 
-**Instant browser apps powered by VibeCloud + Vivari (`@vivari/core@1.3.11`)**, built on **Vibestack (`v0.3.4`)**.
+**Instant browser apps powered by VibeCloud + Vivari (`@vivari/core@1.3.11`)**, built on **Vibestack (`v0.3.5`)**.
 
 Start from a calm, ChatGPT-simple home screen (*"From your inbox to a live paid app in one tab — powered by VibeCloud"*), sign in with Google SSO (or launch 1-click **Interactive Demo** mode), optionally connect read-only Gmail & Calendar context for personalized *"Best things to build for you"* suggestions, and transition seamlessly into a live in-browser **Vivari Builder Studio** with hot reload, bounded auto-error-repair, Stripe credit metering, Viral OG + Stripe Paywall injection, Eliza CEO `/goal` operator, and **1-click VibeCloud deploy** (with Turborepo R2 Cache v8 and Dollars-Only transparent hosting) alongside Supabase and Vercel.
 

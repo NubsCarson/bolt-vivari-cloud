@@ -37,3 +37,34 @@ build/
 **/test/__traces__/bombadil/
 test/__traces__/
 .DS_Store
+
+# vibestack:start
+node_modules/
+gen/
+.spec-cache/
+.studio/
+dist/
+.vibe/
+.cache/
+.turbo/
+.alchemy/
+.wrangler/
+.worktrees/
+test/__traces__/
+.env
+.env.*
+!.env.example
+/.claude/
+/CLAUDE.md
+/.codex/skills
+/.cursor/skills
+/.droid/skills
+/.factory/skills
+/.gemini/skills
+/.grok/skills
+/.grokbot/skills
+/.muse/skills
+/.t3/skills
+/.muse/worktrees/
+/.worktrees.json*
+# vibestack:end
