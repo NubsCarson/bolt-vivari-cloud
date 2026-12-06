@@ -93,7 +93,8 @@ function formatUsdCents(cents: number): string {
 }
 
 function AccountMenu({ snapshot, store }: TopBarProps) {
-  const { auth } = snapshot;
+  const { auth, health } = snapshot;
+  const showDemoBadge = auth.isDemo && health?.allowDemoMode !== false;
   const billing = auth.billing;
   const tierLabel = billing ? billing.tier.charAt(0).toUpperCase() + billing.tier.slice(1) : "Free";
   const availableCents = billing ? (billing.availableBalanceCents ?? billing.availableCredits) : 150;
@@ -125,7 +126,7 @@ function AccountMenu({ snapshot, store }: TopBarProps) {
           <div className="px-2.5 py-1.5">
             <p className="truncate text-xs font-semibold text-foreground">{auth.user?.name}</p>
             <p className="truncate text-xs text-muted-foreground">{auth.user?.email}</p>
-            {auth.isDemo && (
+            {showDemoBadge && (
               <p className="mt-0.5 font-mono text-xs text-muted-foreground">
                 Sandbox Demo · Canned preview
               </p>
@@ -171,7 +172,7 @@ function AccountMenu({ snapshot, store }: TopBarProps) {
             <span>Publish &amp; Cloud</span>
           </button>
           <Separator className="my-1" />
-          {auth.isDemo && (
+          {showDemoBadge && (
             <button
               type="button"
               data-auth-url="/api/auth/google/start?mode=signin"
@@ -203,7 +204,8 @@ function AccountMenu({ snapshot, store }: TopBarProps) {
 }
 
 export function TopBar({ snapshot, store }: TopBarProps) {
-  const { auth, workspaces, activeWorkspace, theme, route, envVars } = snapshot;
+  const { auth, workspaces, activeWorkspace, theme, route, envVars, health } = snapshot;
+  const showDemoBadge = auth.authenticated && auth.isDemo && health?.allowDemoMode !== false;
   const availableCredits = auth.billing?.availableBalanceCents ?? auth.billing?.availableCredits ?? null;
   const showLowCredits = auth.authenticated && availableCredits !== null && availableCredits < 20;
   const envCount = Object.keys(envVars).length;
@@ -304,7 +306,7 @@ export function TopBar({ snapshot, store }: TopBarProps) {
 
           <ThemeToggleButton theme={theme} onToggle={() => store.setTheme(nextTheme(theme))} />
 
-          {auth.authenticated && auth.isDemo && (
+          {showDemoBadge && (
             <span className="hidden h-6 items-center rounded-md border border-border bg-card px-2 font-mono text-xs text-muted-foreground md:inline-flex">
               Sandbox Demo
             </span>
@@ -378,7 +380,7 @@ export function TopBar({ snapshot, store }: TopBarProps) {
 
           <ThemeToggleButton theme={theme} onToggle={() => store.setTheme(nextTheme(theme))} />
 
-          {auth.authenticated && auth.isDemo && (
+          {showDemoBadge && (
             <span className="hidden h-6 items-center rounded-md border border-border bg-card px-2 font-mono text-xs text-muted-foreground md:inline-flex">
               Sandbox Demo
             </span>

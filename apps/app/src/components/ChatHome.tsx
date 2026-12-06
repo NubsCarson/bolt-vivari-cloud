@@ -13,7 +13,8 @@ export interface ChatHomeProps {
 const DEFAULT_VIBECLOUD_SITE_URL = "https://github.com/lalalune/vibecloud";
 
 export function ChatHome({ snapshot, store }: ChatHomeProps) {
-  const { auth, context, busyContext, busyAuth, busyChat, busyEnhance, selectedLane } = snapshot;
+  const { auth, context, busyContext, busyAuth, busyChat, busyEnhance, selectedLane, health } = snapshot;
+  const allowDemoMode = health?.allowDemoMode !== false;
   const tier = auth.billing?.tier ?? "free";
   const activeSuggestions = context.suggestions.filter((item) => item.status === "active").slice(0, 4);
   const firstName = auth.user?.name.split(" ")[0] ?? null;
@@ -79,15 +80,19 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
               >
                 Sign in with Google
               </button>
-              <span aria-hidden="true">·</span>
-              <button
-                type="button"
-                disabled={busyAuth}
-                onClick={() => void store.startDemoMode()}
-                className="transition-colors hover:text-foreground disabled:opacity-50"
-              >
-                {busyAuth ? "Starting sandbox..." : "Try sandbox demo"}
-              </button>
+              {allowDemoMode && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    disabled={busyAuth}
+                    onClick={() => void store.startDemoMode()}
+                    className="transition-colors hover:text-foreground disabled:opacity-50"
+                  >
+                    {busyAuth ? "Starting sandbox..." : "Try sandbox demo"}
+                  </button>
+                </>
+              )}
             </div>
           )}
         </section>
@@ -97,7 +102,7 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
             <span>
               Connect read-only Gmail &amp; Calendar for tailored ideas — raw emails are never stored.
             </span>
-            {auth.isDemo ? (
+            {auth.isDemo && allowDemoMode ? (
               <Button
                 variant="outline"
                 size="sm"

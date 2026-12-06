@@ -7,6 +7,127 @@ import {
   type StudioTab,
 } from "./types.ts";
 
+function sanitizeWorkspaceFilePath(rawPath: string): string | null {
+  const normalized = rawPath
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\.\/+/, "")
+    .replace(/^\/+/, "")
+    .replace(/\/{2,}/g, "/")
+    .replace(/\/+$/, "");
+  if (!normalized) {
+    return null;
+  }
+  const segments = normalized.split("/");
+  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
+    return null;
+  }
+  return normalized;
+}
+
+function createStudioIdeFileAndTerminalActions(api: PlatformApiClient, kernel: StoreKernel) {
+  const persistWorkspaceFiles = (files: Readonly<Record<string, string>>) => {
+    const cur = kernel.getState();
+    const workspaceId = cur.activeWorkspace?.id;
+    if (!workspaceId || !cur.auth.authenticated) {
+      return;
+    }
+    void api.saveSnapshot(workspaceId, { files }).catch(() => undefined);
+  };
+
+  const createFile = async (rawPath: string, content = ""): Promise<void> => {
+    const cleanPath = sanitizeWorkspaceFilePath(rawPath);
+    if (!cleanPath) {
+      kernel.setState({ urgentAlert: "Enter a valid relative file path (for example, src/Button.tsx)." });
+      return;
+    }
+    try {
+      const controller = await kernel.ensureStudioController();
+      await controller.writeFile(cleanPath, content);
+      controller.selectFile(cleanPath);
+      const nextFiles = { ...kernel.getState().files, [cleanPath]: content };
+      kernel.setState({
+        files: nextFiles,
+        fileTree: buildLocalFileTree(nextFiles),
+        selectedFilePath: cleanPath,
+        urgentAlert: null,
+        announcement: `Created ${cleanPath}.`,
+      });
+      persistWorkspaceFiles(nextFiles);
+    } catch (err) {
+      kernel.setState({
+        urgentAlert: err instanceof Error ? err.message : `Failed to create ${cleanPath}.`,
+      });
+    }
+  };
+
+  const deleteFile = async (rawPath: string): Promise<void> => {
+    const cleanPath = sanitizeWorkspaceFilePath(rawPath);
+    if (!cleanPath) {
+      return;
+    }
+    try {
+      const controller = await kernel.ensureStudioController();
+      await controller.deleteFile(cleanPath);
+      const cur = kernel.getState();
+      const nextFiles: Record<string, string> = { ...cur.files };
+      delete nextFiles[cleanPath];
+      const nextPaths = Object.keys(nextFiles).sort();
+      const nextSelected =
+        cur.selectedFilePath === cleanPath ? (nextPaths[0] ?? null) : cur.selectedFilePath;
+      if (nextSelected) {
+        controller.selectFile(nextSelected);
+      }
+      kernel.setState({
+        files: nextFiles,
+        fileTree: buildLocalFileTree(nextFiles),
+        selectedFilePath: nextSelected,
+        urgentAlert: null,
+        announcement: `Deleted ${cleanPath}.`,
+      });
+      persistWorkspaceFiles(nextFiles);
+    } catch (err) {
+      kernel.setState({
+        urgentAlert: err instanceof Error ? err.message : `Failed to delete ${cleanPath}.`,
+      });
+    }
+  };
+
+  const runTerminalCommand = async (command: string): Promise<void> => {
+    const trimmed = command.trim();
+    if (!trimmed) {
+      return;
+    }
+    try {
+      const controller = await kernel.ensureStudioController();
+      kernel.setState({ urgentAlert: null, announcement: `Running: ${trimmed}` });
+      const result = await controller.runShell(trimmed, { cwd: "." });
+      const snap = controller.getSnapshot();
+      kernel.setState({
+        files: snap.files,
+        envVars: snap.envVars,
+        fileTree: buildLocalFileTree(snap.files),
+        announcement:
+          result.exitCode && result.exitCode !== 0
+            ? `Command exited with status ${String(result.exitCode)}: ${trimmed}`
+            : `Completed: ${trimmed}`,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : `Command failed: ${trimmed}`;
+      const cur = kernel.getState();
+      kernel.setState({
+        terminal: [
+          ...cur.terminal,
+          { stream: "stderr", data: `${message}\n`, timestamp: Date.now() },
+        ],
+        announcement: message,
+      });
+    }
+  };
+
+  return { createFile, deleteFile, runTerminalCommand };
+}
+
 function resolveDevServerCommand(files: Readonly<Record<string, string>>): string | null {
   const rawPkg = files["package.json"];
   if (typeof rawPkg !== "string" || !rawPkg.trim()) {
@@ -257,6 +378,8 @@ export function createWorkspaceParityActions(
   const openWorkspaceTab = (workspaceId: string, tab: StudioTab): Promise<void> =>
     openWorkspaceWithTab(workspaceId, tab);
 
+  const ideActions = createStudioIdeFileAndTerminalActions(api, kernel);
+
   return {
     openWorkspace,
     openWorkspaceTab,
@@ -264,5 +387,6 @@ export function createWorkspaceParityActions(
     inspectSnapshot,
     restoreSnapshot,
     saveEnvVars,
+    ...ideActions,
   };
 }

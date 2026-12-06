@@ -270,7 +270,7 @@ export function PromptComposer({
           }
         }}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && (event.metaKey || event.ctrlKey || (!compact && !event.shiftKey))) {
+          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
             event.preventDefault();
             submitNow();
           }
@@ -312,6 +312,7 @@ export function PromptComposer({
               variant="ghost"
               size="sm"
               aria-label="Enhance prompt"
+              title="Enhance prompt"
               disabled={busy || busyEnhance || draft.trim().length === 0}
               onClick={() => void triggerEnhance()}
               className="h-8 gap-1.5 rounded-lg px-2 text-xs text-muted-foreground hover:text-foreground"
@@ -321,7 +322,7 @@ export function PromptComposer({
               ) : (
                 <Wand2 className="size-3.5" aria-hidden="true" />
               )}
-              {!compact && <span>Enhance</span>}
+              <span className={compact ? "hidden sm:inline" : undefined}>Enhance</span>
             </Button>
           )}
 
