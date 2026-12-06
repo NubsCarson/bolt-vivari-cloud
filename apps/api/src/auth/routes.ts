@@ -246,7 +246,7 @@ export function createAuthRoutes(deps: AuthRouteDeps) {
             requestedTier = parsed.data.tier;
           }
         }
-        const user = seedDemoAccount(deps.db, deps.repos, requestedTier);
+        const user = seedDemoAccount(deps.db, deps.repos, requestedTier, { isolated: true });
         if (deps.onDemoSeeded) {
           await deps.onDemoSeeded(user.id);
         }
