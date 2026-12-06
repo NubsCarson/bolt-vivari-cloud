@@ -46,6 +46,7 @@ export interface AuthRouteDeps {
   readonly repos: DbRepositories;
   readonly cipher: FieldCipher;
   readonly googleOAuth?: GoogleOAuthConfig | null;
+  readonly allowDemoMode?: boolean;
   readonly hasLiveStripe?: boolean;
   readonly getCreditSummary?: (userId: string) => CreditSummary | null;
   readonly onDemoSeeded?: (userId: string) => Promise<void> | void;
@@ -187,11 +188,51 @@ export async function revokeUserGoogleAccess(
   return { googleRevoked };
 }
 
+async function buildAvatarResponse(
+  name: string,
+  remoteUrl: string | null | undefined,
+  fetchImpl?: typeof fetch,
+): Promise<Response> {
+  const svgFallback = () =>
+    new Response(renderInitialsAvatarSvg(name), {
+      status: 200,
+      headers: {
+        "content-type": "image/svg+xml; charset=utf-8",
+        "cache-control": "private, max-age=3600",
+        "cross-origin-resource-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+      },
+    });
+  if (remoteUrl && isAllowedGoogleAvatarUrl(remoteUrl)) {
+    try {
+      const fetcher = fetchImpl ?? fetch;
+      const upstream = await fetcher(remoteUrl, { signal: AbortSignal.timeout(5_000) });
+      if (upstream.ok) {
+        const contentType = upstream.headers.get("content-type") ?? "image/jpeg";
+        return new Response(upstream.body, {
+          status: 200,
+          headers: {
+            "content-type": contentType,
+            "cache-control": "private, max-age=3600",
+            "cross-origin-resource-policy": "same-origin",
+            "x-content-type-options": "nosniff",
+          },
+        });
+      }
+    } catch {
+      return svgFallback();
+    }
+  }
+  return svgFallback();
+}
+
 export function createAuthRoutes(deps: AuthRouteDeps) {
   const resolveBilling = (userId: string, isDemo: boolean): CreditSummary | null =>
     deps.getCreditSummary
       ? deps.getCreditSummary(userId)
       : readFallbackCreditSummary(deps.db, userId, isDemo, Boolean(deps.hasLiveStripe));
+
+  const allowDemoMode = deps.allowDemoMode !== false;
 
   const issueSession = (request: Request, userId: string): { readonly cookie: string } => {
     const rawToken = createSessionToken();
@@ -226,6 +267,20 @@ export function createAuthRoutes(deps: AuthRouteDeps) {
           };
           return jsonResponse(payload, 200);
         }
+        if (!allowDemoMode && session.user.isDemo) {
+          deps.repos.sessions.revokeById(session.sessionId);
+          const payload: AuthMeResponse = {
+            authenticated: false,
+            user: null,
+            scopes: [],
+            hasContextScopes: false,
+            isDemo: false,
+            billing: null,
+          };
+          return jsonResponse(payload, 200, {
+            "set-cookie": buildClearSessionCookie(isSecureRequest(request)),
+          });
+        }
         const payload: AuthMeResponse = {
           authenticated: true,
           user: session.user,
@@ -238,6 +293,15 @@ export function createAuthRoutes(deps: AuthRouteDeps) {
       }
 
       if (url.pathname === "/api/auth/demo" && method === "POST") {
+        if (!allowDemoMode) {
+          return jsonResponse(
+            {
+              error: "Demo mode is disabled in production. Sign in with Google to continue.",
+              code: "DEMO_DISABLED",
+            },
+            403,
+          );
+        }
         let requestedTier: SubscriptionTier = "free";
         const contentType = request.headers.get("content-type") ?? "";
         if (contentType.includes("application/json")) {
@@ -284,45 +348,12 @@ export function createAuthRoutes(deps: AuthRouteDeps) {
 
       if (url.pathname === "/api/auth/avatar" && method === "GET") {
         const session = resolveSession(request, deps.repos);
-        const name = session?.user.name ?? "Maya Lin";
-        const remoteUrl = session?.user.avatarUrl;
-        if (remoteUrl && isAllowedGoogleAvatarUrl(remoteUrl)) {
-          try {
-            const fetcher = deps.fetchImpl ?? fetch;
-            const upstream = await fetcher(remoteUrl, { signal: AbortSignal.timeout(5_000) });
-            if (upstream.ok) {
-              const contentType = upstream.headers.get("content-type") ?? "image/jpeg";
-              return new Response(upstream.body, {
-                status: 200,
-                headers: {
-                  "content-type": contentType,
-                  "cache-control": "private, max-age=3600",
-                  "cross-origin-resource-policy": "same-origin",
-                  "x-content-type-options": "nosniff",
-                },
-              });
-            }
-          } catch {
-            return new Response(renderInitialsAvatarSvg(name), {
-              status: 200,
-              headers: {
-                "content-type": "image/svg+xml; charset=utf-8",
-                "cache-control": "private, max-age=3600",
-                "cross-origin-resource-policy": "same-origin",
-                "x-content-type-options": "nosniff",
-              },
-            });
-          }
-        }
-        return new Response(renderInitialsAvatarSvg(name), {
-          status: 200,
-          headers: {
-            "content-type": "image/svg+xml; charset=utf-8",
-            "cache-control": "private, max-age=3600",
-            "cross-origin-resource-policy": "same-origin",
-            "x-content-type-options": "nosniff",
-          },
-        });
+        const activeSession = session && (!allowDemoMode && session.user.isDemo) ? null : session;
+        return buildAvatarResponse(
+          activeSession?.user.name ?? "User",
+          activeSession?.user.avatarUrl,
+          deps.fetchImpl,
+        );
       }
 
       if (url.pathname === "/api/auth/google/start" && method === "GET") {

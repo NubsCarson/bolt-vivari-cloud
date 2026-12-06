@@ -1,17 +1,21 @@
 import { describe, expect, test } from "vitest";
 import { createDbRepositories, createFieldCipher, createNodeSqliteDbStore } from "@repo/db";
+import { createApiApp } from "../src/app.ts";
 import {
   buildGoogleAuthUrl,
   createAuthRoutes,
   generatePkcePair,
   OAUTH_STATE_COOKIE_NAME,
   revokeUserGoogleAccess,
+  seedDemoAccount,
   signOAuthState,
   type GoogleOAuthConfig,
 } from "../src/auth/index.ts";
 import {
   applySecurityHeaders,
   checkFetchMetadata,
+  createSessionToken,
+  hashSessionToken,
   resolveSession,
   SESSION_COOKIE_LOCAL,
 } from "../src/middleware/index.ts";
@@ -319,6 +323,103 @@ describe("W1 auth, security middleware, and workspaces routes", () => {
       );
       expect(visitorTwoWsRes?.status).toBe(201);
     } finally {
+      db.close();
+    }
+  });
+
+  test("ALLOW_DEMO_MODE=false rejects /api/auth/demo with 403 and revokes/clears stale isDemo session cookies", async () => {
+    const db = createNodeSqliteDbStore(":memory:");
+    const app = createApiApp({
+      db,
+      env: {
+        ALLOW_DEMO_MODE: "false",
+        MASTER_ENCRYPTION_KEY: "unit-test-master-key-32-characters",
+      },
+    });
+    try {
+      const healthRes = await app.handle(new Request("http://localhost:4325/api/health"));
+      expect(healthRes.status).toBe(200);
+      expect(await healthRes.json()).toMatchObject({ ok: true, allowDemoMode: false });
+
+      const demoDenied = await app.handle(
+        new Request("http://localhost:4325/api/auth/demo", {
+          method: "POST",
+          headers: { "sec-fetch-site": "same-origin" },
+        }),
+      );
+      expect(demoDenied.status).toBe(403);
+      expect(await demoDenied.json()).toMatchObject({ code: "DEMO_DISABLED" });
+
+      const staleDemoUser = seedDemoAccount(db, app.repos, "free");
+      const rawTokenMe = createSessionToken();
+      const tokenHashMe = hashSessionToken(rawTokenMe);
+      app.repos.sessions.create({
+        id: tokenHashMe,
+        userId: staleDemoUser.id,
+        expiresAt: Date.now() + 60_000,
+        ipHash: null,
+      });
+
+      const meRes = await app.handle(
+        new Request("http://localhost:4325/api/auth/me", {
+          headers: { cookie: `${SESSION_COOKIE_LOCAL}=${encodeURIComponent(rawTokenMe)}` },
+        }),
+      );
+      expect(meRes.status).toBe(200);
+      expect(meRes.headers.get("set-cookie")).toContain("Max-Age=0");
+      expect(await meRes.json()).toMatchObject({
+        authenticated: false,
+        user: null,
+        isDemo: false,
+      });
+      expect(app.repos.sessions.findActiveById(tokenHashMe)).toBeUndefined();
+
+      const rawTokenApi = createSessionToken();
+      const tokenHashApi = hashSessionToken(rawTokenApi);
+      app.repos.sessions.create({
+        id: tokenHashApi,
+        userId: staleDemoUser.id,
+        expiresAt: Date.now() + 60_000,
+        ipHash: null,
+      });
+
+      const wsRes = await app.handle(
+        new Request("http://localhost:4325/api/workspaces", {
+          headers: { cookie: `${SESSION_COOKIE_LOCAL}=${encodeURIComponent(rawTokenApi)}` },
+        }),
+      );
+      expect(wsRes.status).toBe(401);
+      expect(wsRes.headers.get("set-cookie")).toContain("Max-Age=0");
+      expect(await wsRes.json()).toMatchObject({ code: "DEMO_DISABLED" });
+      expect(app.repos.sessions.findActiveById(tokenHashApi)).toBeUndefined();
+
+      const realUser = app.repos.users.upsertGoogleUser({
+        googleSub: "real-prod-user-1",
+        email: "founder@vibecel.dev",
+        name: "Real Founder",
+        avatarUrl: null,
+      });
+      const rawRealToken = createSessionToken();
+      app.repos.sessions.create({
+        id: hashSessionToken(rawRealToken),
+        userId: realUser.id,
+        expiresAt: Date.now() + 60_000,
+        ipHash: null,
+      });
+
+      const realMeRes = await app.handle(
+        new Request("http://localhost:4325/api/auth/me", {
+          headers: { cookie: `${SESSION_COOKIE_LOCAL}=${encodeURIComponent(rawRealToken)}` },
+        }),
+      );
+      expect(realMeRes.status).toBe(200);
+      expect(await realMeRes.json()).toMatchObject({
+        authenticated: true,
+        isDemo: false,
+        user: { email: "founder@vibecel.dev" },
+      });
+    } finally {
+      app.close();
       db.close();
     }
   });

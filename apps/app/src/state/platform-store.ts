@@ -297,6 +297,37 @@ async function fetchAuthenticatedData(
   });
 }
 
+const PENDING_PROMPT_STORAGE_KEY = "vibecel_pending_prompt";
+
+interface PendingPromptRecord {
+  readonly prompt: string;
+  readonly forceStudio: boolean;
+}
+
+function consumePendingPrompt(): PendingPromptRecord | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(PENDING_PROMPT_STORAGE_KEY);
+    if (!raw) return null;
+    window.sessionStorage.removeItem(PENDING_PROMPT_STORAGE_KEY);
+    const parsed = JSON.parse(raw) as { readonly prompt?: unknown; readonly forceStudio?: unknown };
+    if (typeof parsed.prompt !== "string" || !parsed.prompt.trim()) {
+      return null;
+    }
+    return {
+      prompt: parsed.prompt.trim(),
+      forceStudio: Boolean(parsed.forceStudio),
+    };
+  } catch {
+    try {
+      window.sessionStorage.removeItem(PENDING_PROMPT_STORAGE_KEY);
+    } catch {
+      return null;
+    }
+    return null;
+  }
+}
+
 async function startGoogleAuthFlow(
   api: PlatformApiClient,
   mode: "signin" | "connect_context",
@@ -355,6 +386,8 @@ function syncControllerSnapshot(
   getState: () => PlatformSnapshot,
   setState: (patch: Partial<PlatformSnapshot>) => void,
   onPreviewCrash: (message: string) => void,
+  getClearedTerminalCount: () => number,
+  resetClearedTerminalCount: () => void,
 ): void {
   const state = getState();
   const snap = controller.getSnapshot();
@@ -363,12 +396,18 @@ function syncControllerSnapshot(
       ? state.selectedFilePath
       : snap.activeFilePath ?? Object.keys(snap.files)[0] ?? null;
   const previewCrashed = snap.activePreview?.crashed && snap.activePreview.lastError;
+  let clearedCount = getClearedTerminalCount();
+  if (snap.terminalChunks.length < clearedCount) {
+    resetClearedTerminalCount();
+    clearedCount = 0;
+  }
+  const terminal = clearedCount > 0 ? snap.terminalChunks.slice(clearedCount) : snap.terminalChunks;
   setState({
     files: snap.files,
     envVars: snap.envVars,
     fileTree: snap.fileTree,
     selectedFilePath,
-    terminal: snap.terminalChunks,
+    terminal,
     previewState: snap.activePreview,
     activePreviewUrl: snap.activePreviewUrl,
     runtimeStatus: snap.status,
@@ -392,6 +431,7 @@ export function createPlatformStore(
   let studioUnsubscribe: (() => void) | null = null;
   let attachedIframe: HTMLIFrameElement | null = null;
   let detachIframeFromController: (() => void) | null = null;
+  let clearedTerminalCount = 0;
   let state = createInitialSnapshot();
 
   const setState = (patch: Partial<PlatformSnapshot>) => {
@@ -400,7 +440,16 @@ export function createPlatformStore(
   };
 
   const syncFromController = (controller: VivariStudioController) =>
-    syncControllerSnapshot(controller, () => state, setState, chatActions.reportPreviewCrash);
+    syncControllerSnapshot(
+      controller,
+      () => state,
+      setState,
+      chatActions.reportPreviewCrash,
+      () => clearedTerminalCount,
+      () => {
+        clearedTerminalCount = 0;
+      },
+    );
 
   const ensureStudioController = async (): Promise<VivariStudioController> => {
     if (studioController) return studioController;
@@ -424,7 +473,14 @@ export function createPlatformStore(
     }, "studio-heading");
   };
 
+  const startGoogleAuth = (mode: "signin" | "connect_context") =>
+    startGoogleAuthFlow(api, mode, setState);
+
   const startDemoMode = async (): Promise<void> => {
+    if (state.health?.allowDemoMode === false) {
+      await startGoogleAuth("signin");
+      return;
+    }
     setState({ busyAuth: true, urgentAlert: null, announcement: "Starting interactive demo sandbox." });
     try {
       const auth = await api.startDemoSession();
@@ -452,6 +508,7 @@ export function createPlatformStore(
     ensureStudioController,
     getStudioController: () => studioController,
     startDemoMode,
+    startGoogleAuth,
     transitionToStudio,
     applyEnvToWorkspace: async (env) => {
       const controller = await ensureStudioController();
@@ -482,7 +539,14 @@ export function createPlatformStore(
       });
       if (auth.authenticated) {
         await fetchAuthenticatedData(api, () => state, setState);
-        if (state.route.kind === "studio") await parityActions.openWorkspace(state.route.workspaceId);
+        if (state.route.kind === "studio") {
+          await parityActions.openWorkspace(state.route.workspaceId);
+        } else if (!auth.isDemo) {
+          const pending = consumePendingPrompt();
+          if (pending) {
+            await chatActions.sendPrompt(pending.prompt, pending.forceStudio);
+          }
+        }
       }
     } catch {
       setState({ initialized: true, auth: DEFAULT_AUTH, viewState: "ANON_HOME" });
@@ -526,7 +590,7 @@ export function createPlatformStore(
     getSnapshot: () => state,
     hydrate,
     startDemoMode,
-    startGoogleAuth: (mode) => startGoogleAuthFlow(api, mode, setState),
+    startGoogleAuth,
     logout: async () => {
       setState({ busyAuth: true });
       await api.logout().catch(() => undefined);
@@ -536,6 +600,7 @@ export function createPlatformStore(
       studioUnsubscribe = null;
       studioController?.dispose();
       studioController = null;
+      clearedTerminalCount = 0;
       pushBrowserPath("/");
       setState({
         ...createInitialSnapshot(),
@@ -558,6 +623,10 @@ export function createPlatformStore(
       const nextFiles = { ...state.files, [filePath]: content };
       setState({ files: nextFiles, fileTree: buildLocalFileTree(nextFiles) });
       await writeFileSafely(studioController, filePath, content, setState);
+    },
+    clearTerminal: () => {
+      clearedTerminalCount = studioController?.getSnapshot().terminalChunks.length ?? 0;
+      setState({ terminal: [], announcement: "Cleared console output." });
     },
     setTheme: (pref) => {
       if (typeof window !== "undefined") window.localStorage.setItem("vivari_theme", pref);

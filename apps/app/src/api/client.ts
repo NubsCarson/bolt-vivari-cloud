@@ -107,6 +107,7 @@ export interface VibeCloudBackendOverviewResponse {
 export interface ApiHealthResponse {
   readonly ok: boolean;
   readonly demoMode?: boolean;
+  readonly allowDemoMode?: boolean;
   readonly providers?: {
     readonly openrouter?: boolean;
     readonly anthropic?: boolean;

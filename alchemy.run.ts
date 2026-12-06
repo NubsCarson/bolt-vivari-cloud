@@ -37,6 +37,7 @@ const workerEntry = path.resolve(import.meta.dirname, "apps/api/src/worker.ts");
 
 const FORWARDED_ENV_KEYS = [
   "APP_BASE_URL",
+  "ALLOW_DEMO_MODE",
   "MASTER_ENCRYPTION_KEY",
   "GOOGLE_CLIENT_ID",
   "GOOGLE_CLIENT_SECRET",
@@ -56,13 +57,16 @@ const FORWARDED_ENV_KEYS = [
   "VIBECLOUD_API_URL",
 ] as const;
 
-function forwardedWorkerEnv(): Record<string, string> {
+function forwardedWorkerEnv(isProduction = false): Record<string, string> {
   const out: Record<string, string> = {};
   for (const key of FORWARDED_ENV_KEYS) {
     const value = process.env[key];
     if (typeof value === "string" && value.trim().length > 0) {
       out[key] = value;
     }
+  }
+  if (isProduction && out.ALLOW_DEMO_MODE?.trim().toLowerCase() !== "true") {
+    out.ALLOW_DEMO_MODE = "false";
   }
   return out;
 }
@@ -84,6 +88,7 @@ export function buildWorkerDomainConfig(
 export function makeBoltCloudWorker(
   assets: HashedAssetDirectory,
   customDomain?: string | Workers.WorkerDomainConfig,
+  isProduction = false,
 ) {
   const domain =
     typeof customDomain === "string" ? buildWorkerDomainConfig(customDomain) : customDomain;
@@ -104,7 +109,7 @@ export function makeBoltCloudWorker(
         className: "BoltCloudStateDO",
         storage: "sqlite",
       }),
-      ...forwardedWorkerEnv(),
+      ...forwardedWorkerEnv(isProduction),
     },
     workersDev: true,
     ...(domain ? { domain } : {}),
@@ -174,9 +179,11 @@ export default Alchemy.Stack(
     const hasPrebuilt = fs.existsSync(path.join(distDir, "index.html"));
     if (hasPrebuilt) {
       const assets = hashAssetDirectory(distDir);
-      const app = yield* makeBoltCloudWorker(assets, domainConfig).pipe(
-        Alchemy.AdoptPolicy.adopt(true),
-      );
+      const app = yield* makeBoltCloudWorker(
+        assets,
+        domainConfig,
+        stageTarget.kind === "production",
+      ).pipe(Alchemy.AdoptPolicy.adopt(true));
       if (ctx.dev) {
         return { url: app.url, stage: stageTarget.stage, assetHash: assets.hash };
       }

@@ -146,6 +146,7 @@ export interface StoreKernel {
   ensureStudioController(): Promise<VivariStudioController>;
   getStudioController(): VivariStudioController | null;
   startDemoMode(): Promise<void>;
+  startGoogleAuth(mode: "signin" | "connect_context"): Promise<void>;
   transitionToStudio(workspaceId: string, nextViewState: StudioViewState): void;
   applyEnvToWorkspace(env: Readonly<Record<string, string>>): Promise<void>;
 }
@@ -167,6 +168,10 @@ export interface PlatformStore {
   readonly setPreviewViewport: (viewport: PreviewViewport) => void;
   readonly selectFile: (path: string) => void;
   readonly updateFileContent: (path: string, content: string) => Promise<void>;
+  readonly createFile: (path: string, content?: string) => Promise<void>;
+  readonly deleteFile: (path: string) => Promise<void>;
+  readonly runTerminalCommand: (command: string) => Promise<void>;
+  readonly clearTerminal: () => void;
   readonly setTheme: (pref: ThemePreference) => void;
   readonly openModal: (modal: ModalKind) => void;
   readonly clearAlert: () => void;

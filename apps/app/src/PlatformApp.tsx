@@ -27,11 +27,22 @@ export interface PlatformAppProps {
 export function PlatformApp({ store }: PlatformAppProps) {
   const activeStore = store ?? getDefaultStore();
   const snapshot = useSyncExternalStore(activeStore.subscribe, activeStore.getSnapshot, activeStore.getSnapshot);
+  const isStudio = snapshot.route.kind === "studio";
+  const showDemoNotice =
+    snapshot.auth.authenticated &&
+    snapshot.auth.isDemo &&
+    snapshot.health?.allowDemoMode !== false;
 
   return (
-    <div className="flex min-h-dvh flex-col bg-background text-foreground">
+    <div
+      className={
+        isStudio
+          ? "flex h-dvh flex-col overflow-hidden bg-background text-foreground"
+          : "flex min-h-dvh flex-col bg-background text-foreground"
+      }
+    >
       <a
-        href={snapshot.route.kind === "studio" ? "#studio-heading" : "#home-heading"}
+        href={isStudio ? "#studio-heading" : "#home-heading"}
         className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-primary focus:px-3 focus:py-1.5 focus:text-xs focus:font-medium focus:text-primary-foreground"
       >
         Skip to content
@@ -39,11 +50,11 @@ export function PlatformApp({ store }: PlatformAppProps) {
 
       <TopBar snapshot={snapshot} store={activeStore} />
 
-      {snapshot.auth.authenticated && snapshot.auth.isDemo && (
+      {showDemoNotice && (
         <div
           role="region"
           aria-label="Sandbox Demo notice"
-          className="border-b border-border/80 bg-card/70 px-4 py-1.5"
+          className="shrink-0 border-b border-border/80 bg-card/70 px-4 py-1.5"
         >
           <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
             <span>
@@ -64,7 +75,7 @@ export function PlatformApp({ store }: PlatformAppProps) {
       )}
 
       {snapshot.urgentAlert && (
-        <div className="mx-auto w-full max-w-3xl px-4 pt-3">
+        <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pt-3">
           <Alert variant="destructive" className="flex items-center justify-between gap-3">
             <span>{snapshot.urgentAlert}</span>
             <Button
@@ -80,7 +91,7 @@ export function PlatformApp({ store }: PlatformAppProps) {
         </div>
       )}
 
-      {snapshot.route.kind === "studio" ? (
+      {isStudio ? (
         <StudioWorkbench snapshot={snapshot} store={activeStore} />
       ) : (
         <ChatHome snapshot={snapshot} store={activeStore} />

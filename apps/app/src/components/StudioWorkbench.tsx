@@ -6,6 +6,8 @@ import {
   Eye,
   FileCode2,
   Monitor,
+  PanelLeftClose,
+  PanelLeftOpen,
   RefreshCw,
   Smartphone,
   Tablet,
@@ -13,9 +15,8 @@ import {
   Wrench,
 } from "lucide-react";
 import {
-  Alert,
   Button,
-  ScrollArea,
+  Input,
   Spinner,
   Tabs,
   TabsContent,
@@ -29,6 +30,7 @@ import type {
   PreviewViewport,
   StudioTab,
 } from "../state/platform-store.ts";
+import { extractStudioError } from "../state/studio-errors.ts";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
 import { PromptComposer } from "./PromptComposer.tsx";
 import { StudioCodeView } from "./StudioCodeView.tsx";
@@ -43,6 +45,23 @@ function viewportWidthClass(viewport: PreviewViewport): string {
   if (viewport === "mobile") return "max-w-sm";
   if (viewport === "tablet") return "max-w-3xl";
   return "w-full";
+}
+
+function resolvePreviewSrc(baseUrl: string | null, rawPath: string): string | null {
+  if (!baseUrl) return null;
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed === "/") return baseUrl;
+  try {
+    const parsedBase = new URL(baseUrl);
+    const normalizedSub = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+    const basePath = parsedBase.pathname.replace(/\/+$/, "");
+    if (basePath.startsWith("/preview/")) {
+      return `${parsedBase.origin}${basePath}${normalizedSub}`;
+    }
+    return new URL(normalizedSub, parsedBase.origin).toString();
+  } catch {
+    return baseUrl;
+  }
 }
 
 function CollapsibleEditSummary({
@@ -109,7 +128,11 @@ function StudioChatRail({
   snapshot,
   store,
   splitPercent,
-}: StudioWorkbenchProps & { readonly splitPercent: number }) {
+  detectedError,
+}: StudioWorkbenchProps & {
+  readonly splitPercent: number;
+  readonly detectedError: string | null;
+}) {
   const {
     activeWorkspace,
     messages,
@@ -128,9 +151,9 @@ function StudioChatRail({
       data-pane="studio"
       aria-labelledby="studio-heading"
       style={{ flexBasis: `${splitPercent}%` }}
-      className="flex min-h-0 shrink-0 flex-col border-b border-border bg-background lg:border-r lg:border-b-0"
+      className="flex h-full max-h-[45%] min-h-0 shrink-0 flex-col overflow-hidden border-b border-border bg-background lg:max-h-none lg:border-r lg:border-b-0"
     >
-      <div className="flex h-11 items-center justify-between gap-2 border-b border-border px-3.5">
+      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-3.5">
         <h1
           id="studio-heading"
           tabIndex={-1}
@@ -138,7 +161,7 @@ function StudioChatRail({
         >
           {activeWorkspace?.title ?? "Builder Studio"}
         </h1>
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        <div className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
           {autoRepair.active ? (
             <span className="inline-flex items-center gap-1.5 text-warn">
               <Spinner size="sm" aria-hidden />
@@ -164,7 +187,7 @@ function StudioChatRail({
       </div>
 
       {autoRepair.active && (
-        <div className="border-b border-border px-3.5 py-2">
+        <div className="shrink-0 border-b border-border px-3.5 py-2">
           <div className="flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs">
             <Spinner size="sm" aria-hidden />
             <div className="flex flex-col">
@@ -179,26 +202,10 @@ function StudioChatRail({
         </div>
       )}
 
-      {!autoRepair.active && autoRepair.manualError && (
-        <div className="border-b border-border px-3.5 py-2">
-          <Alert variant="destructive">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="line-clamp-2 text-xs">{autoRepair.manualError}</span>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => void store.triggerRepair(autoRepair.manualError ?? "Runtime error", 1)}
-                className="h-7 px-2.5 text-xs"
-              >
-                <Wrench className="size-3" aria-hidden="true" />
-                <span>Fix with AI</span>
-              </Button>
-            </div>
-          </Alert>
-        </div>
-      )}
-
-      <ScrollArea className="min-h-0 flex-1 px-3.5 py-4">
+      <div
+        data-scroll="chat"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-4"
+      >
         <div className="flex flex-col gap-5">
           {messages.map((msg) => (
             <article
@@ -258,9 +265,29 @@ function StudioChatRail({
             </article>
           )}
         </div>
-      </ScrollArea>
+      </div>
 
-      <div className="border-t border-border p-3">
+      {detectedError && !autoRepair.active && (
+        <div className="shrink-0 border-t border-destructive/30 bg-destructive/10 px-3 py-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="line-clamp-2 min-w-0 flex-1 font-mono text-xs text-destructive">
+              {detectedError}
+            </span>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              onClick={() => void store.triggerRepair(detectedError, 1)}
+              className="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
+            >
+              <Wrench className="size-3" aria-hidden="true" />
+              <span>Fix with AI</span>
+            </Button>
+          </div>
+        </div>
+      )}
+
+      <div className="shrink-0 border-t border-border p-3">
         <PromptComposer
           lane={selectedLane}
           tier={tier}
@@ -278,17 +305,30 @@ function StudioChatRail({
   );
 }
 
-function StudioPreviewStage({ snapshot, store }: StudioWorkbenchProps) {
-  const { activePreviewUrl, previewViewport } = snapshot;
+function StudioPreviewStage({
+  snapshot,
+  store,
+  previewSrc,
+  isDragging,
+}: StudioWorkbenchProps & {
+  readonly previewSrc: string | null;
+  readonly isDragging: boolean;
+}) {
+  const { previewViewport, previewState, autoRepair } = snapshot;
+  const overlayError = previewState?.crashed
+    ? (previewState.lastError ?? "Runtime preview error")
+    : autoRepair.manualError;
 
   return (
-    <div className="flex min-h-96 flex-1 justify-center overflow-hidden rounded-xl border border-border bg-background">
-      {activePreviewUrl ? (
+    <div className="relative flex min-h-0 flex-1 justify-center overflow-hidden rounded-xl border border-border bg-background">
+      {previewSrc ? (
         <iframe
           ref={store.attachPreviewIframe}
-          src={activePreviewUrl}
+          src={previewSrc}
           title="Live application preview"
-          className={`block h-full border-none bg-background transition-all ${viewportWidthClass(previewViewport)}`}
+          className={`block h-full border-none bg-background transition-all ${viewportWidthClass(previewViewport)} ${
+            isDragging ? "pointer-events-none select-none" : ""
+          }`}
         />
       ) : (
         <div className="flex flex-col items-center justify-center gap-3 p-8 text-center">
@@ -301,166 +341,314 @@ function StudioPreviewStage({ snapshot, store }: StudioWorkbenchProps) {
           </div>
         </div>
       )}
+
+      {overlayError && !autoRepair.active && (
+        <div
+          role="alert"
+          className="absolute inset-x-3 bottom-3 z-20 flex flex-col gap-2.5 rounded-xl border border-destructive/40 bg-background/95 p-3 shadow-lg backdrop-blur-md sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="text-xs font-semibold text-destructive">Preview error detected</span>
+            <span className="line-clamp-2 font-mono text-xs text-muted-foreground">
+              {overlayError}
+            </span>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              onClick={() => void store.triggerRepair(overlayError, 1)}
+              className="h-7 gap-1.5 px-2.5 text-xs"
+            >
+              <Wrench className="size-3" aria-hidden="true" />
+              <span>Fix with AI</span>
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => store.setActiveTab("console")}
+              className="h-7 px-2.5 text-xs"
+            >
+              Console
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => store.reloadPreview()}
+              className="h-7 px-2.5 text-xs"
+            >
+              Reload
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StudioWorkbenchToolbar({
+  snapshot,
+  store,
+  chatOpen,
+  onToggleChat,
+  detectedError,
+  previewPathDraft,
+  onPreviewPathDraftChange,
+  onCommitPreviewPath,
+  openUrl,
+}: StudioWorkbenchProps & {
+  readonly chatOpen: boolean;
+  readonly onToggleChat: () => void;
+  readonly detectedError: string | null;
+  readonly previewPathDraft: string;
+  readonly onPreviewPathDraftChange: (next: string) => void;
+  readonly onCommitPreviewPath: () => void;
+  readonly openUrl: string | null;
+}) {
+  const { activeTab, previewViewport, autoRepair } = snapshot;
+
+  return (
+    <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+      <div className="flex items-center gap-1.5">
+        <Button
+          type="button"
+          variant="outline"
+          size="icon"
+          aria-label={chatOpen ? "Collapse chat sidebar" : "Expand chat sidebar"}
+          title={chatOpen ? "Collapse chat sidebar" : "Expand chat sidebar"}
+          onClick={onToggleChat}
+          className="size-8 rounded-lg"
+        >
+          {chatOpen ? (
+            <PanelLeftClose className="size-3.5" aria-hidden="true" />
+          ) : (
+            <PanelLeftOpen className="size-3.5" aria-hidden="true" />
+          )}
+        </Button>
+
+        <TabsList className="h-8 bg-card/80">
+          <TabsTrigger value="preview" className="h-7 px-2.5 text-xs">
+            <Eye className="size-3.5" aria-hidden="true" />
+            <span>Preview</span>
+          </TabsTrigger>
+          <TabsTrigger value="code" className="h-7 px-2.5 text-xs">
+            <Code2 className="size-3.5" aria-hidden="true" />
+            <span>Code</span>
+          </TabsTrigger>
+          <TabsTrigger value="console" className="h-7 gap-1.5 px-2.5 text-xs">
+            <TerminalIcon className="size-3.5" aria-hidden="true" />
+            <span>Console</span>
+            {detectedError && !autoRepair.active && (
+              <span className="size-1.5 rounded-full bg-destructive" aria-hidden="true" />
+            )}
+          </TabsTrigger>
+        </TabsList>
+      </div>
+
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        {detectedError && !autoRepair.active && (
+          <Button
+            type="button"
+            variant="destructive"
+            size="sm"
+            onClick={() => void store.triggerRepair(detectedError, 1)}
+            className="h-8 gap-1.5 rounded-lg px-2.5 text-xs"
+          >
+            <Wrench className="size-3.5" aria-hidden="true" />
+            <span>Fix with AI</span>
+          </Button>
+        )}
+
+        {activeTab === "preview" && (
+          <>
+            <form
+              className="hidden items-center sm:flex"
+              onSubmit={(event) => {
+                event.preventDefault();
+                onCommitPreviewPath();
+              }}
+            >
+              <Input
+                aria-label="Preview route path"
+                value={previewPathDraft}
+                onChange={(event) => onPreviewPathDraftChange(event.target.value)}
+                onBlur={onCommitPreviewPath}
+                placeholder="/"
+                className="h-8 w-36 rounded-lg bg-card px-2.5 font-mono text-xs md:w-48"
+              />
+            </form>
+
+            <div className="inline-flex items-center rounded-lg border border-border bg-card p-0.5">
+              <Button
+                variant={previewViewport === "desktop" ? "secondary" : "ghost"}
+                size="icon"
+                aria-label="Desktop preview width"
+                onClick={() => store.setPreviewViewport("desktop")}
+                className="size-7 rounded-md"
+              >
+                <Monitor className="size-3.5" aria-hidden="true" />
+              </Button>
+              <Button
+                variant={previewViewport === "tablet" ? "secondary" : "ghost"}
+                size="icon"
+                aria-label="Tablet preview width"
+                onClick={() => store.setPreviewViewport("tablet")}
+                className="size-7 rounded-md"
+              >
+                <Tablet className="size-3.5" aria-hidden="true" />
+              </Button>
+              <Button
+                variant={previewViewport === "mobile" ? "secondary" : "ghost"}
+                size="icon"
+                aria-label="Mobile preview width"
+                onClick={() => store.setPreviewViewport("mobile")}
+                className="size-7 rounded-md"
+              >
+                <Smartphone className="size-3.5" aria-hidden="true" />
+              </Button>
+            </div>
+
+            <Button
+              variant="outline"
+              size="icon"
+              aria-label="Reload live preview"
+              onClick={() => store.reloadPreview()}
+              className="size-8 rounded-lg"
+            >
+              <RefreshCw className="size-3.5" aria-hidden="true" />
+            </Button>
+
+            {openUrl && (
+              <Button
+                variant="outline"
+                size="icon"
+                aria-label="Open preview in new tab"
+                className="size-8 rounded-lg"
+                asChild
+              >
+                <a href={openUrl} target="_blank" rel="noopener noreferrer">
+                  <ExternalLink className="size-3.5" aria-hidden="true" />
+                </a>
+              </Button>
+            )}
+          </>
+        )}
+      </div>
     </div>
   );
 }
 
 export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
   const [splitPercent, setSplitPercent] = useState(36);
+  const [chatOpen, setChatOpen] = useState(true);
+  const [isDragging, setIsDragging] = useState(false);
+  const [previewPath, setPreviewPath] = useState("/");
+  const [previewPathDraft, setPreviewPathDraft] = useState("/");
   const {
     activeTab,
-    previewViewport,
     files,
     fileTree,
     selectedFilePath,
     terminal,
     activePreviewUrl,
-    previewState,
     autoRepair,
     resolvedTheme,
   } = snapshot;
 
-  const activePreviewError = previewState?.crashed
-    ? (previewState.lastError ?? "Runtime preview error")
-    : autoRepair.manualError;
+  const detectedError = extractStudioError(snapshot);
+  const previewSrc = resolvePreviewSrc(activePreviewUrl, previewPath);
+
+  const commitPreviewPath = () => {
+    const cleaned = previewPathDraft.trim();
+    const normalized = !cleaned || cleaned === "/" ? "/" : cleaned.startsWith("/") ? cleaned : `/${cleaned}`;
+    setPreviewPathDraft(normalized);
+    setPreviewPath(normalized);
+  };
 
   const onDragStart = (startEvent: React.PointerEvent<HTMLDivElement>) => {
+    startEvent.preventDefault();
     const startX = startEvent.clientX;
     const startPct = splitPercent;
     const width = window.innerWidth || 1200;
+    setIsDragging(true);
     const onMove = (moveEvent: PointerEvent) => {
       const deltaPct = ((moveEvent.clientX - startX) / width) * 100;
-      setSplitPercent(Math.min(56, Math.max(26, Math.round(startPct + deltaPct))));
+      setSplitPercent(Math.min(56, Math.max(24, Math.round(startPct + deltaPct))));
     };
     const onUp = () => {
+      setIsDragging(false);
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   };
 
   return (
     <main className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
-      <StudioChatRail snapshot={snapshot} store={store} splitPercent={splitPercent} />
+      {chatOpen && (
+        <StudioChatRail
+          snapshot={snapshot}
+          store={store}
+          splitPercent={splitPercent}
+          detectedError={detectedError}
+        />
+      )}
 
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize chat and workbench panes"
-        tabIndex={0}
-        onPointerDown={onDragStart}
-        onKeyDown={(event) => {
-          if (event.key === "ArrowLeft") setSplitPercent((pct) => Math.max(26, pct - 3));
-          if (event.key === "ArrowRight") setSplitPercent((pct) => Math.min(56, pct + 3));
-        }}
-        className="hidden w-px cursor-col-resize bg-border transition-colors hover:bg-foreground/40 focus-visible:bg-foreground lg:block"
-      />
+      {chatOpen && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize chat and workbench panes"
+          tabIndex={0}
+          onPointerDown={onDragStart}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowLeft") setSplitPercent((pct) => Math.max(24, pct - 3));
+            if (event.key === "ArrowRight") setSplitPercent((pct) => Math.min(56, pct + 3));
+          }}
+          className="group hidden w-2 -mx-1 shrink-0 cursor-col-resize items-center justify-center focus-visible:outline-none lg:flex"
+        >
+          <span className="h-full w-px bg-border transition-colors group-hover:bg-foreground/50 group-focus-visible:bg-foreground" />
+        </div>
+      )}
 
       <section
         data-pane="studio"
         aria-label="Browser builder workbench"
-        className="flex min-h-0 flex-1 flex-col bg-muted/20 p-3"
+        className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-muted/20 p-3"
       >
         <Tabs
           value={activeTab}
           onValueChange={(value) => store.setActiveTab(value as StudioTab)}
-          className="flex min-h-0 flex-1 flex-col gap-2.5"
+          className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <TabsList className="h-8 bg-card/80">
-              <TabsTrigger value="preview" className="h-7 px-2.5 text-xs">
-                <Eye className="size-3.5" aria-hidden="true" />
-                <span>Preview</span>
-              </TabsTrigger>
-              <TabsTrigger value="code" className="h-7 px-2.5 text-xs">
-                <Code2 className="size-3.5" aria-hidden="true" />
-                <span>Code</span>
-              </TabsTrigger>
-              <TabsTrigger value="console" className="h-7 px-2.5 text-xs">
-                <TerminalIcon className="size-3.5" aria-hidden="true" />
-                <span>Console</span>
-              </TabsTrigger>
-            </TabsList>
+          <StudioWorkbenchToolbar
+            snapshot={snapshot}
+            store={store}
+            chatOpen={chatOpen}
+            onToggleChat={() => setChatOpen((prev) => !prev)}
+            detectedError={detectedError}
+            previewPathDraft={previewPathDraft}
+            onPreviewPathDraftChange={setPreviewPathDraft}
+            onCommitPreviewPath={commitPreviewPath}
+            openUrl={previewSrc}
+          />
 
-            <div className="flex flex-wrap items-center gap-1.5">
-              {activePreviewError && !autoRepair.active && (
-                <Button
-                  variant="destructive"
-                  size="sm"
-                  onClick={() => void store.triggerRepair(activePreviewError, 1)}
-                  className="h-8 gap-1.5 rounded-lg px-2.5 text-xs"
-                >
-                  <Wrench className="size-3.5" aria-hidden="true" />
-                  <span>Fix with AI</span>
-                </Button>
-              )}
-
-              {activeTab === "preview" && (
-                <>
-                  <div className="inline-flex items-center rounded-lg border border-border bg-card p-0.5">
-                    <Button
-                      variant={previewViewport === "desktop" ? "secondary" : "ghost"}
-                      size="icon"
-                      aria-label="Desktop preview width"
-                      onClick={() => store.setPreviewViewport("desktop")}
-                      className="size-7 rounded-md"
-                    >
-                      <Monitor className="size-3.5" aria-hidden="true" />
-                    </Button>
-                    <Button
-                      variant={previewViewport === "tablet" ? "secondary" : "ghost"}
-                      size="icon"
-                      aria-label="Tablet preview width"
-                      onClick={() => store.setPreviewViewport("tablet")}
-                      className="size-7 rounded-md"
-                    >
-                      <Tablet className="size-3.5" aria-hidden="true" />
-                    </Button>
-                    <Button
-                      variant={previewViewport === "mobile" ? "secondary" : "ghost"}
-                      size="icon"
-                      aria-label="Mobile preview width"
-                      onClick={() => store.setPreviewViewport("mobile")}
-                      className="size-7 rounded-md"
-                    >
-                      <Smartphone className="size-3.5" aria-hidden="true" />
-                    </Button>
-                  </div>
-
-                  <Button
-                    variant="outline"
-                    size="icon"
-                    aria-label="Reload live preview"
-                    onClick={() => store.reloadPreview()}
-                    className="size-8 rounded-lg"
-                  >
-                    <RefreshCw className="size-3.5" aria-hidden="true" />
-                  </Button>
-
-                  {activePreviewUrl && (
-                    <Button
-                      variant="outline"
-                      size="icon"
-                      aria-label="Open preview in new tab"
-                      className="size-8 rounded-lg"
-                      asChild
-                    >
-                      <a href={activePreviewUrl} target="_blank" rel="noopener noreferrer">
-                        <ExternalLink className="size-3.5" aria-hidden="true" />
-                      </a>
-                    </Button>
-                  )}
-                </>
-              )}
-            </div>
-          </div>
-
-          <TabsContent value="preview" className="flex min-h-0 flex-1 flex-col">
-            <StudioPreviewStage snapshot={snapshot} store={store} />
+          <TabsContent value="preview" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <StudioPreviewStage
+              snapshot={snapshot}
+              store={store}
+              previewSrc={previewSrc}
+              isDragging={isDragging}
+            />
           </TabsContent>
 
-          <TabsContent value="code" className="min-h-0 flex-1">
+          <TabsContent value="code" className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <StudioCodeView
               fileTree={fileTree}
               files={files}
@@ -468,11 +656,21 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
               theme={resolvedTheme}
               onSelectFile={(path) => store.selectFile(path)}
               onChangeContent={(path, content) => void store.updateFileContent(path, content)}
+              onCreateFile={(path, content) => void store.createFile(path, content)}
+              onDeleteFile={(path) => void store.deleteFile(path)}
             />
           </TabsContent>
 
-          <TabsContent value="console" className="min-h-0 flex-1">
-            <StudioTerminalView chunks={terminal} theme={resolvedTheme} />
+          <TabsContent value="console" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <StudioTerminalView
+              chunks={terminal}
+              theme={resolvedTheme}
+              detectedError={detectedError}
+              autoRepairActive={autoRepair.active}
+              onFixWithAi={(trace) => void store.triggerRepair(trace, 1)}
+              onRunCommand={(cmd) => store.runTerminalCommand(cmd)}
+              onClear={() => store.clearTerminal()}
+            />
           </TabsContent>
         </Tabs>
       </section>

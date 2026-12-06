@@ -29,6 +29,7 @@ export interface BoltCloudWorkerEnv {
   readonly BOLT_STATE: DurableObjectNamespaceLike;
   readonly ASSETS?: AssetsFetcherLike;
   readonly APP_BASE_URL?: string;
+  readonly ALLOW_DEMO_MODE?: string;
   readonly MASTER_ENCRYPTION_KEY?: string;
   readonly GOOGLE_CLIENT_ID?: string;
   readonly GOOGLE_CLIENT_SECRET?: string;
@@ -73,6 +74,7 @@ function extractApiEnv(env: BoltCloudWorkerEnv, fallbackOrigin?: string): ApiEnv
   const out: Record<string, string | undefined> = {};
   const keys: readonly (keyof BoltCloudWorkerEnv)[] = [
     "APP_BASE_URL",
+    "ALLOW_DEMO_MODE",
     "MASTER_ENCRYPTION_KEY",
     "GOOGLE_CLIENT_ID",
     "GOOGLE_CLIENT_SECRET",

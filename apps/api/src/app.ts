@@ -40,7 +40,9 @@ import {
 } from "./auth/index.ts";
 import {
   applySecurityHeaders,
+  buildClearSessionCookie,
   checkFetchMetadata,
+  isSecureRequest,
   jsonResponse,
   resolveSession,
   type AuthenticatedSession,
@@ -68,6 +70,7 @@ export interface ApiHealthStatus {
   readonly service: "bolt-vivari-cloud-api";
   readonly port: number;
   readonly demoMode: boolean;
+  readonly allowDemoMode: boolean;
   readonly providers: {
     readonly openrouter: boolean;
     readonly anthropic: boolean;
@@ -90,6 +93,14 @@ export interface ApiApp {
 function resolvePortNumber(env: ApiEnvMap): number {
   const raw = Number(env.API_PORT ?? env.PORT ?? API_DEFAULT_PORT);
   return Number.isInteger(raw) && raw > 0 && raw < 65536 ? raw : API_DEFAULT_PORT;
+}
+
+function resolveAllowDemoMode(env: ApiEnvMap): boolean {
+  const raw = env.ALLOW_DEMO_MODE?.trim().toLowerCase();
+  if (raw === "false" || raw === "0" || raw === "no" || raw === "off") {
+    return false;
+  }
+  return true;
 }
 
 function resolveGoogleOAuthConfig(
@@ -291,6 +302,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
     fetchImpl ? { fetchFn: fetchImpl } : {},
   );
   const hasCloudAi = hasConfiguredCloudProvider(gatewayConfig);
+  const allowDemoMode = resolveAllowDemoMode(env);
   const stripeConfig = resolveStripeConfigFromEnv(env);
   const billingService = createBillingService(db, stripeConfig);
   const googleOAuth = resolveGoogleOAuthConfig(env, appBaseUrl, `${masterKey}:oauth-state`, fetchImpl);
@@ -306,6 +318,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
     repos,
     cipher,
     googleOAuth,
+    allowDemoMode,
     hasLiveStripe: billingService.isStripeLiveConfigured(),
     getCreditSummary: (userId) => {
       const user = repos.users.findById(userId);
@@ -423,6 +436,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
       service: "bolt-vivari-cloud-api",
       port,
       demoMode: !hasCloudAi || !stripeLive,
+      allowDemoMode,
       providers: {
         openrouter: Boolean(gatewayConfig.openRouterApiKey),
         anthropic: Boolean(gatewayConfig.anthropicApiKey),
@@ -499,6 +513,20 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
         const session = resolveSession(request, repos);
         if (!session) {
           return finalizeResponse(request, jsonResponse({ error: "Authentication required" }, 401));
+        }
+        if (!allowDemoMode && session.user.isDemo) {
+          repos.sessions.revokeById(session.sessionId);
+          return finalizeResponse(
+            request,
+            jsonResponse(
+              {
+                error: "Demo mode is disabled in production. Sign in with Google to continue.",
+                code: "DEMO_DISABLED",
+              },
+              401,
+              { "set-cookie": buildClearSessionCookie(isSecureRequest(request)) },
+            ),
+          );
         }
         const matched = await dispatchAuthenticated(request, session);
         if (matched) {

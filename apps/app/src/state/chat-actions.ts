@@ -11,6 +11,7 @@ import type {
 } from "@repo/contracts";
 import { ApiHttpError, type PlatformApiClient, isQuotaExceededPayload } from "../api/client.ts";
 import { buildLocalFileTree } from "../vivari/bridge.ts";
+import { formatRecentTerminalTail } from "./studio-errors.ts";
 import { DEFAULT_REPAIR, DEFAULT_SNAPSHOT_HISTORY, type StoreKernel } from "./types.ts";
 
 function recordSnapshotSummary(kernel: StoreKernel, summary: WorkspaceSnapshotSummary): void {
@@ -74,11 +75,17 @@ async function runAutoRepair(
   const current = kernel.getState();
   const workspace = current.activeWorkspace;
   if (!workspace) return;
+  const trimmedTrace = errorTrace.trim();
+  const recentTail = trimmedTrace.length < 280 ? formatRecentTerminalTail(current.terminal, 20) : "";
+  const enrichedErrorTrace =
+    recentTail && !trimmedTrace.includes(recentTail)
+      ? `${trimmedTrace}\n\nRecent terminal output:\n${recentTail}`
+      : trimmedTrace;
   const attempt = explicitAttempt ?? current.autoRepair.attempt + 1;
   if (attempt > current.autoRepair.maxAttempts) {
     kernel.setState({
       viewState: "STUDIO_ERROR_MANUAL",
-      autoRepair: { ...current.autoRepair, active: false, manualError: errorTrace },
+      autoRepair: { ...current.autoRepair, active: false, manualError: trimmedTrace },
     });
     return;
   }
@@ -102,7 +109,7 @@ async function runAutoRepair(
     let diagnosis = "";
 
     for await (const event of api.streamRepair(workspace.id, {
-      errorTrace,
+      errorTrace: enrichedErrorTrace,
       relevantFiles: snapshotPayload.files,
       attempt,
       previewUrl: kernel.getState().activePreviewUrl ?? undefined,
@@ -170,6 +177,20 @@ async function runAutoRepair(
   }
 }
 
+const PENDING_PROMPT_STORAGE_KEY = "vibecel_pending_prompt";
+
+function savePendingPrompt(prompt: string, forceStudio: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(
+      PENDING_PROMPT_STORAGE_KEY,
+      JSON.stringify({ prompt, forceStudio }),
+    );
+  } catch {
+    return;
+  }
+}
+
 async function runPromptTurn(
   api: PlatformApiClient,
   kernel: StoreKernel,
@@ -184,6 +205,11 @@ async function runPromptTurn(
 
   try {
     if (!kernel.getState().auth.authenticated) {
+      if (kernel.getState().health?.allowDemoMode === false) {
+        savePendingPrompt(prompt, forceStudio);
+        await kernel.startGoogleAuth("signin");
+        return;
+      }
       await kernel.startDemoMode();
     }
     if (!kernel.getState().auth.authenticated) {
@@ -402,6 +428,11 @@ export function createChatAndRepairActions(api: PlatformApiClient, kernel: Store
     kernel.setState({ busyEnhance: true, urgentAlert: null });
     try {
       if (!kernel.getState().auth.authenticated) {
+        if (kernel.getState().health?.allowDemoMode === false) {
+          kernel.setState({ busyEnhance: false });
+          await kernel.startGoogleAuth("signin");
+          return null;
+        }
         await kernel.startDemoMode();
       }
       if (!kernel.getState().auth.authenticated) {
@@ -426,6 +457,11 @@ export function createChatAndRepairActions(api: PlatformApiClient, kernel: Store
   const launchSuggestion = async (suggestion: BuildSuggestion): Promise<void> => {
     try {
       if (!kernel.getState().auth.authenticated) {
+        if (kernel.getState().health?.allowDemoMode === false) {
+          savePendingPrompt(suggestion.seedPrompt, true);
+          await kernel.startGoogleAuth("signin");
+          return;
+        }
         await kernel.startDemoMode();
       }
       if (!kernel.getState().auth.authenticated) return;
