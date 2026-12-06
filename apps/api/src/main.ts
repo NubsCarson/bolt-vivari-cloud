@@ -1,6 +1,23 @@
+import fs from "node:fs";
 import http from "node:http";
+import path from "node:path";
 import { Readable } from "node:stream";
 import { API_DEFAULT_PORT, createApiApp } from "./app.ts";
+
+function loadRepoEnvFiles(repoRoot: string): void {
+  for (const fileName of [".env.local", ".env"]) {
+    const envPath = path.join(repoRoot, fileName);
+    if (fs.existsSync(envPath)) {
+      try {
+        process.loadEnvFile(envPath);
+      } catch {
+        continue;
+      }
+    }
+  }
+}
+
+loadRepoEnvFiles(path.resolve(import.meta.dirname, "../../.."));
 
 function resolvePort(): number {
   const raw = Number(process.env.API_PORT ?? process.env.PORT ?? API_DEFAULT_PORT);
