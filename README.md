@@ -3,7 +3,7 @@
 # `<vibecel/>`
 
 **Ship apps without touching grass.**  
-Prompt a full-stack app, run it live in your browser, and publish in one tab — zero Docker, zero local setup, zero terminal tears.
+Generate an app from a prompt, preview it live in your browser, and export the workspace as a ZIP.
 
 **Live:** [https://vibecel.dev](https://vibecel.dev) · **Powered by [VibeCloud](https://github.com/lalalune/vibecloud)** · Built on **Vivari (`@vivari/core@1.3.11`)** and **Vibestack (`v0.3.5`)**
 
@@ -13,11 +13,10 @@ Prompt a full-stack app, run it live in your browser, and publish in one tab —
 
 - **Instant In-Browser Vivari Studio**: Full-stack Vite and Next.js App Router apps boot, hot-reload, and run inside an isolated browser sandbox (`COOP`/`COEP` + preview bridge) with CodeMirror 6, xterm.js console, responsive Desktop/Tablet/Mobile preview viewports, ZIP export, and bounded 3-attempt auto-repair with 1-click **Fix with AI**.
 - **`v0.app` & `bolt.new` UX Parity in Monochrome Craft**: Built on an obsidian (`#060606`) / paper (`#fafafa`) design system (`Inter` + `Fira Code`) featuring a **`⌘K` Command Palette**, **1-click Enhance Prompt**, **Image/Screenshot-to-App** attachments, numbered **Version History** (`v1`, `v2`, ...) with inline file diffs and 1-click Restore, and a Workspace **Env Vars** drawer synced live to `.env.local`.
-- **Optional Google Context & Zero-Key Instant Demo**: Start immediately with **Try instant demo** (*Maya Lin — Product Studio Founder*), or sign in with Google SSO and optionally grant read-only Gmail & Calendar access (`gmail.readonly`, `calendar.readonly`) for personalized build cards — zero raw email bodies persisted and 1-click revoke & purge.
-- **Unified Dollars-Only Billing (No Monopoly Credits)**:
-  - **Plans**: **Free (`$0/mo`)**, **Pro (`$20/mo`)**, and **Scale (`$60/mo`)** via live Stripe Checkout, Billing Portal, and signed webhooks.
-  - **Transparent Usage**: Exact `Provider + 20% markup = You pay` itemized receipts, **Hard Monthly Spend Cap** controls, non-expiring rollover top-ups (**`$10` / `$25` / `$100`**), and **`$0` encrypted BYOK** (OpenRouter, Anthropic, OpenAI, Gemini).
-- **1-Click VibeCloud 4-Pack Backend & Cloud Publish**: Auto-provision a managed **VibeDB + R2 Storage + VibeAuth + VibeAI/VibeBilling** backend straight into your workspace and deploy 1-click to **[VibeCloud](https://github.com/lalalune/vibecloud)** (with Turborepo R2 Cache v8), or connect **Supabase** and **Vercel**.
+- **Google sign-in and optional context**. Connect read-only Gmail and Calendar access for personalized build suggestions. Revoke access and purge saved context in settings.
+- **Hosted AI**. An active **Pro ($20/mo)** or **Scale ($60/mo)** subscription unlocks platform-funded inference. Stripe provides Checkout, billing management, and **$10 / $25 / $100** top-ups. The usage page shows charges and lets you set a monthly spending cap.
+- **Free browser studio**. Bring your own OpenRouter key in **Models & BYOK** to build with `openrouter/free`. OpenRouter rate limits apply. The browser runs the preview, and you can export the workspace.
+- **Managed provisioning**. VibeCloud backend provisioning is disabled on the public deployment. The repository includes VibeCloud, Supabase, and Vercel adapters.
 
 ---
 
@@ -39,7 +38,7 @@ Prompt a full-stack app, run it live in your browser, and publish in one tab —
 
 ---
 
-## Quickstart (Zero-Key Instant Demo Mode)
+## Local quickstart
 
 Requires **Node 26+** and **pnpm 10+**.
 
@@ -53,7 +52,7 @@ pnpm dev
 - **API Server**: `http://127.0.0.1:4325/api/health`
 - **Vibestack Studio**: `http://localhost:4321`
 
-Click **"Try instant demo"** on the home screen to launch *Maya Lin — Product Studio Founder* with seeded Gmail/Calendar workflow suggestions, live Vivari preview builds, simulated Dollars-Only Stripe upgrades/top-ups, and 1-click VibeCloud / Supabase / Vercel sandbox deploys without any API keys.
+For local development, **Try instant demo** opens a seeded workspace with a Vivari preview and simulated billing. The public deployment has demo mode disabled.
 
 ---
 
@@ -69,7 +68,7 @@ Copy `.env.example` to `.env` (auto-loaded via Node 26 `process.loadEnvFile` on 
    pnpm cli setup-stripe          # Idempotently creates Pro $20, Scale $60, and $10/$25/$100 top-ups in Stripe & updates .env
    pnpm cli doctor-cloud --verify-live
    ```
-5. **VibeCloud Control Plane**: Set `VIBECLOUD_API_URL` (defaults to `http://127.0.0.1:4326` locally) to connect 1-click deploys and 4-pack managed backend provisioning to [VibeCloud](https://github.com/lalalune/vibecloud).
+5. **VibeCloud Control Plane**. Set `VIBECLOUD_API_URL` to connect the [VibeCloud](https://github.com/lalalune/vibecloud) control plane. `MANAGED_PROVISIONING_ENABLED` is an explicit opt-in for managed provisioning.
 
 ---
 
