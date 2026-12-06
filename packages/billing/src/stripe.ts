@@ -27,6 +27,8 @@ export interface StripePriceMap {
   readonly proMonthly?: string;
   readonly scaleMonthly?: string;
   readonly topup1000?: string;
+  readonly topup2500?: string;
+  readonly topup10000?: string;
   readonly topup5000?: string;
 }
 
@@ -123,7 +125,9 @@ export function resolveStripeConfigFromEnv(
     prices: {
       proMonthly: readEnvValue(env, "STRIPE_PRICE_PRO_MONTHLY") ?? readEnvValue(env, "STRIPE_PRICE_PRO"),
       scaleMonthly: readEnvValue(env, "STRIPE_PRICE_SCALE_MONTHLY") ?? readEnvValue(env, "STRIPE_PRICE_SCALE"),
-      topup1000: readEnvValue(env, "STRIPE_PRICE_TOPUP_1000"),
+      topup1000: readEnvValue(env, "STRIPE_PRICE_TOPUP_1000") ?? readEnvValue(env, "STRIPE_PRICE_TOPUP_10"),
+      topup2500: readEnvValue(env, "STRIPE_PRICE_TOPUP_2500") ?? readEnvValue(env, "STRIPE_PRICE_TOPUP_25"),
+      topup10000: readEnvValue(env, "STRIPE_PRICE_TOPUP_10000") ?? readEnvValue(env, "STRIPE_PRICE_TOPUP_100"),
       topup5000: readEnvValue(env, "STRIPE_PRICE_TOPUP_5000"),
     },
   };
@@ -183,7 +187,14 @@ function resolveStripePriceId(
     }
     return priceId;
   }
-  const priceId = targetId === "pack_1000" ? prices.topup1000 : prices.topup5000;
+  const priceId =
+    targetId === "pack_1000"
+      ? prices.topup1000
+      : targetId === "pack_2500"
+        ? prices.topup2500
+        : targetId === "pack_10000"
+          ? prices.topup10000
+          : prices.topup5000;
   if (!priceId) {
     const envKey = getTopUpPack(targetId as TopUpPackId).stripePriceEnvKey;
     throw new BillingError(

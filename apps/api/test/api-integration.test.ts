@@ -258,14 +258,31 @@ describe("Full Bolt + Vivari Cloud API Integration", () => {
         new Request("http://localhost:4325/api/billing/checkout", {
           method: "POST",
           headers: authedHeaders({ "content-type": "application/json" }),
-          body: JSON.stringify({ kind: "topup", packId: "pack_1000" }),
+          body: JSON.stringify({ kind: "topup", packId: "pack_2500" }),
         }),
       );
       expect(topupRes.status).toBe(200);
       const topupBody = (await topupRes.json()) as {
-        readonly summary?: { readonly topupRemaining: number };
+        readonly summary?: { readonly topupRemaining: number; readonly walletBalanceCents?: number };
       };
-      expect(topupBody.summary?.topupRemaining).toBe(1000);
+      expect(topupBody.summary?.topupRemaining).toBe(2500);
+      expect(topupBody.summary?.walletBalanceCents).toBe(2500);
+
+      const spendCapRes = await app.handle(
+        new Request("http://localhost:4325/api/billing/spend-cap", {
+          method: "PUT",
+          headers: authedHeaders({ "content-type": "application/json" }),
+          body: JSON.stringify({ monthlyCapCents: 5000 }),
+        }),
+      );
+      expect(spendCapRes.status).toBe(200);
+      const spendCapBody = (await spendCapRes.json()) as {
+        readonly summary: { readonly monthlySpendCapCents?: number | null; readonly markupPercent?: number };
+        readonly receipts?: ReadonlyArray<{ readonly providerCents: number; readonly markupCents: number; readonly totalCents: number }>;
+      };
+      expect(spendCapBody.summary.monthlySpendCapCents).toBe(5000);
+      expect(spendCapBody.summary.markupPercent).toBe(20);
+      expect((spendCapBody.receipts?.length ?? 0) > 0).toBe(true);
 
       const sbCreateRes = await app.handle(
         new Request("http://localhost:4325/api/cloud/supabase/projects", {

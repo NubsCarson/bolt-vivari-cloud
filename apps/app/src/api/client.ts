@@ -146,6 +146,7 @@ export interface PlatformApiClient {
   getBillingSummary(): Promise<BillingSummaryResponse>;
   createCheckout(input: CheckoutRequest): Promise<CheckoutResponse>;
   createBillingPortal(returnUrl: string): Promise<BillingPortalResponse>;
+  updateSpendCap?(monthlyCapCents: number | null): Promise<BillingSummaryResponse>;
   getCloudStatus(): Promise<CloudStatusResponse>;
   getByokStatus(): Promise<ByokStatusResponse>;
   saveByokKey(provider: ByokProvider, apiKey: string, label?: string): Promise<ByokStatusResponse>;
@@ -441,6 +442,11 @@ export function createPlatformApiClient(fetchFn: typeof fetch = fetch): Platform
       requestJson<BillingPortalResponse>(fetchFn, "/api/billing/portal", {
         method: "POST",
         body: JSON.stringify({ returnUrl }),
+      }),
+    updateSpendCap: (monthlyCapCents) =>
+      requestJson<BillingSummaryResponse>(fetchFn, "/api/billing/spend-cap", {
+        method: "PUT",
+        body: JSON.stringify({ monthlyCapCents }),
       }),
     getCloudStatus: () => requestJson<CloudStatusResponse>(fetchFn, "/api/cloud/status"),
     getByokStatus: () => requestJson<ByokStatusResponse>(fetchFn, "/api/cloud/byok"),

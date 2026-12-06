@@ -38,21 +38,37 @@ async function unmountAll(): Promise<void> {
   }
 }
 
-function makeCreditSummary(tier: "free" | "pro" | "scale", availableCredits: number): CreditSummary {
+function makeCreditSummary(
+  tier: "free" | "pro" | "scale",
+  availableCredits: number,
+  monthlySpendCapCents: number | null = null,
+): CreditSummary {
   const allowance = TIER_DEFINITIONS[tier].monthlyCredits;
+  const monthlyUsed = Math.max(0, allowance - availableCredits);
+  const monthlyRemaining = Math.min(allowance, availableCredits);
+  const topupRemaining = Math.max(0, availableCredits - allowance);
   return {
     tier,
     status: "active",
     monthlyAllowance: allowance,
-    monthlyUsed: Math.max(0, allowance - availableCredits),
-    monthlyRemaining: Math.min(allowance, availableCredits),
-    topupRemaining: Math.max(0, availableCredits - allowance),
+    monthlyUsed,
+    monthlyRemaining,
+    topupRemaining,
     totalRemaining: availableCredits,
     activeHoldsCredits: 0,
     availableCredits,
     resetAt: Date.now() + 86_400_000,
     billingMode: "demo_sandbox",
     cancelAtPeriodEnd: false,
+    includedUsageCents: allowance,
+    includedUsedCents: monthlyUsed,
+    includedRemainingCents: monthlyRemaining,
+    walletBalanceCents: topupRemaining,
+    availableBalanceCents: availableCredits,
+    monthlySpendCents: monthlyUsed,
+    monthlySpendCapCents,
+    capAlertLevel: 0,
+    markupPercent: 20,
   };
 }
 
@@ -132,9 +148,13 @@ function makeMayaContext(connected: boolean, suggestions: readonly BuildSuggesti
   };
 }
 
-function makeBillingResponse(tier: "free" | "pro" | "scale", credits: number): BillingSummaryResponse {
+function makeBillingResponse(
+  tier: "free" | "pro" | "scale",
+  credits: number,
+  monthlySpendCapCents: number | null = null,
+): BillingSummaryResponse {
   return {
-    summary: makeCreditSummary(tier, credits),
+    summary: makeCreditSummary(tier, credits, monthlySpendCapCents),
     subscription: {
       id: "sub-maya",
       userId: "u-maya",
@@ -149,19 +169,41 @@ function makeBillingResponse(tier: "free" | "pro" | "scale", credits: number): B
     },
     ledger: [
       {
-        id: "led-1",
+        id: "led-usage-1",
         userId: "u-maya",
-        workspaceId: null,
-        entryType: "monthly_grant",
-        creditsDelta: 150,
+        workspaceId: "ws-1",
+        entryType: "usage_debit",
+        creditsDelta: -12,
         bucket: "monthly",
-        provider: null,
-        modelId: null,
-        costMicroUsd: 0,
-        idempotencyKey: "init-1",
+        provider: "openrouter",
+        modelId: "anthropic/claude-sonnet-4",
+        costMicroUsd: 100_000,
+        idempotencyKey: "usage-1",
         createdAt: Date.now(),
       },
     ],
+    receipts: [
+      {
+        id: "led-usage-1",
+        createdAt: Date.now(),
+        entryType: "usage_debit",
+        meter: "MeteredInference",
+        label: "AI usage · anthropic/claude-sonnet-4",
+        modelId: "anthropic/claude-sonnet-4",
+        provider: "openrouter",
+        bucket: "monthly",
+        providerCents: 10,
+        markupCents: 2,
+        totalCents: 12,
+        creditsDelta: -12,
+      },
+    ],
+    usageTotals: {
+      providerCents: 10,
+      markupCents: 2,
+      totalCents: 12,
+      ownInferenceTurns: 0,
+    },
     plans: Object.values(TIER_DEFINITIONS),
     topUpPacks: TOP_UP_PACKS,
   };
@@ -175,6 +217,7 @@ function makeMockApi(options?: {
   let authenticated = false;
   let tier: "free" | "pro" | "scale" = "free";
   let credits = 150;
+  let monthlySpendCapCents: number | null = null;
   let contextConnected = false;
   let suggestions = makeInitialSuggestions();
   const workspaces: Workspace[] = [];
@@ -463,18 +506,32 @@ function makeMockApi(options?: {
       };
       yield { type: "done", finishReason: "stop" };
     },
-    getBillingSummary: () => Promise.resolve(makeBillingResponse(tier, credits)),
+    getBillingSummary: () => Promise.resolve(makeBillingResponse(tier, credits, monthlySpendCapCents)),
     createCheckout: (input) => {
       if (input.kind === "subscription") {
         tier = input.tier;
         credits = TIER_DEFINITIONS[tier].monthlyCredits;
       } else {
-        credits += input.packId === "pack_5000" ? 5000 : 1000;
+        credits +=
+          input.packId === "pack_10000"
+            ? 10000
+            : input.packId === "pack_5000"
+              ? 5000
+              : input.packId === "pack_2500"
+                ? 2500
+                : 1000;
       }
-      return Promise.resolve({ mode: "demo_instant", summary: makeCreditSummary(tier, credits) });
+      return Promise.resolve({
+        mode: "demo_instant",
+        summary: makeCreditSummary(tier, credits, monthlySpendCapCents),
+      });
     },
     createBillingPortal: () =>
       Promise.resolve({ mode: "demo_sandbox", message: "Demo billing portal active inline." }),
+    updateSpendCap: (capCents) => {
+      monthlySpendCapCents = capCents;
+      return Promise.resolve(makeBillingResponse(tier, credits, monthlySpendCapCents));
+    },
     getCloudStatus: () => Promise.resolve({ connections: [], demoMode: true }),
     getByokStatus: () =>
       Promise.resolve({ providers: [...byokProviders], byokAllowed: true, tier }),
@@ -712,7 +769,23 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
     expect(store.getSnapshot().openModal).toBe("billing");
     expect(store.getSnapshot().quotaBlocked?.code).toBe("QUOTA_EXCEEDED");
     expect(container.querySelector("dialog")).not.toBeNull();
-    expect(container.textContent).toContain("Out of Build Credits");
+    expect(container.textContent).toContain("Usage Limit Reached");
+    expect(container.textContent).toContain("$20");
+    expect(container.textContent).toContain("$60");
+    expect(container.textContent).toContain("$10 Wallet Top-Up");
+    expect(container.textContent).toContain("$25 Wallet Top-Up");
+    expect(container.textContent).toContain("$100 Wallet Top-Up");
+    expect(container.textContent).toContain("Hard Monthly Spend Cap");
+    expect(container.textContent).toContain("20% Markup");
+    expect(container.textContent).toContain("You pay");
+    expect(container.textContent).toContain("$0.10");
+    expect(container.textContent).toContain("$0.02");
+    expect(container.textContent).toContain("$0.12");
+
+    await act(async () => {
+      await store.setMonthlySpendCap(5000);
+    });
+    expect(store.getSnapshot().billing?.summary.monthlySpendCapCents).toBe(5000);
 
     await act(async () => {
       await store.checkoutSubscription("pro");

@@ -42,6 +42,8 @@ export interface BoltCloudWorkerEnv {
   readonly STRIPE_PRICE_PRO_MONTHLY?: string;
   readonly STRIPE_PRICE_SCALE_MONTHLY?: string;
   readonly STRIPE_PRICE_TOPUP_1000?: string;
+  readonly STRIPE_PRICE_TOPUP_2500?: string;
+  readonly STRIPE_PRICE_TOPUP_10000?: string;
   readonly STRIPE_PRICE_TOPUP_5000?: string;
 }
 
@@ -82,6 +84,8 @@ function extractApiEnv(env: BoltCloudWorkerEnv, fallbackOrigin?: string): ApiEnv
     "STRIPE_PRICE_PRO_MONTHLY",
     "STRIPE_PRICE_SCALE_MONTHLY",
     "STRIPE_PRICE_TOPUP_1000",
+    "STRIPE_PRICE_TOPUP_2500",
+    "STRIPE_PRICE_TOPUP_10000",
     "STRIPE_PRICE_TOPUP_5000",
   ];
   for (const key of keys) {

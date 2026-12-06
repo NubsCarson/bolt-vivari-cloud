@@ -1,7 +1,9 @@
 import { randomBytes } from "node:crypto";
 import {
   GOOGLE_CONTEXT_SCOPES,
+  MARKUP_PERCENT,
   TIER_DEFINITIONS,
+  type CapAlertLevel,
   type AuthMeResponse,
   type CreditSummary,
   type GoogleAuthMode,
@@ -65,8 +67,11 @@ function readFallbackCreditSummary(
   const sub = db.queryOne<{
     readonly tier: SubscriptionTier;
     readonly status: SubscriptionStatus;
+    readonly period_start: number;
     readonly cancel_at_period_end: number;
-  }>("SELECT tier, status, cancel_at_period_end FROM subscriptions WHERE user_id = ?", [userId]);
+  }>("SELECT tier, status, period_start, cancel_at_period_end FROM subscriptions WHERE user_id = ?", [
+    userId,
+  ]);
   const bal = db.queryOne<{
     readonly monthly_allowance: number;
     readonly monthly_used: number;
@@ -81,9 +86,38 @@ function readFallbackCreditSummary(
     "SELECT SUM(reserved_credits) AS reserved FROM credit_holds WHERE user_id = ? AND settled_at IS NULL AND expires_at > ?",
     [userId, now],
   );
+  const spendRow = db.queryOne<{ readonly total: number | null }>(
+    "SELECT COALESCE(SUM(ABS(credits_delta)), 0) AS total FROM credit_ledger WHERE user_id = ? AND entry_type = 'usage_debit' AND created_at >= ?",
+    [userId, sub.period_start],
+  );
+  let monthlySpendCapCents: number | null;
+  try {
+    const capRow = db.queryOne<{ readonly monthly_cap_cents: number | null }>(
+      "SELECT monthly_cap_cents FROM billing_spend_caps WHERE user_id = ?",
+      [userId],
+    );
+    monthlySpendCapCents =
+      capRow && capRow.monthly_cap_cents !== null && capRow.monthly_cap_cents !== undefined
+        ? Number(capRow.monthly_cap_cents)
+        : null;
+  } catch {
+    monthlySpendCapCents = null;
+  }
   const monthlyRemaining = Math.max(0, bal.monthly_allowance - bal.monthly_used);
   const totalRemaining = monthlyRemaining + bal.topup_remaining;
   const activeHoldsCredits = holds?.reserved ?? 0;
+  const availableCredits = Math.max(0, totalRemaining - activeHoldsCredits);
+  const monthlySpendCents = Number(spendRow?.total ?? 0);
+  const capAlertLevel: CapAlertLevel =
+    monthlySpendCapCents === null
+      ? 0
+      : monthlySpendCents >= monthlySpendCapCents
+        ? 100
+        : monthlySpendCents * 5 >= monthlySpendCapCents * 4
+          ? 80
+          : monthlySpendCents * 2 >= monthlySpendCapCents
+            ? 50
+            : 0;
   return {
     tier: sub.tier,
     status: sub.status,
@@ -93,10 +127,19 @@ function readFallbackCreditSummary(
     topupRemaining: bal.topup_remaining,
     totalRemaining,
     activeHoldsCredits,
-    availableCredits: Math.max(0, totalRemaining - activeHoldsCredits),
+    availableCredits,
     resetAt: bal.reset_at,
     billingMode: isDemo || !hasLiveStripe ? "demo_sandbox" : "stripe_live",
     cancelAtPeriodEnd: sub.cancel_at_period_end === 1,
+    includedUsageCents: bal.monthly_allowance,
+    includedUsedCents: bal.monthly_used,
+    includedRemainingCents: monthlyRemaining,
+    walletBalanceCents: bal.topup_remaining,
+    availableBalanceCents: availableCredits,
+    monthlySpendCents,
+    monthlySpendCapCents,
+    capAlertLevel,
+    markupPercent: MARKUP_PERCENT,
   };
 }
 

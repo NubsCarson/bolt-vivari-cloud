@@ -93,7 +93,30 @@ function createBillingActions(api: PlatformApiClient, kernel: StoreKernel) {
     }
   };
 
-  return { refreshBilling, checkoutSubscription, checkoutTopUp, openBillingPortal };
+  const setMonthlySpendCap = async (monthlyCapCents: number | null): Promise<void> => {
+    if (!api.updateSpendCap) return;
+    kernel.setState({ busyBilling: true, urgentAlert: null });
+    try {
+      const updated = await api.updateSpendCap(monthlyCapCents);
+      kernel.setState({
+        billing: updated,
+        auth: { ...kernel.getState().auth, billing: updated.summary },
+        busyBilling: false,
+        quotaBlocked: null,
+        announcement:
+          monthlyCapCents === null
+            ? "Removed hard monthly spend cap."
+            : `Updated hard monthly spend cap to $${(monthlyCapCents / 100).toFixed(2)}.`,
+      });
+    } catch (err) {
+      kernel.setState({
+        busyBilling: false,
+        urgentAlert: err instanceof Error ? err.message : "Failed to update spend cap.",
+      });
+    }
+  };
+
+  return { refreshBilling, checkoutSubscription, checkoutTopUp, openBillingPortal, setMonthlySpendCap };
 }
 
 function createVibeCloudActions(

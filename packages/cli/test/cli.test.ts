@@ -975,7 +975,8 @@ describe("project CLI", () => {
           "STRIPE_PRICE_PRO_MONTHLY=price_pro",
           "STRIPE_PRICE_SCALE_MONTHLY=price_scale",
           "STRIPE_PRICE_TOPUP_1000=price_topup_1000",
-          "STRIPE_PRICE_TOPUP_5000=price_topup_5000",
+          "STRIPE_PRICE_TOPUP_2500=price_topup_2500",
+          "STRIPE_PRICE_TOPUP_10000=price_topup_10000",
           "CLOUDFLARE_API_TOKEN=cf_synthetic",
         ].join("\n"),
       );
@@ -1159,12 +1160,15 @@ describe("project CLI", () => {
       expect(firstRes.ok).toBe(true);
       expect(JSON.stringify(firstRes)).not.toContain(expectedKey);
       if (firstRes.ok) {
-        expect(firstRes.data.items).toHaveLength(4);
+        expect(firstRes.data.items).toHaveLength(5);
+        expect(firstRes.data.items.map((item) => item.unitAmountCents)).toEqual([
+          2000, 6000, 1000, 2500, 10000,
+        ]);
         expect(firstRes.data.items.every((item) => item.productAction === "created")).toBe(true);
         expect(firstRes.data.items.every((item) => item.priceAction === "created")).toBe(true);
       }
-      expect(postProductCount).toBe(4);
-      expect(postPriceCount).toBe(4);
+      expect(postProductCount).toBe(5);
+      expect(postPriceCount).toBe(5);
 
       const updatedEnv = fs.readFileSync(envPath, "utf8");
       expect(updatedEnv).toContain("# keep this comment");
@@ -1172,7 +1176,8 @@ describe("project CLI", () => {
       expect(updatedEnv).toContain("STRIPE_PRICE_PRO_MONTHLY=price_mock_1");
       expect(updatedEnv).toContain("STRIPE_PRICE_SCALE_MONTHLY=price_mock_2");
       expect(updatedEnv).toContain("STRIPE_PRICE_TOPUP_1000=price_mock_3");
-      expect(updatedEnv).toContain("STRIPE_PRICE_TOPUP_5000=price_mock_4");
+      expect(updatedEnv).toContain("STRIPE_PRICE_TOPUP_2500=price_mock_4");
+      expect(updatedEnv).toContain("STRIPE_PRICE_TOPUP_10000=price_mock_5");
       expect(fs.statSync(envPath).mode & 0o777).toBe(0o600);
 
       const secondRes = await runSetupStripeWithOptions(
@@ -1185,8 +1190,8 @@ describe("project CLI", () => {
         expect(secondRes.data.items.every((item) => item.productAction === "reused")).toBe(true);
         expect(secondRes.data.items.every((item) => item.priceAction === "reused")).toBe(true);
       }
-      expect(postProductCount).toBe(4);
-      expect(postPriceCount).toBe(4);
+      expect(postProductCount).toBe(5);
+      expect(postPriceCount).toBe(5);
 
       const helperEnvPath = path.join(scratch, "helper.env");
       fs.writeFileSync(helperEnvPath, "EXISTING=1\nSTRIPE_PRICE_PRO_MONTHLY=old\n", { mode: 0o644 });

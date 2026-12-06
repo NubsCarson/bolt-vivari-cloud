@@ -14,7 +14,28 @@ import {
 } from "../middleware/index.ts";
 
 const PaidTierSchema = z.enum(["pro", "scale"]);
-const TopUpPackIdSchema = z.enum(["pack_1000", "pack_5000"]);
+const TopUpPackIdSchema = z.enum([
+  "pack_1000",
+  "pack_2500",
+  "pack_10000",
+  "pack_5000",
+  "topup_10",
+  "topup_25",
+  "topup_100",
+]);
+
+function normalizeTopUpPackId(
+  value: z.infer<typeof TopUpPackIdSchema>,
+): TopUpPackId {
+  if (value === "topup_10") return "pack_1000";
+  if (value === "topup_25") return "pack_2500";
+  if (value === "topup_100") return "pack_10000";
+  return value;
+}
+
+const SpendCapBodySchema = z.object({
+  monthlyCapCents: z.union([z.number().int().min(0).max(10_000_000), z.null()]),
+});
 
 const SubscriptionCheckoutSchema = z
   .object({
@@ -207,7 +228,7 @@ export function createBillingRoutes(deps: BillingRouteDeps): BillingRoutesHandle
       const targetId: PaidSubscriptionTier | TopUpPackId =
         data.kind === "subscription"
           ? ((data.tier ?? data.targetId) as PaidSubscriptionTier)
-          : ((data.packId ?? data.targetId) as TopUpPackId);
+          : normalizeTopUpPackId((data.packId ?? data.targetId) as z.infer<typeof TopUpPackIdSchema>);
       const defaultReturn = resolveSafeRedirectUrl(data.returnUrl, "/billing/return", baseOrigin);
       const successUrl = data.successUrl
         ? resolveSafeRedirectUrl(data.successUrl, "/billing/return", baseOrigin)
@@ -261,6 +282,33 @@ export function createBillingRoutes(deps: BillingRouteDeps): BillingRoutesHandle
     }
   };
 
+  const handleSpendCap = async (
+    request: Request,
+    session: AuthenticatedSession,
+  ): Promise<Response> => {
+    const bodyResult = await parseOptionalJsonBody(request);
+    if (!bodyResult.ok) {
+      return jsonResponse({ error: "Invalid JSON payload", code: "INVALID_JSON" }, 400);
+    }
+    const parsed = SpendCapBodySchema.safeParse(bodyResult.data);
+    if (!parsed.success) {
+      return jsonResponse(
+        { error: "Invalid monthly spend cap payload", code: "INVALID_SPEND_CAP" },
+        400,
+      );
+    }
+    try {
+      const updated = deps.billingService.setMonthlySpendCap(
+        session.user.id,
+        parsed.data.monthlyCapCents,
+        { isDemo: session.user.isDemo },
+      );
+      return jsonResponse(updated, 200);
+    } catch (error) {
+      return errorToResponse(error);
+    }
+  };
+
   return {
     handleWebhook,
     async handle(request: Request, session?: AuthenticatedSession | null): Promise<Response | null> {
@@ -274,7 +322,8 @@ export function createBillingRoutes(deps: BillingRouteDeps): BillingRoutesHandle
       if (
         url.pathname !== "/api/billing/summary" &&
         url.pathname !== "/api/billing/checkout" &&
-        url.pathname !== "/api/billing/portal"
+        url.pathname !== "/api/billing/portal" &&
+        url.pathname !== "/api/billing/spend-cap"
       ) {
         return null;
       }
@@ -296,6 +345,13 @@ export function createBillingRoutes(deps: BillingRouteDeps): BillingRoutesHandle
           return methodNotAllowedResponse(["POST"]);
         }
         return handleCheckout(request, activeSession);
+      }
+
+      if (url.pathname === "/api/billing/spend-cap") {
+        if (method !== "PUT" && method !== "PATCH") {
+          return methodNotAllowedResponse(["PUT", "PATCH"]);
+        }
+        return handleSpendCap(request, activeSession);
       }
 
       if (method !== "POST") {

@@ -7,12 +7,13 @@ export const STRIPE_DASHBOARD_API_KEYS_URL = "https://dashboard.stripe.com/test/
 const DEFAULT_STRIPE_API_ORIGIN = "https://api.stripe.com";
 
 export interface StripeCatalogSpec {
-  readonly vibecelKey: "pro_monthly" | "scale_monthly" | "topup_1000" | "topup_5000";
+  readonly vibecelKey: "pro_monthly" | "scale_monthly" | "topup_1000" | "topup_2500" | "topup_10000";
   readonly envKey:
     | "STRIPE_PRICE_PRO_MONTHLY"
     | "STRIPE_PRICE_SCALE_MONTHLY"
     | "STRIPE_PRICE_TOPUP_1000"
-    | "STRIPE_PRICE_TOPUP_5000";
+    | "STRIPE_PRICE_TOPUP_2500"
+    | "STRIPE_PRICE_TOPUP_10000";
   readonly aliasEnvKey: "STRIPE_PRICE_PRO" | "STRIPE_PRICE_SCALE" | null;
   readonly productName: string;
   readonly productDescription: string;
@@ -28,8 +29,8 @@ export const VIBECEL_STRIPE_CATALOG: readonly StripeCatalogSpec[] = [
     aliasEnvKey: "STRIPE_PRICE_PRO",
     productName: "vibecel Pro",
     productDescription:
-      "2,000 monthly build credits, full frontier code + auto-repair, Gmail/Calendar sync, Supabase + Vercel deploy",
-    unitAmountCents: 2900,
+      "$20/mo plan including $20.00 real AI & cloud usage (provider cost + 20% floor markup), auto-repair, and 1-click deploys",
+    unitAmountCents: 2000,
     currency: "usd",
     recurringInterval: "month",
   },
@@ -39,8 +40,8 @@ export const VIBECEL_STRIPE_CATALOG: readonly StripeCatalogSpec[] = [
     aliasEnvKey: "STRIPE_PRICE_SCALE",
     productName: "vibecel Scale",
     productDescription:
-      "6,500 monthly build credits, reasoning lane, shared team workspaces, and BYOK",
-    unitAmountCents: 7900,
+      "$60/mo plan including $60.00 real AI & cloud usage, $0 BYOK inference, custom domains, reasoning lane, and team workspaces",
+    unitAmountCents: 6000,
     currency: "usd",
     recurringInterval: "month",
   },
@@ -48,19 +49,29 @@ export const VIBECEL_STRIPE_CATALOG: readonly StripeCatalogSpec[] = [
     vibecelKey: "topup_1000",
     envKey: "STRIPE_PRICE_TOPUP_1000",
     aliasEnvKey: null,
-    productName: "vibecel +1,000 Build Credits",
-    productDescription: "1,000 non-expiring rollover build credits",
-    unitAmountCents: 1200,
+    productName: "vibecel $10 Wallet Top-Up",
+    productDescription: "$10.00 non-expiring prepaid AI & cloud usage wallet balance",
+    unitAmountCents: 1000,
     currency: "usd",
     recurringInterval: null,
   },
   {
-    vibecelKey: "topup_5000",
-    envKey: "STRIPE_PRICE_TOPUP_5000",
+    vibecelKey: "topup_2500",
+    envKey: "STRIPE_PRICE_TOPUP_2500",
     aliasEnvKey: null,
-    productName: "vibecel +5,000 Build Credits",
-    productDescription: "5,000 non-expiring rollover build credits",
-    unitAmountCents: 5000,
+    productName: "vibecel $25 Wallet Top-Up",
+    productDescription: "$25.00 non-expiring prepaid AI & cloud usage wallet balance",
+    unitAmountCents: 2500,
+    currency: "usd",
+    recurringInterval: null,
+  },
+  {
+    vibecelKey: "topup_10000",
+    envKey: "STRIPE_PRICE_TOPUP_10000",
+    aliasEnvKey: null,
+    productName: "vibecel $100 Wallet Top-Up",
+    productDescription: "$100.00 non-expiring prepaid AI & cloud usage wallet balance",
+    unitAmountCents: 10000,
     currency: "usd",
     recurringInterval: null,
   },

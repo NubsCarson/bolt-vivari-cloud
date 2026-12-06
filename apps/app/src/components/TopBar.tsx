@@ -74,11 +74,16 @@ function ThemeToggleButton({
   );
 }
 
+function formatUsdCents(cents: number): string {
+  return `$${(Math.max(0, cents) / 100).toFixed(2)}`;
+}
+
 function AccountMenu({ snapshot, store }: TopBarProps) {
   const { auth } = snapshot;
   const billing = auth.billing;
   const tierLabel = billing ? billing.tier.charAt(0).toUpperCase() + billing.tier.slice(1) : "Free";
-  const creditsLabel = billing ? `${billing.availableCredits.toLocaleString()} cr` : "150 cr";
+  const availableCents = billing ? (billing.availableBalanceCents ?? billing.availableCredits) : 150;
+  const balanceLabel = formatUsdCents(availableCents);
 
   return (
     <Popover
@@ -118,10 +123,10 @@ function AccountMenu({ snapshot, store }: TopBarProps) {
           >
             <span className="inline-flex items-center gap-2">
               <CreditCard className="size-3.5 text-muted-foreground" aria-hidden="true" />
-              <span>Plans &amp; Credits</span>
+              <span>Plans &amp; Billing</span>
             </span>
             <span className="font-mono text-xs text-muted-foreground tabular-nums">
-              {tierLabel} · {creditsLabel}
+              {tierLabel} · {balanceLabel}
             </span>
           </button>
           <button
@@ -166,7 +171,7 @@ function AccountMenu({ snapshot, store }: TopBarProps) {
 
 export function TopBar({ snapshot, store }: TopBarProps) {
   const { auth, workspaces, activeWorkspace, theme, route, envVars } = snapshot;
-  const availableCredits = auth.billing?.availableCredits ?? null;
+  const availableCredits = auth.billing?.availableBalanceCents ?? auth.billing?.availableCredits ?? null;
   const showLowCredits = auth.authenticated && availableCredits !== null && availableCredits < 20;
   const envCount = Object.keys(envVars).length;
 
@@ -322,13 +327,13 @@ export function TopBar({ snapshot, store }: TopBarProps) {
             <Kbd>⌘K</Kbd>
           </button>
 
-          {showLowCredits && (
+          {showLowCredits && availableCredits !== null && (
             <button
               type="button"
               onClick={() => store.openModal("billing")}
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-warn/40 bg-warn/10 px-2.5 font-mono text-xs text-warn tabular-nums transition-colors hover:bg-warn/15"
             >
-              {availableCredits} cr left
+              {formatUsdCents(availableCredits)} left
             </button>
           )}
 

@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type {
   BillingMode,
+  BillingReceiptLine,
   BillingSummaryResponse,
+  BillingUsageTotals,
   CreditBalanceRecord,
   CreditBucket,
   CreditHoldRecord,
@@ -13,21 +15,27 @@ import type {
   SubscriptionRecord,
   SubscriptionStatus,
   SubscriptionTier,
+  UsageMeter,
 } from "@repo/contracts";
 import type { DbStore } from "@repo/db";
 import { z } from "zod";
 import {
   BILLING_PERIOD_MS,
+  calculateBillLine,
+  calculateCapAlertLevel,
   calculateSettledCredits,
+  convertMicroUsdToProviderCents,
   DAY_MS,
   DEFAULT_HOLD_TTL_MS,
   DEFAULT_MARGIN_MULTIPLIER,
+  formatUsdCents,
   getLaneReservationFloor,
   getTierDefinition,
   getUpgradeOptions,
   isLaneAllowedForTier,
   listTierDefinitions,
   listTopUpPacks,
+  MARKUP_PERCENT,
   type UpgradeOptions,
 } from "./catalog.ts";
 import { BillingError } from "./errors.ts";
@@ -99,6 +107,8 @@ export interface BillingSummaryView extends BillingSummaryResponse {
   readonly reservedCredits: number;
   readonly resetAt: number;
   readonly demoMode: boolean;
+  readonly receipts: readonly BillingReceiptLine[];
+  readonly usageTotals: BillingUsageTotals;
 }
 
 export interface EnsureAccountOptions {
@@ -114,6 +124,7 @@ export interface ReserveHoldOptions {
   readonly reservedCredits?: number;
   readonly ttlMs?: number;
   readonly skipDailyCap?: boolean;
+  readonly meter?: UsageMeter;
 }
 
 export interface ReserveHoldGranted {
@@ -126,6 +137,7 @@ export interface ReserveHoldGranted {
 
 export type ReserveHoldDeniedReason =
   | "INSUFFICIENT_CREDITS"
+  | "SPEND_CAP_REACHED"
   | "LANE_NOT_ALLOWED"
   | "DAILY_FRONTIER_CAP_REACHED"
   | "SUBSCRIPTION_INACTIVE";
@@ -150,6 +162,7 @@ export interface SettleHoldUsage {
   readonly modelId?: string | null;
   readonly model?: string | null;
   readonly marginMultiplier?: number;
+  readonly meter?: UsageMeter;
   readonly idempotencyKey?: string;
 }
 
@@ -163,6 +176,10 @@ export interface SettleHoldResult {
   readonly monthlyDebited: number;
   readonly topupDebited: number;
   readonly uncollectedCredits: number;
+  readonly providerCents: number;
+  readonly markupCents: number;
+  readonly totalCents: number;
+  readonly meter: UsageMeter;
   readonly ledgerEntries: readonly CreditLedgerEntry[];
   readonly summary: CreditSummary;
 }
@@ -234,6 +251,12 @@ export interface CreditMeteringEngine {
   releaseHold(holdId: string): ReleaseHoldResult;
   grantTopUpCredits(input: GrantTopUpInput): GrantTopUpResult;
   applySubscriptionChange(input: ApplySubscriptionChangeInput): ApplySubscriptionChangeResult;
+  getMonthlySpendCap(userId: string): number | null;
+  setMonthlySpendCap(
+    userId: string,
+    monthlyCapCents: number | null,
+    options?: BillingSummaryOptions,
+  ): BillingSummaryView;
   findUserIdByStripeIdentifiers(input: {
     readonly stripeCustomerId?: string | null;
     readonly stripeSubscriptionId?: string | null;
@@ -424,6 +447,134 @@ function getDailyFrontierBuildCount(db: DbStore, userId: string, now: number): n
   return Number(row?.count ?? 0);
 }
 
+function ensureSpendCapsTable(db: DbStore): void {
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS billing_spend_caps (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      monthly_cap_cents INTEGER,
+      updated_at INTEGER NOT NULL
+    )`,
+  );
+}
+
+function getMonthlySpendCapInTx(db: DbStore, userId: string): number | null {
+  const row = db.get<{ readonly monthly_cap_cents: number | null }>(
+    `SELECT monthly_cap_cents FROM billing_spend_caps WHERE user_id = ?`,
+    [userId],
+  );
+  if (!row || row.monthly_cap_cents === null || row.monthly_cap_cents === undefined) {
+    return null;
+  }
+  return Number(row.monthly_cap_cents);
+}
+
+function getPeriodSpendCents(db: DbStore, userId: string, periodStart: number): number {
+  const row = db.get<{ readonly total: number | null }>(
+    `SELECT COALESCE(SUM(ABS(credits_delta)), 0) AS total
+     FROM credit_ledger
+     WHERE user_id = ? AND entry_type = 'usage_debit' AND created_at >= ?`,
+    [userId, periodStart],
+  );
+  return Number(row?.total ?? 0);
+}
+
+function mapLedgerEntryToReceipt(entry: CreditLedgerEntry): BillingReceiptLine {
+  if (entry.entryType === "usage_debit") {
+    const totalCents = Math.abs(entry.creditsDelta);
+    const isOwn =
+      totalCents === 0 || (entry.provider !== null && entry.provider.toLowerCase().startsWith("byok"));
+    if (isOwn) {
+      return {
+        id: entry.id,
+        createdAt: entry.createdAt,
+        entryType: entry.entryType,
+        meter: "OwnInference",
+        label: "BYOK inference ($0)",
+        modelId: entry.modelId,
+        provider: entry.provider,
+        bucket: entry.bucket,
+        providerCents: 0,
+        markupCents: 0,
+        totalCents: 0,
+        creditsDelta: entry.creditsDelta,
+      };
+    }
+    const rawProvider =
+      entry.costMicroUsd > 0
+        ? convertMicroUsdToProviderCents(entry.costMicroUsd, "MeteredInference")
+        : Math.max(1, Math.ceil((totalCents * 100) / (100 + MARKUP_PERCENT)));
+    const line = calculateBillLine(rawProvider, "MeteredInference", totalCents);
+    const providerCents = line.totalCents === totalCents ? line.providerCents : Math.min(rawProvider, totalCents);
+    const markupCents = totalCents - providerCents;
+    return {
+      id: entry.id,
+      createdAt: entry.createdAt,
+      entryType: entry.entryType,
+      meter: "MeteredInference",
+      label: entry.modelId ? `AI usage · ${entry.modelId}` : "AI usage",
+      modelId: entry.modelId,
+      provider: entry.provider,
+      bucket: entry.bucket,
+      providerCents,
+      markupCents,
+      totalCents,
+      creditsDelta: entry.creditsDelta,
+    };
+  }
+  const label =
+    entry.entryType === "monthly_grant"
+      ? "Included monthly usage"
+      : entry.entryType === "topup_purchase"
+        ? "Prepaid wallet top-up"
+        : entry.entryType === "refund"
+          ? "Refund"
+          : "Plan adjustment";
+  return {
+    id: entry.id,
+    createdAt: entry.createdAt,
+    entryType: entry.entryType,
+    meter: "Building",
+    label,
+    modelId: entry.modelId,
+    provider: entry.provider,
+    bucket: entry.bucket,
+    providerCents: 0,
+    markupCents: 0,
+    totalCents: entry.creditsDelta,
+    creditsDelta: entry.creditsDelta,
+  };
+}
+
+function getPeriodUsageTotals(
+  db: DbStore,
+  userId: string,
+  periodStart: number,
+): BillingUsageTotals {
+  const rows = db.query<Record<string, unknown>>(
+    `SELECT id, user_id, workspace_id, entry_type, credits_delta, bucket,
+            provider, model_id, cost_microusd, idempotency_key, created_at
+     FROM credit_ledger
+     WHERE user_id = ? AND entry_type = 'usage_debit' AND created_at >= ?
+     ORDER BY created_at DESC, rowid DESC`,
+    [userId, periodStart],
+  );
+  let providerCents = 0;
+  let markupCents = 0;
+  let totalCents = 0;
+  let ownInferenceTurns = 0;
+  for (const row of rows) {
+    const receipt = mapLedgerEntryToReceipt(mapLedgerRow(row));
+    if (receipt.meter === "OwnInference") {
+      ownInferenceTurns += 1;
+    } else {
+      providerCents += receipt.providerCents;
+      markupCents += receipt.markupCents;
+      totalCents += receipt.totalCents;
+    }
+  }
+  return { providerCents, markupCents, totalCents, ownInferenceTurns };
+}
+
 function buildCreditSummary(
   ctx: MeteringContext,
   subscription: SubscriptionRecord,
@@ -438,6 +589,9 @@ function buildCreditSummary(
   const availableCredits = Math.max(0, totalRemaining - activeHoldsCredits);
   const demoActive = isDemo ?? ctx.defaultDemoMode;
   const billingMode: BillingMode = demoActive ? "demo_sandbox" : "stripe_live";
+  const monthlySpendCents = getPeriodSpendCents(ctx.db, subscription.userId, subscription.periodStart);
+  const monthlySpendCapCents = getMonthlySpendCapInTx(ctx.db, subscription.userId);
+  const capAlertLevel = calculateCapAlertLevel(monthlySpendCents, monthlySpendCapCents);
   return {
     tier: subscription.tier,
     status: subscription.status,
@@ -451,6 +605,15 @@ function buildCreditSummary(
     resetAt: balance.resetAt,
     billingMode,
     cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
+    includedUsageCents: balance.monthlyAllowance,
+    includedUsedCents: balance.monthlyUsed,
+    includedRemainingCents: monthlyRemaining,
+    walletBalanceCents: topupRemaining,
+    availableBalanceCents: availableCredits,
+    monthlySpendCents,
+    monthlySpendCapCents,
+    capAlertLevel,
+    markupPercent: MARKUP_PERCENT,
   };
 }
 
@@ -602,10 +765,11 @@ function reserveHoldInTx(
   const now = ctx.clock();
   const { subscription, balance } = ensureAccountInTx(ctx, userId);
   const summary = buildCreditSummary(ctx, subscription, balance, now);
-  const requiredCredits = Math.max(
-    1,
-    Math.ceil(holdOptions.reservedCredits ?? getLaneReservationFloor(lane)),
-  );
+  const meter: UsageMeter = holdOptions.meter ?? "MeteredInference";
+  const isOwnInference = meter === "OwnInference";
+  const requiredCredits = isOwnInference
+    ? 0
+    : Math.max(1, Math.ceil(holdOptions.reservedCredits ?? getLaneReservationFloor(lane)));
 
   if (subscription.status === "past_due") {
     return buildDeniedResult({
@@ -640,34 +804,52 @@ function reserveHoldInTx(
     });
   }
 
-  const tierDef = getTierDefinition(subscription.tier);
-  if (
-    !holdOptions.skipDailyCap &&
-    tierDef.dailyFrontierBuildCap !== null &&
-    lane === "frontier_code"
-  ) {
-    const dailyCount = getDailyFrontierBuildCount(ctx.db, userId, now);
-    if (dailyCount >= tierDef.dailyFrontierBuildCap) {
+  if (!isOwnInference) {
+    const tierDef = getTierDefinition(subscription.tier);
+    if (
+      !holdOptions.skipDailyCap &&
+      tierDef.dailyFrontierBuildCap !== null &&
+      lane === "frontier_code"
+    ) {
+      const dailyCount = getDailyFrontierBuildCount(ctx.db, userId, now);
+      if (dailyCount >= tierDef.dailyFrontierBuildCap) {
+        return buildDeniedResult({
+          reason: "DAILY_FRONTIER_CAP_REACHED",
+          message: `Free tier is limited to ${String(tierDef.dailyFrontierBuildCap)} frontier builds per day. Upgrade to Pro for unlimited frontier builds.`,
+          tier: subscription.tier,
+          requiredCredits,
+          availableCredits: summary.availableCredits,
+          requiredLane: lane,
+        });
+      }
+    }
+
+    const monthlySpendCapCents = summary.monthlySpendCapCents ?? null;
+    if (monthlySpendCapCents !== null) {
+      const monthlySpendCents = summary.monthlySpendCents ?? 0;
+      const capRemaining = Math.max(0, monthlySpendCapCents - monthlySpendCents - summary.activeHoldsCredits);
+      if (monthlySpendCents >= monthlySpendCapCents || capRemaining < requiredCredits) {
+        return buildDeniedResult({
+          reason: "SPEND_CAP_REACHED",
+          message: `Hard monthly spend cap (${formatUsdCents(monthlySpendCapCents)}) reached. Raise your spend cap in Billing to continue.`,
+          tier: subscription.tier,
+          requiredCredits,
+          availableCredits: capRemaining,
+          requiredLane: lane,
+        });
+      }
+    }
+
+    if (summary.availableCredits < requiredCredits) {
       return buildDeniedResult({
-        reason: "DAILY_FRONTIER_CAP_REACHED",
-        message: `Free tier is limited to ${String(tierDef.dailyFrontierBuildCap)} frontier builds per day. Upgrade to Pro for unlimited frontier builds.`,
+        reason: "INSUFFICIENT_CREDITS",
+        message: `Insufficient usage balance: ${formatUsdCents(requiredCredits)} required, ${formatUsdCents(summary.availableCredits)} available.`,
         tier: subscription.tier,
         requiredCredits,
         availableCredits: summary.availableCredits,
         requiredLane: lane,
       });
     }
-  }
-
-  if (summary.availableCredits < requiredCredits) {
-    return buildDeniedResult({
-      reason: "INSUFFICIENT_CREDITS",
-      message: `Insufficient credits: ${String(requiredCredits)} required, ${String(summary.availableCredits)} available.`,
-      tier: subscription.tier,
-      requiredCredits,
-      availableCredits: summary.availableCredits,
-      requiredLane: lane,
-    });
   }
 
   const ttlMs = Math.max(1_000, holdOptions.ttlMs ?? ctx.defaultHoldTtlMs);
@@ -697,21 +879,6 @@ function buildAlreadySettledResult(
 ): SettleHoldResult {
   const { subscription, balance } = ensureAccountInTx(ctx, hold.userId);
   const summary = buildCreditSummary(ctx, subscription, balance, now);
-  if (hold.reservedCredits === 0) {
-    return {
-      settled: false,
-      alreadyReleased: true,
-      idempotentReplay: true,
-      holdId: hold.id,
-      creditsCharged: 0,
-      requestedCredits: 0,
-      monthlyDebited: 0,
-      topupDebited: 0,
-      uncollectedCredits: 0,
-      ledgerEntries: [],
-      summary,
-    };
-  }
   const existingRows = ctx.db.query<Record<string, unknown>>(
     `SELECT id, user_id, workspace_id, entry_type, credits_delta, bucket,
             provider, model_id, cost_microusd, idempotency_key, created_at
@@ -729,6 +896,26 @@ function buildAlreadySettledResult(
     ],
   );
   const existingEntries = existingRows.map((row) => mapLedgerRow(row));
+  if (hold.reservedCredits === 0 && existingEntries.length === 0) {
+    return {
+      settled: false,
+      alreadyReleased: true,
+      idempotentReplay: true,
+      holdId: hold.id,
+      creditsCharged: 0,
+      requestedCredits: 0,
+      monthlyDebited: 0,
+      topupDebited: 0,
+      uncollectedCredits: 0,
+      providerCents: 0,
+      markupCents: 0,
+      totalCents: 0,
+      meter: "MeteredInference",
+      ledgerEntries: [],
+      summary,
+    };
+  }
+  const receipts = existingEntries.map((entry) => mapLedgerEntryToReceipt(entry));
   const monthlyDebited = existingEntries
     .filter((entry) => entry.bucket === "monthly")
     .reduce((sum, entry) => sum + Math.abs(entry.creditsDelta), 0);
@@ -736,6 +923,9 @@ function buildAlreadySettledResult(
     .filter((entry) => entry.bucket === "topup")
     .reduce((sum, entry) => sum + Math.abs(entry.creditsDelta), 0);
   const creditsCharged = monthlyDebited + topupDebited;
+  const providerCents = receipts.reduce((sum, receipt) => sum + receipt.providerCents, 0);
+  const markupCents = receipts.reduce((sum, receipt) => sum + receipt.markupCents, 0);
+  const meter: UsageMeter = receipts[0]?.meter ?? "MeteredInference";
   return {
     settled: true,
     alreadyReleased: false,
@@ -746,6 +936,10 @@ function buildAlreadySettledResult(
     monthlyDebited,
     topupDebited,
     uncollectedCredits: 0,
+    providerCents,
+    markupCents,
+    totalCents: creditsCharged,
+    meter,
     ledgerEntries: existingEntries,
     summary,
   };
@@ -846,15 +1040,79 @@ function settleHoldInTx(
   }
 
   const { subscription, balance } = ensureAccountInTx(ctx, hold.userId);
+  const meter: UsageMeter = usage.meter ?? "MeteredInference";
+
+  if (meter === "OwnInference") {
+    ctx.db.run(`UPDATE credit_holds SET settled_at = ? WHERE id = ? AND settled_at IS NULL`, [
+      now,
+      hold.id,
+    ]);
+    const ownProvider = usage.provider
+      ? usage.provider.toLowerCase().startsWith("byok")
+        ? usage.provider
+        : `byok:${usage.provider}`
+      : "byok";
+    const ownEntry = insertLedgerRow(ctx.db, {
+      userId: hold.userId,
+      workspaceId: hold.workspaceId,
+      entryType: "usage_debit",
+      creditsDelta: 0,
+      bucket: "monthly",
+      provider: ownProvider,
+      modelId: usage.modelId ?? usage.model ?? null,
+      costMicroUsd: 0,
+      idempotencyKey: baseKey,
+      createdAt: now,
+    });
+    return {
+      settled: true,
+      alreadyReleased: false,
+      idempotentReplay: false,
+      holdId: hold.id,
+      creditsCharged: 0,
+      requestedCredits: 0,
+      monthlyDebited: 0,
+      topupDebited: 0,
+      uncollectedCredits: 0,
+      providerCents: 0,
+      markupCents: 0,
+      totalCents: 0,
+      meter: "OwnInference",
+      ledgerEntries: ownEntry ? [ownEntry] : [],
+      summary: buildCreditSummary(ctx, subscription, balance, now),
+    };
+  }
+
   const marginMultiplier = usage.marginMultiplier ?? ctx.defaultMarginMultiplier;
-  const requestedCredits = calculateSettledCredits(usage.exactCostMicroUsd, marginMultiplier);
+  const requestedCredits = calculateSettledCredits(usage.exactCostMicroUsd, marginMultiplier, meter);
   const monthlyRemaining = Math.max(0, balance.monthlyAllowance - balance.monthlyUsed);
   const topupRemaining = Math.max(0, balance.topupRemaining);
+  const walletCapacity = monthlyRemaining + topupRemaining;
+  const monthlySpendCapCents = getMonthlySpendCapInTx(ctx.db, hold.userId);
+  const periodSpendCents =
+    monthlySpendCapCents !== null
+      ? getPeriodSpendCents(ctx.db, hold.userId, subscription.periodStart)
+      : 0;
+  const effectiveCapacity =
+    monthlySpendCapCents !== null
+      ? Math.min(walletCapacity, Math.max(0, monthlySpendCapCents - periodSpendCents))
+      : walletCapacity;
 
-  const monthlyDebited = Math.min(requestedCredits, monthlyRemaining);
-  const topupDebited = Math.min(requestedCredits - monthlyDebited, topupRemaining);
-  const creditsCharged = monthlyDebited + topupDebited;
-  const uncollectedCredits = requestedCredits - creditsCharged;
+  const rawProviderCents =
+    usage.exactCostMicroUsd > 0 ? convertMicroUsdToProviderCents(usage.exactCostMicroUsd, meter) : 1;
+  const usesDefaultMarkup = Math.abs(marginMultiplier - DEFAULT_MARGIN_MULTIPLIER) < 1e-9;
+  const line = usesDefaultMarkup
+    ? calculateBillLine(rawProviderCents, meter, effectiveCapacity)
+    : (() => {
+        const taken = Math.min(requestedCredits, effectiveCapacity);
+        const toProvider = Math.min(rawProviderCents, taken);
+        return { providerCents: toProvider, markupCents: taken - toProvider, totalCents: taken };
+      })();
+
+  const creditsCharged = line.totalCents;
+  const monthlyDebited = Math.min(creditsCharged, monthlyRemaining);
+  const topupDebited = creditsCharged - monthlyDebited;
+  const uncollectedCredits = Math.max(0, requestedCredits - creditsCharged);
 
   const nextMonthlyUsed = balance.monthlyUsed + monthlyDebited;
   const nextTopupRemaining = balance.topupRemaining - topupDebited;
@@ -898,6 +1156,10 @@ function settleHoldInTx(
     monthlyDebited,
     topupDebited,
     uncollectedCredits,
+    providerCents: line.providerCents,
+    markupCents: line.markupCents,
+    totalCents: line.totalCents,
+    meter,
     ledgerEntries,
     summary: buildCreditSummary(ctx, subscription, updatedBalance, now),
   };
@@ -1094,12 +1356,47 @@ export function createCreditMeteringEngine(
   db: DbStore,
   options: CreditMeteringOptions = {},
 ): CreditMeteringEngine {
+  ensureSpendCapsTable(db);
   const ctx: MeteringContext = {
     db,
     clock: options.now ?? (() => Date.now()),
     defaultHoldTtlMs: options.holdTtlMs ?? DEFAULT_HOLD_TTL_MS,
     defaultMarginMultiplier: options.marginMultiplier ?? DEFAULT_MARGIN_MULTIPLIER,
     defaultDemoMode: options.defaultDemoMode ?? false,
+  };
+
+  const buildBillingSummaryViewInTx = (
+    userId: string,
+    summaryOptions: BillingSummaryOptions = {},
+  ): BillingSummaryView => {
+    const { subscription, balance } = ensureAccountInTx(ctx, userId);
+    const summary = buildCreditSummary(
+      ctx,
+      subscription,
+      balance,
+      ctx.clock(),
+      summaryOptions.isDemo,
+    );
+    const ledger = getRecentLedger(db, userId, summaryOptions.ledgerLimit ?? 25);
+    const receipts = ledger.map((entry) => mapLedgerEntryToReceipt(entry));
+    const usageTotals = getPeriodUsageTotals(db, userId, subscription.periodStart);
+    return {
+      summary,
+      subscription,
+      ledger,
+      receipts,
+      usageTotals,
+      plans: listTierDefinitions(),
+      topUpPacks: listTopUpPacks(),
+      tier: summary.tier,
+      status: summary.status,
+      monthlyRemaining: summary.monthlyRemaining,
+      topupRemaining: summary.topupRemaining,
+      totalAvailable: summary.availableCredits,
+      reservedCredits: summary.activeHoldsCredits,
+      resetAt: summary.resetAt,
+      demoMode: summary.billingMode === "demo_sandbox",
+    };
   };
 
   return {
@@ -1116,31 +1413,24 @@ export function createCreditMeteringEngine(
       });
     },
     getBillingSummary(userId, summaryOptions = {}) {
+      return db.transaction(() => buildBillingSummaryViewInTx(userId, summaryOptions));
+    },
+    getMonthlySpendCap(userId) {
+      return getMonthlySpendCapInTx(db, userId);
+    },
+    setMonthlySpendCap(userId, monthlyCapCents, summaryOptions = {}) {
       return db.transaction(() => {
-        const { subscription, balance } = ensureAccountInTx(ctx, userId);
-        const summary = buildCreditSummary(
-          ctx,
-          subscription,
-          balance,
-          ctx.clock(),
-          summaryOptions.isDemo,
+        ensureAccountInTx(ctx, userId);
+        const now = ctx.clock();
+        const normalized =
+          monthlyCapCents === null ? null : Math.max(0, Math.floor(monthlyCapCents));
+        db.run(
+          `INSERT INTO billing_spend_caps (user_id, monthly_cap_cents, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(user_id) DO UPDATE SET monthly_cap_cents = excluded.monthly_cap_cents, updated_at = excluded.updated_at`,
+          [userId, normalized, now],
         );
-        const ledger = getRecentLedger(db, userId, summaryOptions.ledgerLimit ?? 25);
-        return {
-          summary,
-          subscription,
-          ledger,
-          plans: listTierDefinitions(),
-          topUpPacks: listTopUpPacks(),
-          tier: summary.tier,
-          status: summary.status,
-          monthlyRemaining: summary.monthlyRemaining,
-          topupRemaining: summary.topupRemaining,
-          totalAvailable: summary.availableCredits,
-          reservedCredits: summary.activeHoldsCredits,
-          resetAt: summary.resetAt,
-          demoMode: summary.billingMode === "demo_sandbox",
-        };
+        return buildBillingSummaryViewInTx(userId, summaryOptions);
       });
     },
     reserveHold(userId, workspaceId, lane, holdOptions = {}) {

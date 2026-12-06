@@ -77,6 +77,8 @@ export interface DoctorCloudReport {
       readonly priceProMonthly: boolean;
       readonly priceScaleMonthly: boolean;
       readonly priceTopup1000: boolean;
+      readonly priceTopup2500: boolean;
+      readonly priceTopup10000: boolean;
       readonly priceTopup5000: boolean;
       readonly liveReady: boolean;
     };
@@ -447,8 +449,11 @@ export async function runDoctorCloudWithOptions(
   const stripeWebhook = hasValue(values, "STRIPE_WEBHOOK_SECRET");
   const pricePro = hasValue(values, "STRIPE_PRICE_PRO_MONTHLY") || hasValue(values, "STRIPE_PRICE_PRO");
   const priceScale = hasValue(values, "STRIPE_PRICE_SCALE_MONTHLY") || hasValue(values, "STRIPE_PRICE_SCALE");
-  const priceTopup1000 = hasValue(values, "STRIPE_PRICE_TOPUP_1000");
+  const priceTopup1000 = hasValue(values, "STRIPE_PRICE_TOPUP_1000") || hasValue(values, "STRIPE_PRICE_TOPUP_10");
+  const priceTopup2500 = hasValue(values, "STRIPE_PRICE_TOPUP_2500") || hasValue(values, "STRIPE_PRICE_TOPUP_25");
+  const priceTopup10000 = hasValue(values, "STRIPE_PRICE_TOPUP_10000") || hasValue(values, "STRIPE_PRICE_TOPUP_100");
   const priceTopup5000 = hasValue(values, "STRIPE_PRICE_TOPUP_5000");
+  const topupsReady = priceTopup1000 && ((priceTopup2500 && priceTopup10000) || priceTopup5000);
 
   const envSummary: DoctorCloudReport["env"] = {
     loadedFiles,
@@ -473,8 +478,10 @@ export async function runDoctorCloudWithOptions(
       priceProMonthly: pricePro,
       priceScaleMonthly: priceScale,
       priceTopup1000,
+      priceTopup2500,
+      priceTopup10000,
       priceTopup5000,
-      liveReady: stripeKey && stripeWebhook && pricePro && priceScale && priceTopup1000 && priceTopup5000,
+      liveReady: stripeKey && stripeWebhook && pricePro && priceScale && topupsReady,
     },
     appUrls: {
       appBaseUrl: hasValue(values, "APP_BASE_URL"),

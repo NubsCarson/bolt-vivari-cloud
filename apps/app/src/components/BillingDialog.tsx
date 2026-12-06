@@ -1,10 +1,19 @@
-import { Check, Cpu, CreditCard, ExternalLink, Sparkles, Zap } from "lucide-react";
-import { TIER_DEFINITIONS, TOP_UP_PACKS, type SubscriptionTier } from "@repo/contracts";
+import { useState } from "react";
+import { Check, Cpu, CreditCard, ExternalLink, Shield, Sparkles, Wallet } from "lucide-react";
+import {
+  MARKUP_PERCENT,
+  TIER_DEFINITIONS,
+  TOP_UP_PACKS,
+  type BillingReceiptLine,
+  type CreditLedgerEntry,
+  type SubscriptionTier,
+} from "@repo/contracts";
 import {
   Alert,
   Badge,
   Button,
   Card,
+  Input,
   NativeDialog,
   Progress,
   Separator,
@@ -23,42 +32,290 @@ export interface BillingDialogProps {
 
 const ORDERED_TIERS: readonly SubscriptionTier[] = ["free", "pro", "scale"];
 
-function formatDollars(cents: number): string {
+const SPEND_CAP_PRESETS_CENTS: readonly (number | null)[] = [null, 2000, 5000, 10000];
+
+function formatWholeDollars(cents: number): string {
   return `$${(cents / 100).toFixed(0)}`;
 }
 
-function PlansCreditsPanel({ snapshot, store }: BillingDialogProps) {
+function formatUsdCents(cents: number): string {
+  const sign = cents < 0 ? "-" : "";
+  return `${sign}$${(Math.abs(cents) / 100).toFixed(2)}`;
+}
+
+function deriveReceiptFromLedger(entry: CreditLedgerEntry): BillingReceiptLine {
+  if (entry.entryType === "usage_debit") {
+    const totalCents = Math.abs(entry.creditsDelta);
+    const isOwn = totalCents === 0 || (entry.provider?.toLowerCase().startsWith("byok") ?? false);
+    if (isOwn) {
+      return {
+        id: entry.id,
+        createdAt: entry.createdAt,
+        entryType: entry.entryType,
+        meter: "OwnInference",
+        label: "BYOK inference ($0)",
+        modelId: entry.modelId,
+        provider: entry.provider,
+        bucket: entry.bucket,
+        providerCents: 0,
+        markupCents: 0,
+        totalCents: 0,
+        creditsDelta: entry.creditsDelta,
+      };
+    }
+    const rawProvider =
+      entry.costMicroUsd > 0
+        ? Math.max(1, Math.floor(entry.costMicroUsd / 10_000))
+        : Math.max(1, Math.ceil((totalCents * 100) / (100 + MARKUP_PERCENT)));
+    const providerCents = Math.min(rawProvider, totalCents);
+    const markupCents = totalCents - providerCents;
+    return {
+      id: entry.id,
+      createdAt: entry.createdAt,
+      entryType: entry.entryType,
+      meter: "MeteredInference",
+      label: entry.modelId ? `AI usage · ${entry.modelId}` : "AI usage",
+      modelId: entry.modelId,
+      provider: entry.provider,
+      bucket: entry.bucket,
+      providerCents,
+      markupCents,
+      totalCents,
+      creditsDelta: entry.creditsDelta,
+    };
+  }
+  return {
+    id: entry.id,
+    createdAt: entry.createdAt,
+    entryType: entry.entryType,
+    meter: "Building",
+    label:
+      entry.entryType === "monthly_grant"
+        ? "Included monthly usage"
+        : entry.entryType === "topup_purchase"
+          ? "Prepaid wallet top-up"
+          : entry.entryType,
+    modelId: entry.modelId,
+    provider: entry.provider,
+    bucket: entry.bucket,
+    providerCents: 0,
+    markupCents: 0,
+    totalCents: entry.creditsDelta,
+    creditsDelta: entry.creditsDelta,
+  };
+}
+
+function SpendCapControl({
+  monthlySpendCents,
+  monthlySpendCapCents,
+  capAlertLevel,
+  busy,
+  onSaveCap,
+}: {
+  readonly monthlySpendCents: number;
+  readonly monthlySpendCapCents: number | null;
+  readonly capAlertLevel: 0 | 50 | 80 | 100;
+  readonly busy: boolean;
+  readonly onSaveCap: (cents: number | null) => void;
+}) {
+  const [customDollars, setCustomDollars] = useState(
+    monthlySpendCapCents !== null ? String(Math.round(monthlySpendCapCents / 100)) : "",
+  );
+
+  const handleCustomSubmit = () => {
+    const trimmed = customDollars.trim();
+    if (!trimmed) {
+      onSaveCap(null);
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed < 0) return;
+    onSaveCap(Math.round(parsed * 100));
+  };
+
+  return (
+    <div className="flex flex-col gap-2.5 rounded-lg border border-border bg-muted/30 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Shield className="size-3.5 text-muted-foreground" aria-hidden="true" />
+          <span className="text-xs font-medium text-foreground">Hard Monthly Spend Cap</span>
+          {capAlertLevel >= 80 && (
+            <Badge variant={capAlertLevel === 100 ? "destructive" : "warn"}>
+              {capAlertLevel}% of cap
+            </Badge>
+          )}
+          {capAlertLevel === 50 && <Badge variant="info">50% of cap</Badge>}
+        </div>
+        <span className="font-mono text-xs text-muted-foreground tabular-nums">
+          Spent {formatUsdCents(monthlySpendCents)} /{" "}
+          {monthlySpendCapCents === null ? "No cap" : formatUsdCents(monthlySpendCapCents)}
+        </span>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {SPEND_CAP_PRESETS_CENTS.map((preset) => {
+            const active = monthlySpendCapCents === preset;
+            return (
+              <Button
+                key={preset === null ? "off" : String(preset)}
+                variant={active ? "primary" : "outline"}
+                size="sm"
+                disabled={busy}
+                onClick={() => {
+                  setCustomDollars(preset === null ? "" : String(preset / 100));
+                  onSaveCap(preset);
+                }}
+                className="h-7 px-2.5 font-mono text-xs"
+              >
+                {preset === null ? "Off" : formatWholeDollars(preset)}
+              </Button>
+            );
+          })}
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <Input
+            type="number"
+            min="0"
+            step="1"
+            aria-label="Custom monthly spend cap in USD"
+            placeholder="Custom $"
+            value={customDollars}
+            onChange={(event) => setCustomDollars(event.target.value)}
+            className="h-7 w-24 font-mono text-xs tabular-nums"
+          />
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            onClick={handleCustomSubmit}
+            className="h-7 px-2.5 text-xs"
+          >
+            Set Cap
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function UsageReceiptsSection({
+  receipts,
+  providerTotalCents,
+  markupTotalCents,
+  totalPayCents,
+}: {
+  readonly receipts: readonly BillingReceiptLine[];
+  readonly providerTotalCents: number;
+  readonly markupTotalCents: number;
+  readonly totalPayCents: number;
+}) {
+  if (receipts.length === 0) return null;
+
+  return (
+    <section className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold text-foreground">Usage &amp; Receipts</h2>
+        <span className="font-mono text-xs text-muted-foreground tabular-nums">
+          Provider {formatUsdCents(providerTotalCents)} + {MARKUP_PERCENT}% Markup{" "}
+          {formatUsdCents(markupTotalCents)} = You pay {formatUsdCents(totalPayCents)}
+        </span>
+      </div>
+      <div className="overflow-x-auto rounded-lg border border-border">
+        <table className="w-full text-left text-xs">
+          <caption className="sr-only">Dollars-only usage receipts showing provider cost, 20% markup, and total paid</caption>
+          <thead className="border-b border-border bg-muted/60 text-muted-foreground">
+            <tr>
+              <th scope="col" className="px-3 py-2 font-medium">Item</th>
+              <th scope="col" className="px-3 py-2 font-medium">Meter</th>
+              <th scope="col" className="px-3 py-2 text-right font-medium">Provider</th>
+              <th scope="col" className="px-3 py-2 text-right font-medium">20% Markup</th>
+              <th scope="col" className="px-3 py-2 text-right font-medium">You pay</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {receipts.slice(0, 8).map((line) => (
+              <tr key={line.id}>
+                <td className="px-3 py-2 font-medium text-foreground">
+                  <span className="block truncate">{line.label}</span>
+                </td>
+                <td className="px-3 py-2 font-mono text-muted-foreground">
+                  {line.meter === "OwnInference" ? "BYOK ($0)" : line.entryType === "usage_debit" ? "Metered" : line.bucket}
+                </td>
+                <td className="px-3 py-2 text-right font-mono text-muted-foreground tabular-nums">
+                  {line.entryType === "usage_debit" ? formatUsdCents(line.providerCents) : "—"}
+                </td>
+                <td className="px-3 py-2 text-right font-mono text-muted-foreground tabular-nums">
+                  {line.entryType === "usage_debit" ? formatUsdCents(line.markupCents) : "—"}
+                </td>
+                <td className="px-3 py-2 text-right font-mono font-medium text-foreground tabular-nums">
+                  {line.entryType === "usage_debit"
+                    ? formatUsdCents(line.totalCents)
+                    : `+${formatUsdCents(Math.abs(line.totalCents))}`}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
   const billing = snapshot.billing;
   const summary = billing?.summary ?? snapshot.auth.billing;
   const quotaBlocked = snapshot.quotaBlocked;
   const currentTier = summary?.tier ?? "free";
-  const monthlyAllowance = summary?.monthlyAllowance ?? 150;
-  const monthlyRemaining = summary?.monthlyRemaining ?? 150;
-  const topupRemaining = summary?.topupRemaining ?? 0;
+  const includedAllowanceCents = summary?.includedUsageCents ?? summary?.monthlyAllowance ?? 150;
+  const includedRemainingCents = summary?.includedRemainingCents ?? summary?.monthlyRemaining ?? 150;
+  const walletBalanceCents = summary?.walletBalanceCents ?? summary?.topupRemaining ?? 0;
+  const monthlySpendCents = summary?.monthlySpendCents ?? summary?.monthlyUsed ?? 0;
+  const monthlySpendCapCents = summary?.monthlySpendCapCents ?? null;
+  const capAlertLevel = summary?.capAlertLevel ?? 0;
+  const receipts =
+    billing?.receipts ??
+    (billing?.ledger ? billing.ledger.map((entry) => deriveReceiptFromLedger(entry)) : []);
+  const usageTotals = billing?.usageTotals ?? {
+    providerCents: receipts
+      .filter((item) => item.entryType === "usage_debit")
+      .reduce((sum, item) => sum + item.providerCents, 0),
+    markupCents: receipts
+      .filter((item) => item.entryType === "usage_debit")
+      .reduce((sum, item) => sum + item.markupCents, 0),
+    totalCents: receipts
+      .filter((item) => item.entryType === "usage_debit")
+      .reduce((sum, item) => sum + item.totalCents, 0),
+    ownInferenceTurns: receipts.filter((item) => item.meter === "OwnInference").length,
+  };
 
   return (
     <div className="flex flex-col gap-5">
       {quotaBlocked && (
         <Alert variant="warn">
           <div className="flex flex-col gap-1">
-            <p className="font-semibold">Out of Build Credits</p>
+            <p className="font-semibold">Usage Limit Reached</p>
             <p className="text-xs">
-              {quotaBlocked.message} (Required: {quotaBlocked.requiredCredits} cr · Available:{" "}
-              {quotaBlocked.availableCredits} cr). Upgrade your plan or add a rollover credit pack below
-              to continue right away.
+              {quotaBlocked.message} (Required: {formatUsdCents(quotaBlocked.requiredCredits)} ·
+              Available: {formatUsdCents(quotaBlocked.availableCredits)}). Upgrade your plan, raise
+              your spend cap, or top up your prepaid wallet below to continue.
             </p>
           </div>
         </Alert>
       )}
 
       {summary && (
-        <Card className="gap-3 p-4">
+        <Card className="gap-3.5 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Badge variant="default">{currentTier.toUpperCase()}</Badge>
               <Badge variant={summary.billingMode === "demo_sandbox" ? "info" : "ok"}>
                 {summary.billingMode === "demo_sandbox" ? "Demo Sandbox Billing" : "Stripe Live"}
               </Badge>
+              <span className="font-mono text-xs text-muted-foreground">
+                Provider + {MARKUP_PERCENT}% floor markup
+              </span>
             </div>
             <Button
               variant="outline"
@@ -70,27 +327,36 @@ function PlansCreditsPanel({ snapshot, store }: BillingDialogProps) {
               <ExternalLink className="size-3.5" aria-hidden="true" />
             </Button>
           </div>
+
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
               <div className="flex justify-between text-xs">
-                <span className="text-muted-foreground">Monthly Credits</span>
-                <span className="font-medium tabular-nums">
-                  {monthlyRemaining.toLocaleString()} / {monthlyAllowance.toLocaleString()} cr
+                <span className="text-muted-foreground">Included Monthly Usage</span>
+                <span className="font-mono font-medium tabular-nums">
+                  {formatUsdCents(includedRemainingCents)} / {formatUsdCents(includedAllowanceCents)}
                 </span>
               </div>
               <Progress
-                value={monthlyRemaining}
-                max={Math.max(1, monthlyAllowance)}
-                aria-label="Monthly credits remaining"
+                value={includedRemainingCents}
+                max={Math.max(1, includedAllowanceCents)}
+                aria-label="Included monthly usage remaining"
               />
             </div>
-            <div className="flex flex-col justify-between rounded-lg border border-border bg-muted/50 px-3 py-2">
-              <span className="text-xs text-muted-foreground">Non-Expiring Top-Up Rollover</span>
-              <span className="text-lg font-semibold tabular-nums">
-                {topupRemaining.toLocaleString()} cr
+            <div className="flex flex-col justify-between rounded-lg border border-border bg-muted/40 px-3 py-2">
+              <span className="text-xs text-muted-foreground">Prepaid Wallet Balance (Rollover)</span>
+              <span className="font-mono text-lg font-semibold tabular-nums">
+                {formatUsdCents(walletBalanceCents)}
               </span>
             </div>
           </div>
+
+          <SpendCapControl
+            monthlySpendCents={monthlySpendCents}
+            monthlySpendCapCents={monthlySpendCapCents}
+            capAlertLevel={capAlertLevel}
+            busy={snapshot.busyBilling}
+            onSaveCap={(cents) => void store.setMonthlySpendCap(cents)}
+          />
         </Card>
       )}
 
@@ -98,6 +364,7 @@ function PlansCreditsPanel({ snapshot, store }: BillingDialogProps) {
         {ORDERED_TIERS.map((tierId) => {
           const def = TIER_DEFINITIONS[tierId];
           const isCurrent = currentTier === tierId;
+          const includedCents = def.includedUsageCents ?? def.monthlyCredits;
           return (
             <Card key={tierId} className="justify-between gap-4 p-4">
               <div className="flex flex-col gap-2">
@@ -105,21 +372,25 @@ function PlansCreditsPanel({ snapshot, store }: BillingDialogProps) {
                   <h2 className="text-sm font-semibold text-foreground">{def.displayName}</h2>
                   {isCurrent && <Badge variant="ok">Current</Badge>}
                 </div>
-                <p className="text-2xl font-semibold tabular-nums">
-                  {formatDollars(def.priceMonthlyUsdCents)}
-                  <span className="text-xs font-normal text-muted-foreground">/mo</span>
+                <p className="font-mono text-2xl font-semibold tabular-nums">
+                  {formatWholeDollars(def.priceMonthlyUsdCents)}
+                  <span className="font-sans text-xs font-normal text-muted-foreground">/mo</span>
                 </p>
                 <ul className="flex flex-col gap-1.5 text-xs text-muted-foreground">
                   <li className="flex items-center gap-1.5">
-                    <Check className="size-3.5 text-ok" aria-hidden="true" />
-                    <span>{def.monthlyCredits.toLocaleString()} monthly Build Credits</span>
+                    <Check className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
+                    <span>
+                      {tierId === "free"
+                        ? "Browser sandbox ($0) + $1.50 starter usage"
+                        : `Includes ${formatUsdCents(includedCents)} real AI & cloud usage`}
+                    </span>
                   </li>
                   <li className="flex items-center gap-1.5">
-                    <Check className="size-3.5 text-ok" aria-hidden="true" />
+                    <Check className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
                     <span>Up to {def.maxWorkspaces} workspaces</span>
                   </li>
                   <li className="flex items-center gap-1.5">
-                    <Check className="size-3.5 text-ok" aria-hidden="true" />
+                    <Check className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
                     <span>
                       {def.allowedLanes.includes("reasoning")
                         ? "Fast + Frontier Code + Reasoning lane"
@@ -127,7 +398,7 @@ function PlansCreditsPanel({ snapshot, store }: BillingDialogProps) {
                     </span>
                   </li>
                   <li className="flex items-center gap-1.5">
-                    <Check className="size-3.5 text-ok" aria-hidden="true" />
+                    <Check className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
                     <span>
                       {def.allowCloudDeploy
                         ? "1-click VibeCloud, Supabase & Vercel deploy"
@@ -136,8 +407,8 @@ function PlansCreditsPanel({ snapshot, store }: BillingDialogProps) {
                   </li>
                   {def.allowByok && (
                     <li className="flex items-center gap-1.5">
-                      <Sparkles className="size-3.5 text-primary" aria-hidden="true" />
-                      <span>Encrypted BYOK &amp; Team Seats</span>
+                      <Sparkles className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
+                      <span>$0 BYOK inference &amp; Custom Domains</span>
                     </li>
                   )}
                 </ul>
@@ -170,64 +441,44 @@ function PlansCreditsPanel({ snapshot, store }: BillingDialogProps) {
       <Separator />
 
       <section className="flex flex-col gap-2.5">
-        <h2 className="text-sm font-semibold text-foreground">One-Time Credit Top-Up Packs</h2>
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-sm font-semibold text-foreground">Prepaid Wallet Top-Ups</h2>
+          <span className="text-xs text-muted-foreground">
+            Non-expiring rollover · Billed at provider cost + {MARKUP_PERCENT}% floor markup
+          </span>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-3">
           {TOP_UP_PACKS.map((pack) => (
-            <Card key={pack.id} className="flex-row items-center justify-between gap-3 p-3.5">
+            <Card key={pack.id} className="justify-between gap-3 p-3.5">
               <div className="flex flex-col gap-0.5">
                 <div className="flex items-center gap-1.5">
-                  <Zap className="size-3.5 text-primary" aria-hidden="true" />
-                  <span className="text-sm font-medium text-foreground">{pack.name}</span>
+                  <Wallet className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                  <span className="font-mono text-sm font-semibold text-foreground tabular-nums">
+                    {formatWholeDollars(pack.priceUsdCents)}
+                  </span>
                 </div>
-                <span className="text-xs text-muted-foreground">
-                  Non-expiring rollover · {formatDollars(pack.priceUsdCents)} one-time
-                </span>
+                <span className="text-xs text-muted-foreground">{pack.name}</span>
               </div>
               <Button
                 variant="outline"
                 size="sm"
                 loading={snapshot.busyBilling}
                 onClick={() => void store.checkoutTopUp(pack.id)}
+                className="w-full"
               >
-                Buy {formatDollars(pack.priceUsdCents)}
+                Add {formatWholeDollars(pack.priceUsdCents)}
               </Button>
             </Card>
           ))}
         </div>
       </section>
 
-      {billing && billing.ledger.length > 0 && (
-        <section className="flex flex-col gap-2">
-          <h2 className="text-sm font-semibold text-foreground">Recent Credit Ledger</h2>
-          <div className="overflow-x-auto rounded-lg border border-border">
-            <table className="w-full text-left text-xs">
-              <caption className="sr-only">Recent build credit transactions</caption>
-              <thead className="border-b border-border bg-muted/60 text-muted-foreground">
-                <tr>
-                  <th scope="col" className="px-3 py-2 font-medium">Event</th>
-                  <th scope="col" className="px-3 py-2 font-medium">Model</th>
-                  <th scope="col" className="px-3 py-2 font-medium">Bucket</th>
-                  <th scope="col" className="px-3 py-2 text-right font-medium">Credits</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {billing.ledger.slice(0, 8).map((entry) => (
-                  <tr key={entry.id}>
-                    <td className="px-3 py-2 font-medium text-foreground">{entry.entryType}</td>
-                    <td className="px-3 py-2 font-mono text-muted-foreground">
-                      {entry.modelId ?? "—"}
-                    </td>
-                    <td className="px-3 py-2 text-muted-foreground">{entry.bucket}</td>
-                    <td className="px-3 py-2 text-right font-medium tabular-nums">
-                      {entry.creditsDelta > 0 ? `+${entry.creditsDelta}` : entry.creditsDelta}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
+      <UsageReceiptsSection
+        receipts={receipts}
+        providerTotalCents={usageTotals.providerCents}
+        markupTotalCents={usageTotals.markupCents}
+        totalPayCents={usageTotals.totalCents}
+      />
     </div>
   );
 }
@@ -239,15 +490,15 @@ export function BillingDialog({ snapshot, store }: BillingDialogProps) {
     <NativeDialog
       open={open}
       onOpenChange={(next) => store.openModal(next ? "billing" : null)}
-      title="vibecel Plans, Credits & Cloud Models"
-      description="Hosted frontier cloud models with margin-safe credit metering, VibeCloud dollars-only hosting, rollover top-ups, and optional encrypted BYOK."
+      title="vibecel Plans, Dollars-Only Billing & Models"
+      description="Transparent provider cost + 20% floor markup, prepaid rollover wallet, hard monthly spend caps, and $0 BYOK on Scale."
       className="w-[min(94vw,54rem)]"
     >
       <Tabs defaultValue="plans" className="flex flex-col gap-4">
         <TabsList className="w-fit">
           <TabsTrigger value="plans">
             <CreditCard className="size-3.5" aria-hidden="true" />
-            <span>Plans &amp; Credits</span>
+            <span>Plans &amp; Billing</span>
           </TabsTrigger>
           <TabsTrigger value="models">
             <Cpu className="size-3.5" aria-hidden="true" />
@@ -256,7 +507,7 @@ export function BillingDialog({ snapshot, store }: BillingDialogProps) {
         </TabsList>
 
         <TabsContent value="plans">
-          <PlansCreditsPanel snapshot={snapshot} store={store} />
+          <PlansBillingPanel snapshot={snapshot} store={store} />
         </TabsContent>
 
         <TabsContent value="models">

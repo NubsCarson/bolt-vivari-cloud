@@ -20,6 +20,7 @@ import {
   type PersonalContextProfile,
   type QuotaExceededPayload,
   type SubscriptionTier,
+  type UsageMeter,
   type UserProfile,
   type Workspace,
   type WorkspaceMode,
@@ -60,6 +61,7 @@ export interface ChatBillingSettleUsage {
   readonly provider?: string | null;
   readonly model?: string | null;
   readonly modelId?: string | null;
+  readonly meter?: UsageMeter;
   readonly idempotencyKey?: string;
 }
 
@@ -73,6 +75,7 @@ export interface ChatBillingPort {
     userId: string,
     workspaceId: string,
     lane: ModelLane,
+    options?: { readonly meter?: UsageMeter },
   ): ChatBillingReserveResult | Promise<ChatBillingReserveResult>;
   settleHold(
     holdId: string,
@@ -300,6 +303,7 @@ interface StreamExecutionParams {
   readonly workspaceId: string;
   readonly holdId: string;
   readonly lane: ModelLane;
+  readonly meter?: UsageMeter;
   readonly repairAttempt?: number;
   readonly sourceStream: AsyncIterable<AgentStreamEvent>;
   readonly billing: ChatBillingPort;
@@ -408,6 +412,7 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
           provider: settledUsage.provider,
           model: settledUsage.model,
           modelId: settledUsage.model,
+          ...(params.meter ? { meter: params.meter } : {}),
           idempotencyKey: `hold:${params.holdId}`,
         });
 
@@ -618,14 +623,15 @@ export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
       );
     }
 
-    const hold = await deps.billing.reserveHold(session.user.id, workspace.id, lane);
-    if (!hold.ok) {
-      return jsonResponse(buildQuotaExceededPayload(hold, tier), 402);
-    }
-
     let byok: AgentByokCredentials | null = null;
     if (preferByokProvider && TIER_DEFINITIONS[tier].allowByok && deps.getByokCredentials) {
       byok = await deps.getByokCredentials(session.user.id, preferByokProvider);
+    }
+
+    const meter: UsageMeter = byok ? "OwnInference" : "MeteredInference";
+    const hold = await deps.billing.reserveHold(session.user.id, workspace.id, lane, { meter });
+    if (!hold.ok) {
+      return jsonResponse(buildQuotaExceededPayload(hold, tier), 402);
     }
 
     if (deps.appendChatMessage) {
@@ -669,6 +675,7 @@ export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
       workspaceId: workspace.id,
       holdId: hold.holdId,
       lane,
+      meter,
       sourceStream,
       billing: deps.billing,
       appendChatMessage: deps.appendChatMessage,
