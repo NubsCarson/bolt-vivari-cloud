@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, Cpu, CreditCard, ExternalLink, Shield, Sparkles, Wallet } from "lucide-react";
+import { Check, CreditCard, ExternalLink, KeyRound, Shield, Sparkles } from "lucide-react";
 import {
   MARKUP_PERCENT,
   TIER_DEFINITIONS,
@@ -24,6 +24,7 @@ import {
 } from "@repo/ui";
 import type { PlatformSnapshot, PlatformStore } from "../state/platform-store.ts";
 import {
+  getFreeStarterStatus,
   isFreeOpenRouterAccount,
   isHybridFreeModeAvailable,
   isRealFreeTierAccount,
@@ -36,17 +37,29 @@ export interface BillingDialogProps {
 }
 
 const PAID_TIERS: readonly Exclude<SubscriptionTier, "free">[] = ["pro", "scale"];
+const SPEND_CAP_PRESETS_CENTS: readonly (number | null)[] = [null, 2000, 5000, 10000];
 
-function isPaidEntitlementActive(
-  summary: PlatformSnapshot["auth"]["billing"],
-): boolean {
+const PLAN_BULLETS: Readonly<Record<Exclude<SubscriptionTier, "free">, readonly string[]>> = {
+  pro: [
+    "$20/mo in AI credits",
+    "Smarter coding models & image uploads",
+    "Up to 50 saved projects",
+    "Download app as ZIP anytime",
+  ],
+  scale: [
+    "$60/mo in AI credits",
+    "Top reasoning models & image uploads",
+    "Up to 500 saved projects",
+    "Download app as ZIP anytime",
+  ],
+};
+
+function isPaidEntitlementActive(summary: PlatformSnapshot["auth"]["billing"]): boolean {
   if (!summary) return false;
   const maybePaid = (summary as { readonly paidEntitlementActive?: boolean }).paidEntitlementActive;
   if (typeof maybePaid === "boolean") return maybePaid;
   return summary.tier !== "free" && summary.status === "active";
 }
-
-const SPEND_CAP_PRESETS_CENTS: readonly (number | null)[] = [null, 2000, 5000, 10000];
 
 function formatWholeDollars(cents: number): string {
   return `$${(cents / 100).toFixed(0)}`;
@@ -67,7 +80,7 @@ function deriveReceiptFromLedger(entry: CreditLedgerEntry): BillingReceiptLine {
         createdAt: entry.createdAt,
         entryType: entry.entryType,
         meter: "OwnInference",
-        label: "BYOK inference ($0)",
+        label: "Own API key ($0)",
         modelId: entry.modelId,
         provider: entry.provider,
         bucket: entry.bucket,
@@ -105,9 +118,9 @@ function deriveReceiptFromLedger(entry: CreditLedgerEntry): BillingReceiptLine {
     meter: "Building",
     label:
       entry.entryType === "monthly_grant"
-        ? "Included monthly usage"
+        ? "Monthly credits"
         : entry.entryType === "topup_purchase"
-          ? "Prepaid wallet top-up"
+          ? "Extra credits"
           : entry.entryType,
     modelId: entry.modelId,
     provider: entry.provider,
@@ -152,17 +165,17 @@ function SpendCapControl({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Shield className="size-3.5 text-muted-foreground" aria-hidden="true" />
-          <span className="text-xs font-medium text-foreground">Hard Monthly Spend Cap</span>
+          <span className="text-xs font-medium text-foreground">Monthly spend limit</span>
           {capAlertLevel >= 80 && (
             <Badge variant={capAlertLevel === 100 ? "destructive" : "warn"}>
-              {capAlertLevel}% of cap
+              {capAlertLevel}% of limit
             </Badge>
           )}
-          {capAlertLevel === 50 && <Badge variant="info">50% of cap</Badge>}
+          {capAlertLevel === 50 && <Badge variant="info">50% of limit</Badge>}
         </div>
         <span className="font-mono text-xs text-muted-foreground tabular-nums">
-          Spent {formatUsdCents(monthlySpendCents)} /{" "}
-          {monthlySpendCapCents === null ? "No cap" : formatUsdCents(monthlySpendCapCents)}
+          {formatUsdCents(monthlySpendCents)} /{" "}
+          {monthlySpendCapCents === null ? "No limit" : formatUsdCents(monthlySpendCapCents)}
         </span>
       </div>
 
@@ -195,7 +208,7 @@ function SpendCapControl({
             type="number"
             min="0"
             step="1"
-            aria-label="Custom monthly spend cap in USD"
+            aria-label="Custom monthly spend limit in USD"
             placeholder="Custom $"
             value={customDollars}
             onChange={(event) => setCustomDollars(event.target.value)}
@@ -208,7 +221,7 @@ function SpendCapControl({
             onClick={handleCustomSubmit}
             className="h-7 px-2.5 text-xs"
           >
-            Set Cap
+            Save
           </Button>
         </div>
       </div>
@@ -232,22 +245,22 @@ function UsageReceiptsSection({
   return (
     <section className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold text-foreground">Usage &amp; Receipts</h2>
+        <h2 className="text-sm font-semibold text-foreground">Recent usage</h2>
         <span className="font-mono text-xs text-muted-foreground tabular-nums">
-          Provider {formatUsdCents(providerTotalCents)} + {MARKUP_PERCENT}% Markup{" "}
-          {formatUsdCents(markupTotalCents)} = You pay {formatUsdCents(totalPayCents)}
+          Base {formatUsdCents(providerTotalCents)} · Fee {formatUsdCents(markupTotalCents)} · Total{" "}
+          {formatUsdCents(totalPayCents)}
         </span>
       </div>
       <div className="overflow-x-auto rounded-lg border border-border">
         <table className="w-full text-left text-xs">
-          <caption className="sr-only">Dollars-only usage receipts showing provider cost, 20% markup, and total paid</caption>
+          <caption className="sr-only">Recent credit usage and receipts</caption>
           <thead className="border-b border-border bg-muted/60 text-muted-foreground">
             <tr>
               <th scope="col" className="px-3 py-2 font-medium">Item</th>
-              <th scope="col" className="px-3 py-2 font-medium">Meter</th>
-              <th scope="col" className="px-3 py-2 text-right font-medium">Provider</th>
-              <th scope="col" className="px-3 py-2 text-right font-medium">20% Markup</th>
-              <th scope="col" className="px-3 py-2 text-right font-medium">You pay</th>
+              <th scope="col" className="px-3 py-2 font-medium">Type</th>
+              <th scope="col" className="px-3 py-2 text-right font-medium">Base</th>
+              <th scope="col" className="px-3 py-2 text-right font-medium">Fee</th>
+              <th scope="col" className="px-3 py-2 text-right font-medium">Total</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
@@ -257,7 +270,11 @@ function UsageReceiptsSection({
                   <span className="block truncate">{line.label}</span>
                 </td>
                 <td className="px-3 py-2 font-mono text-muted-foreground">
-                  {line.meter === "OwnInference" ? "BYOK ($0)" : line.entryType === "usage_debit" ? "Metered" : line.bucket}
+                  {line.meter === "OwnInference"
+                    ? "API key ($0)"
+                    : line.entryType === "usage_debit"
+                      ? "Usage"
+                      : line.bucket}
                 </td>
                 <td className="px-3 py-2 text-right font-mono text-muted-foreground tabular-nums">
                   {line.entryType === "usage_debit" ? formatUsdCents(line.providerCents) : "—"}
@@ -279,59 +296,120 @@ function UsageReceiptsSection({
   );
 }
 
-function RequiresPaidUpgradeAlert({
-  freeByok,
-  hybridFree,
-  managedPaused,
+function BottomFreeCard({
+  dailyLimit,
   puter,
   onOpenPuterBridge,
 }: {
-  readonly freeByok: boolean;
-  readonly hybridFree: boolean;
-  readonly managedPaused: boolean;
+  readonly dailyLimit: number;
   readonly puter: PlatformSnapshot["puter"];
   readonly onOpenPuterBridge: () => void;
 }) {
   return (
-    <Alert variant="info">
-      <div className="flex flex-col gap-2">
-        <div className="flex flex-col gap-1">
-          <p className="font-semibold">
-            {freeByok && !hybridFree
-              ? "Hosted AI requires a paid plan"
-              : "Upgrade for private cloud routing, vision & 50 MB+ storage"}
-          </p>
-          <p className="text-xs">
-            {freeByok && !hybridFree
-              ? "Use Models & BYOK to build in your browser with your own OpenRouter key. Upgrade for hosted AI."
-              : hybridFree
-                ? "Keep building free via Starter turns or Puter ($0 client-side AI), or upgrade to Pro ($20/mo) / Scale ($60/mo) for private cloud routing with zero popups, frontier models, and vision uploads."
-                : "Upgrade to Pro ($20/mo) or Scale ($60/mo) for hosted AI builds. Your workspace history stays available."}
-            {managedPaused && " Managed deployments are currently paused."}
-          </p>
-        </div>
-        {hybridFree && (
-          <div className="flex flex-wrap items-center gap-2">
-            {puter.signedIn ? (
-              <span className="font-mono text-xs text-foreground">
-                Connected to Puter (@{puter.username ?? "active"}) · Unlimited $0 AI
-              </span>
-            ) : (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={onOpenPuterBridge}
-                className="h-7 px-2.5 text-xs"
-              >
-                <Sparkles className="size-3" aria-hidden="true" />
-                <span>Continue Free with Puter</span>
-              </Button>
-            )}
-          </div>
+    <section
+      aria-label="Free building option"
+      className="flex flex-col gap-3 rounded-xl border border-border bg-muted/20 p-4 sm:flex-row sm:items-center sm:justify-between"
+    >
+      <div className="flex min-w-0 flex-col gap-1">
+        <h2 className="text-sm font-semibold text-foreground">Want to build for free?</h2>
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          You get {dailyLimit} free builds a day. Connect a free Puter account for unlimited free
+          builds — no card needed.
+        </p>
+      </div>
+      <div className="shrink-0">
+        {puter.signedIn ? (
+          <span className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 font-mono text-xs text-foreground">
+            @{puter.username ?? "puter"} connected · Unlimited free builds
+          </span>
+        ) : (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onOpenPuterBridge}
+            className="h-8 gap-1.5 px-3 text-xs"
+          >
+            <Sparkles className="size-3.5" aria-hidden="true" />
+            <span>Continue with Puter</span>
+          </Button>
         )}
       </div>
-    </Alert>
+    </section>
+  );
+}
+
+function AccountBalanceCard({
+  currentTier,
+  includedRemainingCents,
+  includedAllowanceCents,
+  walletBalanceCents,
+  monthlySpendCents,
+  monthlySpendCapCents,
+  capAlertLevel,
+  busyBilling,
+  onOpenPortal,
+  onSaveCap,
+}: {
+  readonly currentTier: SubscriptionTier;
+  readonly includedRemainingCents: number;
+  readonly includedAllowanceCents: number;
+  readonly walletBalanceCents: number;
+  readonly monthlySpendCents: number;
+  readonly monthlySpendCapCents: number | null;
+  readonly capAlertLevel: 0 | 50 | 80 | 100;
+  readonly busyBilling: boolean;
+  readonly onOpenPortal: () => void;
+  readonly onSaveCap: (cents: number | null) => void;
+}) {
+  return (
+    <Card className="gap-3.5 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Badge variant="default">{currentTier.toUpperCase()}</Badge>
+          <span className="text-xs text-muted-foreground">Current balance</span>
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          loading={busyBilling}
+          onClick={onOpenPortal}
+        >
+          <span>Manage billing</span>
+          <ExternalLink className="size-3.5" aria-hidden="true" />
+        </Button>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div className="flex flex-col gap-1.5">
+          <div className="flex justify-between text-xs">
+            <span className="text-muted-foreground">Monthly credits</span>
+            <span className="font-mono font-medium tabular-nums">
+              {formatUsdCents(includedRemainingCents)} / {formatUsdCents(includedAllowanceCents)}
+            </span>
+          </div>
+          <Progress
+            value={includedRemainingCents}
+            max={Math.max(1, includedAllowanceCents)}
+            aria-label="Monthly credits remaining"
+          />
+        </div>
+        <div className="flex flex-col justify-between rounded-lg border border-border bg-muted/40 px-3 py-2">
+          <span className="text-xs text-muted-foreground">Extra credits</span>
+          <span className="font-mono text-lg font-semibold tabular-nums">
+            {formatUsdCents(walletBalanceCents)}
+          </span>
+        </div>
+      </div>
+
+      <SpendCapControl
+        monthlySpendCents={monthlySpendCents}
+        monthlySpendCapCents={monthlySpendCapCents}
+        capAlertLevel={capAlertLevel}
+        busy={busyBilling}
+        onSaveCap={onSaveCap}
+      />
+    </Card>
   );
 }
 
@@ -340,11 +418,9 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
   const summary = billing?.summary ?? snapshot.auth.billing;
   const quotaBlocked = snapshot.quotaBlocked;
   const currentTier = summary?.tier ?? "free";
-  const byokEnabled = snapshot.health?.byokEnabled !== false;
   const paidActive = isPaidEntitlementActive(summary);
-  const managedPaused = snapshot.health?.managedProvisioningEnabled === false;
-  const freeByok = isFreeOpenRouterAccount(snapshot);
   const hybridFree = isHybridFreeModeAvailable(snapshot);
+  const freeStarter = getFreeStarterStatus(snapshot);
   const requiresPaidUpgrade =
     snapshot.auth.authenticated && !snapshot.auth.isDemo && !paidActive;
   const includedAllowanceCents = requiresPaidUpgrade
@@ -372,99 +448,39 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
       .reduce((sum, item) => sum + item.totalCents, 0),
     ownInferenceTurns: receipts.filter((item) => item.meter === "OwnInference").length,
   };
+  const showBalanceCard = Boolean(
+    summary &&
+      (!requiresPaidUpgrade ||
+        walletBalanceCents > 0 ||
+        receipts.length > 0 ||
+        summary.billingMode === "demo_sandbox"),
+  );
+  const showBottomFreeCard =
+    hybridFree && (!snapshot.auth.authenticated || requiresPaidUpgrade);
 
   return (
     <div className="flex flex-col gap-5">
-      {requiresPaidUpgrade && (
-        <RequiresPaidUpgradeAlert
-          freeByok={freeByok}
-          hybridFree={hybridFree}
-          managedPaused={managedPaused}
-          puter={snapshot.puter}
-          onOpenPuterBridge={() => store.openPuterAuthBridge()}
-        />
-      )}
-
       {quotaBlocked && (
         <Alert variant="warn">
           <div className="flex flex-col gap-1">
-            <p className="font-semibold">Usage Limit Reached</p>
+            <p className="font-semibold">Usage limit reached</p>
             <p className="text-xs">
-              {quotaBlocked.message} (Required: {formatUsdCents(quotaBlocked.requiredCredits)} ·
-              Available: {formatUsdCents(quotaBlocked.availableCredits)}). Upgrade your plan, raise
-              your spend cap, or top up your prepaid wallet below to continue.
+              {quotaBlocked.message} ({formatUsdCents(quotaBlocked.availableCredits)} available ·{" "}
+              {formatUsdCents(quotaBlocked.requiredCredits)} needed). Upgrade a plan or add extra
+              credits below.
             </p>
           </div>
         </Alert>
-      )}
-
-      {summary && (
-        <Card className="gap-3.5 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Badge variant="default">
-                {requiresPaidUpgrade ? "NO PAID PLAN" : currentTier.toUpperCase()}
-              </Badge>
-              <Badge variant={summary.billingMode === "demo_sandbox" ? "info" : "ok"}>
-                {summary.billingMode === "demo_sandbox" ? "Demo Sandbox Billing" : "Stripe Live"}
-              </Badge>
-              <span className="font-mono text-xs text-muted-foreground">
-                Provider + {MARKUP_PERCENT}% floor markup
-              </span>
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              loading={snapshot.busyBilling}
-              onClick={() => void store.openBillingPortal()}
-            >
-              <span>Manage Billing Portal</span>
-              <ExternalLink className="size-3.5" aria-hidden="true" />
-            </Button>
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="flex flex-col gap-1.5">
-              <div className="flex justify-between text-xs">
-                <span className="text-muted-foreground">
-                  {requiresPaidUpgrade ? "Usable Plan Balance" : "Included Monthly Usage"}
-                </span>
-                <span className="font-mono font-medium tabular-nums">
-                  {formatUsdCents(includedRemainingCents)} / {formatUsdCents(includedAllowanceCents)}
-                </span>
-              </div>
-              <Progress
-                value={includedRemainingCents}
-                max={Math.max(1, includedAllowanceCents)}
-                aria-label="Included monthly usage remaining"
-              />
-            </div>
-            <div className="flex flex-col justify-between rounded-lg border border-border bg-muted/40 px-3 py-2">
-              <span className="text-xs text-muted-foreground">Prepaid Wallet Balance (Rollover)</span>
-              <span className="font-mono text-lg font-semibold tabular-nums">
-                {formatUsdCents(walletBalanceCents)}
-              </span>
-            </div>
-          </div>
-
-          <SpendCapControl
-            monthlySpendCents={monthlySpendCents}
-            monthlySpendCapCents={monthlySpendCapCents}
-            capAlertLevel={capAlertLevel}
-            busy={snapshot.busyBilling}
-            onSaveCap={(cents) => void store.setMonthlySpendCap(cents)}
-          />
-        </Card>
       )}
 
       <section className="grid gap-3 md:grid-cols-2">
         {PAID_TIERS.map((tierId) => {
           const def = TIER_DEFINITIONS[tierId];
           const isCurrent = currentTier === tierId && (paidActive || snapshot.auth.isDemo);
-          const includedCents = def.includedUsageCents ?? def.monthlyCredits;
+          const bullets = PLAN_BULLETS[tierId];
           return (
             <Card key={tierId} className="justify-between gap-4 p-4">
-              <div className="flex flex-col gap-2">
+              <div className="flex flex-col gap-2.5">
                 <div className="flex items-center justify-between">
                   <h2 className="text-sm font-semibold text-foreground">{def.displayName}</h2>
                   {isCurrent && <Badge variant="ok">Current</Badge>}
@@ -474,40 +490,12 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
                   <span className="font-sans text-xs font-normal text-muted-foreground">/mo</span>
                 </p>
                 <ul className="flex flex-col gap-1.5 text-xs text-muted-foreground">
-                  <li className="flex items-center gap-1.5">
-                    <Check className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
-                    <span>Includes {formatUsdCents(includedCents)} {managedPaused ? "hosted AI usage" : "AI and cloud usage"}</span>
-                  </li>
-                  <li className="flex items-center gap-1.5">
-                    <Check className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
-                    <span>Private cloud routing (zero popups) &amp; Vision image uploads</span>
-                  </li>
-                  <li className="flex items-center gap-1.5">
-                    <Check className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
-                    <span>
-                      {def.allowedLanes.includes("reasoning")
-                        ? "Fast + Frontier Code + Reasoning lane"
-                        : "Fast + Frontier Code models"}
-                    </span>
-                  </li>
-                  <li className="flex items-center gap-1.5">
-                    <Check className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
-                    <span>
-                      {tierId === "scale"
-                        ? "250 MB+ cloud storage · Up to 500 workspaces"
-                        : "50 MB+ cloud storage · Up to 50 workspaces"}
-                    </span>
-                  </li>
-                  <li className="flex items-center gap-1.5">
-                    <Check className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
-                    <span>1-click runnable ZIP export &amp; live studio</span>
-                  </li>
-                  {def.allowByok && byokEnabled && (
-                    <li className="flex items-center gap-1.5">
-                      <Sparkles className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
-                      <span>$0 BYOK inference &amp; Custom Domains</span>
+                  {bullets.map((bullet) => (
+                    <li key={bullet} className="flex items-center gap-1.5">
+                      <Check className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
+                      <span>{bullet}</span>
                     </li>
-                  )}
+                  ))}
                 </ul>
               </div>
 
@@ -518,51 +506,62 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
                 loading={snapshot.busyBilling}
                 onClick={() => void store.checkoutSubscription(tierId)}
               >
-                {isCurrent
-                  ? "Current Plan"
-                  : summary?.billingMode === "demo_sandbox"
-                    ? `Instant Upgrade (${def.displayName})`
-                    : `Upgrade to ${def.displayName} (${formatWholeDollars(def.priceMonthlyUsdCents)}/mo)`}
+                {isCurrent ? "Current plan" : `Get ${def.displayName}`}
               </Button>
             </Card>
           );
         })}
       </section>
 
-      <Separator />
-
       <section className="flex flex-col gap-2.5">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-sm font-semibold text-foreground">Prepaid Wallet Top-Ups</h2>
-          <span className="text-xs text-muted-foreground">
-            Non-expiring rollover · Billed at provider cost + {MARKUP_PERCENT}% floor markup
-          </span>
+        <div className="flex items-baseline justify-between gap-2">
+          <h2 className="text-sm font-semibold text-foreground">Extra credits</h2>
+          <span className="text-xs text-muted-foreground">Never expire</span>
         </div>
-        <div className="grid gap-3 sm:grid-cols-3">
-          {TOP_UP_PACKS.map((pack) => (
-            <Card key={pack.id} className="justify-between gap-3 p-3.5">
-              <div className="flex flex-col gap-0.5">
-                <div className="flex items-center gap-1.5">
-                  <Wallet className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                  <span className="font-mono text-sm font-semibold text-foreground tabular-nums">
-                    {formatWholeDollars(pack.priceUsdCents)}
-                  </span>
-                </div>
-                <span className="text-xs text-muted-foreground">{pack.name}</span>
-              </div>
-              <Button
-                variant="outline"
-                size="sm"
-                loading={snapshot.busyBilling}
-                onClick={() => void store.checkoutTopUp(pack.id)}
-                className="w-full"
+        <div className="grid gap-2.5 sm:grid-cols-3">
+          {TOP_UP_PACKS.map((pack) => {
+            const amount = formatWholeDollars(pack.priceUsdCents);
+            return (
+              <Card
+                key={pack.id}
+                className="flex-row items-center justify-between gap-3 px-4 py-3"
               >
-                Add {formatWholeDollars(pack.priceUsdCents)}
-              </Button>
-            </Card>
-          ))}
+                <span className="font-mono text-base font-semibold text-foreground tabular-nums">
+                  {amount}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  aria-label={`Add ${amount} in extra credits`}
+                  loading={snapshot.busyBilling}
+                  onClick={() => void store.checkoutTopUp(pack.id)}
+                  className="h-8 px-3 text-xs"
+                >
+                  Add
+                </Button>
+              </Card>
+            );
+          })}
         </div>
       </section>
+
+      {showBalanceCard && summary && (
+        <>
+          <Separator />
+          <AccountBalanceCard
+            currentTier={currentTier}
+            includedRemainingCents={includedRemainingCents}
+            includedAllowanceCents={includedAllowanceCents}
+            walletBalanceCents={walletBalanceCents}
+            monthlySpendCents={monthlySpendCents}
+            monthlySpendCapCents={monthlySpendCapCents}
+            capAlertLevel={capAlertLevel}
+            busyBilling={snapshot.busyBilling}
+            onOpenPortal={() => void store.openBillingPortal()}
+            onSaveCap={(cents) => void store.setMonthlySpendCap(cents)}
+          />
+        </>
+      )}
 
       <UsageReceiptsSection
         receipts={receipts}
@@ -570,6 +569,14 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
         markupTotalCents={usageTotals.markupCents}
         totalPayCents={usageTotals.totalCents}
       />
+
+      {showBottomFreeCard && (
+        <BottomFreeCard
+          dailyLimit={freeStarter?.dailyLimit ?? 3}
+          puter={snapshot.puter}
+          onOpenPuterBridge={() => store.openPuterAuthBridge()}
+        />
+      )}
     </div>
   );
 }
@@ -577,35 +584,32 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
 export function BillingDialog({ snapshot, store }: BillingDialogProps) {
   const open = snapshot.openModal === "billing";
   const freeByok = isFreeOpenRouterAccount(snapshot);
-  const byokEnabled =
+  const showFreeAndKeyTab =
     freeByok ||
     isRealFreeTierAccount(snapshot) ||
+    isHybridFreeModeAvailable(snapshot) ||
     snapshot.health?.byokEnabled !== false;
-  const defaultTab = snapshot.billingTab ?? (freeByok ? "models" : "plans");
-  const tabsKey = `${defaultTab}:${freeByok ? "free" : "paid"}`;
+  const defaultTab = snapshot.billingTab ?? "plans";
+  const tabsKey = `${defaultTab}:${open ? "open" : "closed"}`;
 
   return (
     <NativeDialog
       open={open}
       onOpenChange={(next) => store.openModal(next ? "billing" : null)}
-      title={byokEnabled ? "vibecel Plans, Dollars-Only Billing & Models" : "vibecel Plans & Dollars-Only Billing"}
-      description={
-        byokEnabled
-          ? "Compare plans, manage usage, or connect your own provider key."
-          : "Paid Pro ($20/mo) and Scale ($60/mo) plans with transparent provider cost + 20% floor markup, prepaid rollover wallet, and hard monthly spend caps."
-      }
-      className="w-[min(94vw,54rem)]"
+      title="Plans & Pricing"
+      description="Simple plans with built-in AI credits, or keep building for free."
+      className="w-[min(94vw,48rem)]"
     >
-      {byokEnabled ? (
+      {showFreeAndKeyTab ? (
         <Tabs key={tabsKey} defaultValue={defaultTab} className="flex flex-col gap-4">
           <TabsList className="w-fit">
             <TabsTrigger value="plans">
               <CreditCard className="size-3.5" aria-hidden="true" />
-              <span>Plans &amp; Billing</span>
+              <span>Plans</span>
             </TabsTrigger>
             <TabsTrigger value="models">
-              <Cpu className="size-3.5" aria-hidden="true" />
-              <span>Models &amp; BYOK</span>
+              <KeyRound className="size-3.5" aria-hidden="true" />
+              <span>Free &amp; API Key</span>
             </TabsTrigger>
           </TabsList>
 

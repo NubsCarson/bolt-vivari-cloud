@@ -268,7 +268,7 @@ function handleTurnError(
       kernel.setState({
         busyChat: false,
         streamingDraft: null,
-        urgentAlert: "Image attachments require Pro ($20/mo) or a connected BYOK key. Free Starter is text & code only.",
+        urgentAlert: "Image uploads require Pro ($20/mo) or your own API key.",
         viewState: readyView,
       });
       return;
@@ -552,7 +552,7 @@ async function runPromptTurn(
 
     if (route.kind === "legacy_openrouter_modal") {
       savePendingPrompt(prompt, forceStudio);
-      kernel.setState({ openModal: "billing" });
+      kernel.setState({ openModal: "billing", billingTab: "models" });
       return;
     }
 
@@ -575,7 +575,7 @@ async function runPromptTurn(
     if (route.kind === "server_starter" && safeAttachments && safeAttachments.length > 0) {
       kernel.setState({
         urgentAlert:
-          "Image attachments require Pro ($20/mo) or a connected BYOK key. Remove the image to use Free Starter.",
+          "Image uploads require Pro ($20/mo) or your own API key. Remove the image to use a daily free build.",
       });
       return;
     }
@@ -823,7 +823,7 @@ export function createChatAndRepairActions(
       const current = kernel.getState();
       const route = resolveTurnExecutionRoute(current, false);
       if (route.kind === "legacy_openrouter_modal") {
-        kernel.setState({ busyEnhance: false, openModal: "billing" });
+        kernel.setState({ busyEnhance: false, openModal: "billing", billingTab: "models" });
         return null;
       }
       if (route.kind === "starter_exhausted") {
@@ -861,7 +861,7 @@ export function createChatAndRepairActions(
       const route = resolveTurnExecutionRoute(kernel.getState(), true);
       if (route.kind === "legacy_openrouter_modal") {
         savePendingPrompt(suggestion.seedPrompt, true);
-        kernel.setState({ openModal: "billing" });
+        kernel.setState({ openModal: "billing", billingTab: "models" });
         return;
       }
       if (route.kind === "starter_exhausted") {

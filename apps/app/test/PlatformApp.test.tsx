@@ -898,18 +898,18 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
     expect(store.getSnapshot().openModal).toBe("billing");
     expect(store.getSnapshot().quotaBlocked?.code).toBe("QUOTA_EXCEEDED");
     expect(container.querySelector("dialog")).not.toBeNull();
-    expect(container.textContent).toContain("Usage Limit Reached");
+    expect(container.textContent).toContain("Usage limit reached");
     expect(container.textContent).toContain("$20");
     expect(container.textContent).toContain("$60");
-    expect(container.textContent).toContain("$10 Wallet Top-Up");
-    expect(container.textContent).toContain("$25 Wallet Top-Up");
-    expect(container.textContent).toContain("$100 Wallet Top-Up");
-    expect(container.textContent).toContain("Hard Monthly Spend Cap");
-    expect(container.textContent).toContain("20% Markup");
-    expect(container.textContent).toContain("You pay");
-    expect(container.textContent).toContain("$0.10");
-    expect(container.textContent).toContain("$0.02");
-    expect(container.textContent).toContain("$0.12");
+    expect(container.textContent).toContain("Extra credits");
+    expect(container.textContent).toContain("Never expire");
+    expect(container.textContent).toContain("$10");
+    expect(container.textContent).toContain("$25");
+    expect(container.textContent).toContain("$100");
+    expect(container.textContent).toContain("Monthly spend limit");
+    expect(container.textContent).toContain("Base $0.10");
+    expect(container.textContent).toContain("Fee $0.02");
+    expect(container.textContent).toContain("Total $0.12");
 
     await act(async () => {
       await store.setMonthlySpendCap(5000);
@@ -1207,7 +1207,7 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
     expect(openrouter?.connected).toBe(true);
     expect(openrouter?.accountLabel).toBe("or-****1234");
     expect(store.getSnapshot().byok.preferredProvider).toBe("openrouter");
-    expect(container.textContent).toContain("Models & BYOK");
+    expect(container.textContent).toContain("Free & API Key");
 
     await act(async () => {
       await store.deleteByokKey("openrouter");
