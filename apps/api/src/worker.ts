@@ -137,6 +137,20 @@ function buildPreviewBridgeResponse(
   );
 }
 
+const PUBLIC_SOCIAL_PATHS = new Set([
+  "/og.png",
+  "/logo.png",
+  "/favicon.svg",
+  "/favicon.ico",
+  "/favicon-32x32.png",
+  "/apple-touch-icon.png",
+  "/icon-192.png",
+  "/icon-512.png",
+  "/site.webmanifest",
+  "/robots.txt",
+  "/sitemap.xml",
+]);
+
 function withSpaIsolationHeaders(
   pathname: string,
   response: Response,
@@ -147,7 +161,10 @@ function withSpaIsolationHeaders(
   headers.set("referrer-policy", "strict-origin-when-cross-origin");
   headers.set("cross-origin-opener-policy", "same-origin");
   headers.set("cross-origin-embedder-policy", "require-corp");
-  if (pathname.startsWith("/assets/") || pathname.startsWith("/vendor/")) {
+  if (PUBLIC_SOCIAL_PATHS.has(pathname)) {
+    headers.set("cross-origin-resource-policy", "cross-origin");
+    headers.set("cache-control", "public, max-age=86400");
+  } else if (pathname.startsWith("/assets/") || pathname.startsWith("/vendor/")) {
     headers.set("cross-origin-resource-policy", "same-origin");
   }
   if (pathname === "/" && !headers.has("cache-control")) {

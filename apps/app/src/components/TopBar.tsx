@@ -41,8 +41,17 @@ function Wordmark({ onClick }: { readonly onClick: () => void }) {
       onClick={onClick}
       className="inline-flex items-center gap-1.5 rounded-lg px-1.5 py-1 font-mono text-sm font-semibold tracking-tight text-foreground transition-colors hover:bg-accent"
     >
-      <svg viewBox="0 0 24 24" className="size-3.5 shrink-0 text-foreground" aria-hidden="true">
-        <polygon points="22,3 2,3 12,21" fill="currentColor" />
+      <svg viewBox="0 0 64 64" className="size-4.5 shrink-0 text-foreground" aria-hidden="true">
+        <polygon points="4,8 60,8 32,58" fill="currentColor" />
+        <rect x="11" y="19" width="42" height="5" fill="var(--background)" />
+        <rect x="13" y="24" width="16" height="6" fill="var(--background)" />
+        <rect x="16" y="30" width="10" height="4" fill="var(--background)" />
+        <rect x="35" y="24" width="16" height="6" fill="var(--background)" />
+        <rect x="38" y="30" width="10" height="4" fill="var(--background)" />
+        <rect x="16" y="25" width="3" height="3" fill="currentColor" />
+        <rect x="20" y="28" width="3" height="3" fill="currentColor" />
+        <rect x="38" y="25" width="3" height="3" fill="currentColor" />
+        <rect x="42" y="28" width="3" height="3" fill="currentColor" />
       </svg>
       <span>
         <span className="text-muted-foreground">&lt;</span>

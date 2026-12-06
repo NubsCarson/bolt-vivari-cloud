@@ -1,5 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" shape-rendering="crispEdges">
   <rect width="64" height="64" rx="14" fill="#060606"/>
-  <rect x="1.5" y="1.5" width="61" height="61" rx="12.5" fill="none" stroke="#262626" stroke-width="2"/>
-  <polygon points="50,18 14,18 32,49" fill="#fafafa"/>
+  <polygon points="8,12 56,12 32,54" fill="#fafafa" shape-rendering="geometricPrecision"/>
+  <rect x="13" y="21" width="38" height="4" fill="#060606"/>
+  <rect x="15" y="25" width="14" height="5" fill="#060606"/>
+  <rect x="17" y="30" width="10" height="3" fill="#060606"/>
+  <rect x="35" y="25" width="14" height="5" fill="#060606"/>
+  <rect x="37" y="30" width="10" height="3" fill="#060606"/>
+  <rect x="17" y="25" width="3" height="2" fill="#fafafa"/>
+  <rect x="20" y="27" width="3" height="2" fill="#fafafa"/>
+  <rect x="23" y="29" width="3" height="2" fill="#fafafa"/>
+  <rect x="37" y="25" width="3" height="2" fill="#fafafa"/>
+  <rect x="40" y="27" width="3" height="2" fill="#fafafa"/>
+  <rect x="43" y="29" width="3" height="2" fill="#fafafa"/>
 </svg>
