@@ -47,15 +47,14 @@
       "service": "google",
       "kind": "http",
       "provider": "vibestack-custom",
-      "baseUrlEnv": "GOOGLE_BASE_URL",
+      "baseUrlEnv": "GOOGLE_OAUTH_BASE_URL",
       "docsUrl": "https://developers.google.com/identity/protocols/oauth2",
       "files": [
-        "emulators/google.ts",
-        "emulators/http-helper.ts"
+        "emulators/google.ts"
       ],
       "status": "unverified",
-      "contractHash": "0f01d8aa6a4f31beea6b5df44221da2eb9863b84874f6295315cf13e857cbeac",
-      "notes": "Stateful loopback Google OAuth 2.0, token revocation, userinfo, Gmail readonly, and Calendar readonly boundary emulator."
+      "contractHash": "e6f00e92be7b7f392861fcc3fc3bde91a1f71e44cb9a67fad5e79074a1e51012",
+      "notes": "Vibestack createEmulatorServer Google OAuth 2.0 (PKCE S256 /o/oauth2/v2/auth, /token, /revoke, /v1/userinfo, /oauth2/v3/userinfo), Gmail readonly, and Calendar readonly emulator with namespace isolation, FaultArmory, and /__control/*."
     },
     {
       "service": "openai",
@@ -129,7 +128,9 @@
     }
   ],
   "ignoreHosts": [
-    "bolt-vivari.cloud"
+    "bolt-vivari.cloud",
+    "github.com",
+    "raw.githubusercontent.com"
   ],
   "ignoreDirs": [
     "emulators"

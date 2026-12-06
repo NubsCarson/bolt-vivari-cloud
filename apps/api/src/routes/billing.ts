@@ -177,7 +177,7 @@ export function createBillingRoutes(deps: BillingRouteDeps): BillingRoutesHandle
     try {
       const rawBody = await request.text();
       const signatureHeader = request.headers.get("stripe-signature");
-      const result = deps.billingService.handleStripeWebhook({
+      const result = await deps.billingService.handleStripeWebhook({
         rawBody,
         signatureHeader,
         webhookSecret: deps.webhookSecret,

@@ -8,6 +8,7 @@ import {
   provisionVibeCloudBackend,
   resolveVibeCloudApiUrl,
   VIBECLOUD_DEFAULT_ESTIMATE,
+  type CloudIntegrationError,
   type FetchLike,
 } from "../src/index.ts";
 
@@ -444,5 +445,52 @@ describe("VibeCloud 4-Pack Managed Backend", () => {
     });
     expect(overview.mode).toBe("sandbox");
     expect(overview.projectId).toBe("vc_prj_solo-invoices");
+  });
+
+  test("rejects offline deploy, backend provision, and overview with 503 VIBECLOUD_UNAVAILABLE when allowSandboxFallback is false", async () => {
+    const adapter = createVibeCloudBridgeAdapter({
+      baseUrl: "http://127.0.0.1:4397",
+      fetchImpl: () => Promise.reject(new Error("connect ECONNREFUSED")),
+    });
+
+    await expect(
+      adapter.deploy({
+        workspaceId: "ws_live",
+        projectName: "Real User App",
+        files: { "index.html": "<html></html>" },
+        allowSandboxFallback: false,
+      }),
+    ).rejects.toMatchObject({
+      name: "CloudIntegrationError",
+      code: "VIBECLOUD_UNAVAILABLE",
+      statusCode: 503,
+      provider: "vibecloud",
+    } satisfies Partial<CloudIntegrationError>);
+
+    await expect(
+      adapter.provisionBackend({
+        workspaceId: "ws_live",
+        projectName: "Real User App",
+        capabilities: ["db_auth"],
+        allowSandboxFallback: false,
+      }),
+    ).rejects.toMatchObject({
+      name: "CloudIntegrationError",
+      code: "VIBECLOUD_UNAVAILABLE",
+      statusCode: 503,
+      provider: "vibecloud",
+    } satisfies Partial<CloudIntegrationError>);
+
+    await expect(
+      adapter.getBackendOverview({
+        projectId: "prj_live_123",
+        allowSandboxFallback: false,
+      }),
+    ).rejects.toMatchObject({
+      name: "CloudIntegrationError",
+      code: "VIBECLOUD_UNAVAILABLE",
+      statusCode: 503,
+      provider: "vibecloud",
+    } satisfies Partial<CloudIntegrationError>);
   });
 });

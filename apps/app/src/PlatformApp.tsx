@@ -39,6 +39,30 @@ export function PlatformApp({ store }: PlatformAppProps) {
 
       <TopBar snapshot={snapshot} store={activeStore} />
 
+      {snapshot.auth.authenticated && snapshot.auth.isDemo && (
+        <div
+          role="region"
+          aria-label="Sandbox Demo notice"
+          className="border-b border-border/80 bg-card/70 px-4 py-1.5"
+        >
+          <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span>
+              <span className="font-mono font-medium text-foreground">Sandbox Demo</span>
+              {" · "}
+              Canned preview templates &amp; simulated billing.
+            </span>
+            <button
+              type="button"
+              data-auth-url="/api/auth/google/start?mode=signin"
+              onClick={() => void activeStore.startGoogleAuth("signin")}
+              className="font-medium text-foreground underline decoration-border underline-offset-4 transition-colors hover:decoration-foreground"
+            >
+              Sign in with Google for real AI
+            </button>
+          </div>
+        </div>
+      )}
+
       {snapshot.urgentAlert && (
         <div className="mx-auto w-full max-w-3xl px-4 pt-3">
           <Alert variant="destructive" className="flex items-center justify-between gap-3">

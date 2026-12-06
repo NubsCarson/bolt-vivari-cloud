@@ -433,14 +433,18 @@ function handleCloudStatus(
       connections: summaries,
       providers: {
         vibecloud: {
-          connected: Boolean(vibeCloudRecord) || session.user.isDemo,
-          mode: vibeCloudRecord
-            ? vibeCloudRecord.metadata.mode === "live"
+          connected:
+            Boolean(vibeCloudRecord && vibeCloudRecord.metadata.mode === "live") ||
+            session.user.isDemo,
+          mode:
+            vibeCloudRecord?.metadata.mode === "live"
               ? "live"
-              : "sandbox"
-            : "sandbox",
+              : session.user.isDemo
+                ? "sandbox"
+                : "disconnected",
           accountLabel:
-            vibeCloudRecord?.accountLabel ?? "VibeCloud Control Plane",
+            vibeCloudRecord?.accountLabel ??
+            (session.user.isDemo ? "VibeCloud Sandbox" : null),
           apiUrl: vibeCloudApiUrl,
         },
         supabase: {
@@ -983,11 +987,15 @@ async function handleVibeCloudStatus(
   return jsonResponse(
     {
       ...probe,
-      connected: Boolean(stored.record) || probe.reachable || session.user.isDemo,
+      connected: probe.reachable || session.user.isDemo,
       hasToken: stored.hasToken,
       accountLabel:
         stored.record?.accountLabel ??
-        (probe.reachable ? "VibeCloud Local (:4326)" : "VibeCloud Sandbox"),
+        (probe.reachable
+          ? "VibeCloud Local (:4326)"
+          : session.user.isDemo
+            ? "VibeCloud Sandbox"
+            : "Not configured"),
       connection: stored.record ? toConnectionSummary(stored.record) : null,
       estimatedMonthlyUsd: VIBECLOUD_DEFAULT_ESTIMATE,
       deployments,
@@ -1011,6 +1019,16 @@ async function handleVibeCloudConnect(
   const existing = readStoredVibeCloudState(ctx, userId);
   const apiUrl = resolveVibeCloudApiUrl(parsed.data.apiUrl);
   const probe = await ctx.vibeCloudAdapter.probe(apiUrl);
+  if (!probe.reachable && !session.user.isDemo) {
+    return jsonResponse(
+      {
+        code: "VIBECLOUD_UNAVAILABLE",
+        error: `Could not reach VibeCloud server at ${apiUrl}${probe.error ? ` (${probe.error})` : ""}. Verify the URL is publicly reachable and try again.`,
+        status: probe,
+      },
+      503,
+    );
+  }
   const token = parsed.data.token?.trim() ?? "";
   const encrypted = ctx.cipher.encrypt(
     JSON.stringify({
@@ -1136,6 +1154,7 @@ async function handleVibeCloudDeploy(
       projectName,
       ...(parsed.data.backendCapabilities ? { capabilities: parsed.data.backendCapabilities } : {}),
       apiUrlOverride: apiUrl,
+      allowSandboxFallback: session.user.isDemo,
     });
   } else if (existingBinding) {
     backendResult = await resolveBackendResultForBinding({
@@ -1143,6 +1162,7 @@ async function handleVibeCloudDeploy(
       binding: existingBinding,
       apiUrl,
       accessToken: stored.accessToken,
+      allowSandboxFallback: session.user.isDemo,
     });
   }
 
@@ -1161,6 +1181,7 @@ async function handleVibeCloudDeploy(
     env: mergedEnv,
     baseUrl: apiUrl,
     token: stored.accessToken,
+    allowSandboxFallback: session.user.isDemo,
   });
 
   const deployment = ctx.repos.deployments.create({

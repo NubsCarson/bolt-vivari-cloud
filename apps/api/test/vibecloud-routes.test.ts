@@ -407,4 +407,122 @@ describe("VibeCloud 4-Pack Managed Backend API routes", () => {
       db.close();
     }
   });
+
+  test("never fabricates .preview.vibecloud.example URLs or vc_prj_* backends for real Google users when VibeCloud is offline", async () => {
+    const db = createNodeSqliteDbStore(":memory:");
+    const repos = createDbRepositories(db);
+    const cipher = createFieldCipher("test-vibecel-master-key-2026-abcdef");
+    const realUser = repos.users.upsertGoogleUser({
+      googleSub: "sub_real_builder_1",
+      email: "builder@realcompany.dev",
+      name: "Real Builder",
+      avatarUrl: null,
+    });
+    expect(realUser.isDemo).toBe(false);
+
+    const session: AuthenticatedSession = {
+      sessionId: "sess_real_builder_1",
+      user: realUser,
+      scopes: ["openid", "email", "profile"],
+      hasContextScopes: false,
+    };
+    const workspace = repos.workspaces.create({
+      userId: realUser.id,
+      title: "Production CRM",
+      mode: "studio",
+    });
+
+    const routes = createCloudRoutes({
+      db,
+      repos,
+      cipher,
+      vibeCloudAdapter: createVibeCloudBridgeAdapter({
+        baseUrl: "http://127.0.0.1:4396",
+        fetchImpl: () => Promise.reject(new Error("connect ECONNREFUSED")),
+      }),
+    });
+
+    try {
+      const cloudStatusRes = await routes.handle(
+        new Request("http://localhost:4325/api/cloud/status"),
+        session,
+      );
+      expect(cloudStatusRes?.status).toBe(200);
+      const cloudStatusJson = (await cloudStatusRes!.json()) as {
+        readonly providers: {
+          readonly vibecloud: {
+            readonly connected: boolean;
+            readonly mode: string;
+            readonly accountLabel: string | null;
+          };
+        };
+      };
+      expect(cloudStatusJson.providers.vibecloud.connected).toBe(false);
+      expect(cloudStatusJson.providers.vibecloud.mode).toBe("disconnected");
+      expect(cloudStatusJson.providers.vibecloud.accountLabel).toBeNull();
+
+      const statusRes = await routes.handle(
+        new Request(
+          `http://localhost:4325/api/cloud/vibecloud/status?workspaceId=${encodeURIComponent(workspace.id)}`,
+        ),
+        session,
+      );
+      expect(statusRes?.status).toBe(200);
+      const statusJson = (await statusRes!.json()) as {
+        readonly reachable: boolean;
+        readonly connected: boolean;
+        readonly accountLabel: string;
+      };
+      expect(statusJson.reachable).toBe(false);
+      expect(statusJson.connected).toBe(false);
+      expect(statusJson.accountLabel).toBe("Not configured");
+
+      const connectRes = await routes.handle(
+        new Request("http://localhost:4325/api/cloud/vibecloud/connect", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ apiUrl: "http://127.0.0.1:4396" }),
+        }),
+        session,
+      );
+      expect(connectRes?.status).toBe(503);
+      const connectJson = (await connectRes!.json()) as { readonly code: string };
+      expect(connectJson.code).toBe("VIBECLOUD_UNAVAILABLE");
+
+      const deployRes = await routes.handle(
+        new Request("http://localhost:4325/api/cloud/vibecloud/deploy", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            workspaceId: workspace.id,
+            projectName: "Production CRM",
+          }),
+        }),
+        session,
+      );
+      expect(deployRes?.status).toBe(503);
+      const deployBody = await deployRes!.text();
+      expect(deployBody).toContain("VIBECLOUD_UNAVAILABLE");
+      expect(deployBody).not.toContain("preview.vibecloud.example");
+      expect(repos.deployments.listByWorkspaceId(workspace.id, realUser.id)).toHaveLength(0);
+
+      const provisionRes = await routes.handle(
+        new Request("http://localhost:4325/api/cloud/vibecloud/backend/provision", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            workspaceId: workspace.id,
+            projectName: "Production CRM",
+          }),
+        }),
+        session,
+      );
+      expect(provisionRes?.status).toBe(503);
+      const provisionBody = await provisionRes!.text();
+      expect(provisionBody).toContain("VIBECLOUD_UNAVAILABLE");
+      expect(provisionBody).not.toContain("vc_prj_");
+    } finally {
+      db.close();
+    }
+  });
 });

@@ -226,6 +226,43 @@ describe("Preview crash recovery (Bug B) and strict Origin validation", () => {
       ),
     ).toBe(false);
 
+    expect(
+      resolvePreviewOrigin({
+        currentOrigin: "http://localhost:5173",
+      }),
+    ).toBe("http://bolt-preview.localhost:5173");
+    expect(
+      resolvePreviewOrigin({
+        currentOrigin: "http://127.0.0.1:4173",
+      }),
+    ).toBe("http://bolt-preview.localhost:4173");
+    expect(
+      resolvePreviewOrigin({
+        currentOrigin: "http://[::1]:5173",
+      }),
+    ).toBe("http://bolt-preview.localhost:5173");
+    expect(
+      resolvePreviewOrigin({
+        currentOrigin: "http://app.localhost:5173",
+      }),
+    ).toBe("http://bolt-preview.localhost:5173");
+    expect(
+      resolvePreviewOrigin({
+        currentOrigin: "https://vibecel.dev",
+      }),
+    ).toBe("https://preview.vibecel.dev");
+    expect(
+      resolvePreviewOrigin({
+        currentOrigin: "https://vibecel.dev:8443",
+      }),
+    ).toBe("https://preview.vibecel.dev:8443");
+    expect(
+      resolvePreviewOrigin({
+        currentOrigin: "https://vibecel.dev",
+        previewHost: "sandbox.vibecel.dev",
+      }),
+    ).toBe("https://sandbox.vibecel.dev");
+
     expect(() =>
       resolvePreviewOrigin({
         currentOrigin: "http://localhost:5173",

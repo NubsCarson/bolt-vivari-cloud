@@ -211,6 +211,7 @@ export async function provisionAndStoreWorkspaceBackend(params: {
   readonly projectName: string;
   readonly capabilities?: readonly VibeCloudBackendCapability[];
   readonly apiUrlOverride?: string;
+  readonly allowSandboxFallback: boolean;
 }): Promise<VibeCloudBackendProvisionResult> {
   const existing = readStoredVibeCloudState(params.ctx, params.userId);
   const apiUrl = resolveVibeCloudApiUrl(params.apiUrlOverride ?? existing.apiUrl);
@@ -224,6 +225,7 @@ export async function provisionAndStoreWorkspaceBackend(params: {
       params.capabilities ?? currentBinding?.capabilities ?? DEFAULT_VIBECLOUD_BACKEND_CAPABILITIES,
     baseUrl: apiUrl,
     token: existing.accessToken,
+    allowSandboxFallback: params.allowSandboxFallback,
   });
 
   saveWorkspaceBackendBinding({
@@ -243,11 +245,13 @@ export async function resolveBackendResultForBinding(params: {
   readonly binding: StoredWorkspaceBackendBinding;
   readonly apiUrl: string;
   readonly accessToken: string | null;
+  readonly allowSandboxFallback: boolean;
 }): Promise<VibeCloudBackendProvisionResult> {
   const overview = await params.ctx.vibeCloudAdapter.getBackendOverview({
     projectId: params.binding.projectId,
     baseUrl: params.apiUrl,
     token: params.accessToken,
+    allowSandboxFallback: params.allowSandboxFallback,
   });
   return {
     ...params.binding,
@@ -282,6 +286,7 @@ export async function handleVibeCloudBackendProvision(
     projectName: parsed.data.projectName ?? workspace.title,
     ...(parsed.data.capabilities ? { capabilities: parsed.data.capabilities } : {}),
     ...(parsed.data.apiUrl ? { apiUrlOverride: parsed.data.apiUrl } : {}),
+    allowSandboxFallback: session.user.isDemo,
   });
 
   return jsonResponse(provisioned, 201);
@@ -320,6 +325,7 @@ export async function handleVibeCloudBackendOverview(
     projectId: binding.projectId,
     baseUrl: stored.apiUrl,
     token: stored.accessToken,
+    allowSandboxFallback: session.user.isDemo,
   });
 
   return jsonResponse(

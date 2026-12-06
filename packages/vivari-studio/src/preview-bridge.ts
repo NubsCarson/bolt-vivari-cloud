@@ -35,6 +35,17 @@ export function normalizeOrigin(rawUrl: string): string {
   return parsed.origin;
 }
 
+function isLocalHostname(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase();
+  return (
+    lower === "localhost" ||
+    lower === "127.0.0.1" ||
+    lower === "[::1]" ||
+    lower === "::1" ||
+    lower.endsWith(".localhost")
+  );
+}
+
 export function resolvePreviewOrigin(options: PreviewOriginOptions = {}): string {
   const currentOrigin = options.currentOrigin ?? (typeof location !== "undefined" ? location.origin : "");
   const explicit = options.explicitPreviewOrigin?.trim();
@@ -44,7 +55,10 @@ export function resolvePreviewOrigin(options: PreviewOriginOptions = {}): string
     resolved = normalizeOrigin(explicit);
   } else if (currentOrigin) {
     const parsed = new URL(currentOrigin);
-    const host = options.previewHost ?? VIVARI_PREVIEW_BRIDGE_HOST;
+    const explicitHost = options.previewHost?.trim();
+    const host =
+      explicitHost ||
+      (isLocalHostname(parsed.hostname) ? VIVARI_PREVIEW_BRIDGE_HOST : `preview.${parsed.hostname}`);
     const portPart = parsed.port ? `:${parsed.port}` : "";
     resolved = normalizeOrigin(`${parsed.protocol}//${host}${portPart}`);
   } else {

@@ -7,12 +7,23 @@ import {
 
 export const OAUTH_STATE_COOKIE_NAME = "bolt_oauth_state";
 const OAUTH_STATE_MAX_AGE_MS = 10 * 60 * 1000;
+const GOOGLE_AUTH_ORIGIN = "https://accounts.google.com";
+const GOOGLE_TOKEN_ORIGIN = "https://oauth2.googleapis.com";
+const GOOGLE_USERINFO_ORIGIN = "https://openidconnect.googleapis.com";
+
+function buildGoogleEndpoint(baseUrl: string | undefined, fallbackOrigin: string, pathname: string): URL {
+  const normalizedBase = (baseUrl?.trim() || fallbackOrigin).replace(/\/+$/, "");
+  return new URL(pathname, `${normalizedBase}/`);
+}
 
 export interface GoogleOAuthConfig {
   readonly clientId: string;
   readonly clientSecret: string;
   readonly redirectUri: string;
   readonly stateSigningKey: string;
+  readonly authBaseUrl?: string;
+  readonly tokenBaseUrl?: string;
+  readonly userInfoBaseUrl?: string;
   readonly fetchImpl?: typeof fetch;
 }
 
@@ -106,7 +117,7 @@ export function buildGoogleAuthUrl(
     params.mode === "connect_context"
       ? [...GOOGLE_SIGNIN_SCOPES, ...GOOGLE_CONTEXT_SCOPES]
       : [...GOOGLE_SIGNIN_SCOPES];
-  const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+  const url = buildGoogleEndpoint(config.authBaseUrl, GOOGLE_AUTH_ORIGIN, "/o/oauth2/v2/auth");
   url.searchParams.set("client_id", config.clientId);
   url.searchParams.set("redirect_uri", config.redirectUri);
   url.searchParams.set("response_type", "code");
@@ -137,7 +148,7 @@ export async function exchangeGoogleCode(
     grant_type: "authorization_code",
     redirect_uri: config.redirectUri,
   });
-  const res = await fetcher("https://oauth2.googleapis.com/token", {
+  const res = await fetcher(buildGoogleEndpoint(config.tokenBaseUrl, GOOGLE_TOKEN_ORIGIN, "/token").toString(), {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: body.toString(),
@@ -174,7 +185,7 @@ export async function refreshGoogleAccessToken(
     refresh_token: refreshToken,
     grant_type: "refresh_token",
   });
-  const res = await fetcher("https://oauth2.googleapis.com/token", {
+  const res = await fetcher(buildGoogleEndpoint(config.tokenBaseUrl, GOOGLE_TOKEN_ORIGIN, "/token").toString(), {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: body.toString(),
@@ -204,7 +215,9 @@ export async function fetchGoogleUserInfo(
   accessToken: string,
 ): Promise<GoogleUserInfo> {
   const fetcher = config.fetchImpl ?? fetch;
-  const res = await fetcher("https://openidconnect.googleapis.com/v1/userinfo", {
+  const res = await fetcher(
+    buildGoogleEndpoint(config.userInfoBaseUrl, GOOGLE_USERINFO_ORIGIN, "/v1/userinfo").toString(),
+    {
     headers: { authorization: `Bearer ${accessToken}` },
     signal: AbortSignal.timeout(10_000),
   });
@@ -231,9 +244,11 @@ export async function fetchGoogleUserInfo(
 export async function revokeGoogleToken(
   token: string,
   fetchImpl: typeof fetch = fetch,
+  tokenBaseUrl?: string,
 ): Promise<boolean> {
   const body = new URLSearchParams({ token });
-  const res = await fetchImpl("https://oauth2.googleapis.com/revoke", {
+  const revokeUrl = buildGoogleEndpoint(tokenBaseUrl, GOOGLE_TOKEN_ORIGIN, "/revoke").toString();
+  const res = await fetchImpl(revokeUrl, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: body.toString(),

@@ -27,6 +27,7 @@ export interface ProvisionVibeCloudBackendInput {
   readonly capabilities?: readonly VibeCloudBackendCapability[];
   readonly baseUrl?: string | null;
   readonly token?: string | null;
+  readonly allowSandboxFallback?: boolean;
   readonly fetchImpl?: FetchLike;
 }
 
@@ -34,6 +35,7 @@ export interface FetchVibeCloudBackendOverviewInput {
   readonly projectId: string;
   readonly baseUrl?: string | null;
   readonly token?: string | null;
+  readonly allowSandboxFallback?: boolean;
   readonly fetchImpl?: FetchLike;
 }
 

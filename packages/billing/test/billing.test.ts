@@ -309,7 +309,7 @@ describe("@repo/billing", () => {
     }
   });
 
-  test("verifies Stripe webhook signatures, enforces idempotent replay, and handles full subscription lifecycle", () => {
+  test("verifies Stripe webhook signatures asynchronously via WebCrypto, enforces idempotent replay, and handles full subscription lifecycle", async () => {
     const db = createNodeSqliteDbStore(":memory:");
     let currentTime = Date.UTC(2026, 11, 5, 13, 0, 0);
     try {
@@ -327,12 +327,12 @@ describe("@repo/billing", () => {
         },
       });
 
-      expect(() =>
+      await expect(
         billing.handleStripeWebhook({
           rawBody: "{}",
           signatureHeader: "t=123,v1=invalid",
         }),
-      ).toThrowError(BillingError);
+      ).rejects.toThrowError(BillingError);
 
       const checkoutSubEvent = {
         id: "evt_checkout_pro_1",
@@ -351,7 +351,7 @@ describe("@repo/billing", () => {
         },
       };
       const signedSub = signStripeEvent(checkoutSubEvent);
-      const firstSubResult = billing.handleStripeWebhook(signedSub);
+      const firstSubResult = await billing.handleStripeWebhook(signedSub);
       expect(firstSubResult).toEqual({
         received: true,
         duplicate: false,
@@ -361,7 +361,7 @@ describe("@repo/billing", () => {
         userId: "usr_stripe",
       });
 
-      const replaySubResult = billing.handleStripeWebhook(signedSub);
+      const replaySubResult = await billing.handleStripeWebhook(signedSub);
       expect(replaySubResult.duplicate).toBe(true);
       expect(replaySubResult.handled).toBe(false);
 
@@ -388,8 +388,8 @@ describe("@repo/billing", () => {
         },
       };
       const signedTopup = signStripeEvent(topupEvent);
-      expect(billing.handleStripeWebhook(signedTopup).duplicate).toBe(false);
-      expect(billing.handleStripeWebhook(signedTopup).duplicate).toBe(true);
+      expect((await billing.handleStripeWebhook(signedTopup)).duplicate).toBe(false);
+      expect((await billing.handleStripeWebhook(signedTopup)).duplicate).toBe(true);
       expect(billing.getBillingSummary("usr_stripe").topupRemaining).toBe(5000);
 
       const hold = billing.reserveHold("usr_stripe", "ws_live", "frontier_code");
@@ -433,7 +433,7 @@ describe("@repo/billing", () => {
           },
         },
       };
-      expect(billing.handleStripeWebhook(signStripeEvent(invoicePaidEvent)).handled).toBe(true);
+      expect((await billing.handleStripeWebhook(signStripeEvent(invoicePaidEvent))).handled).toBe(true);
       const afterRenewal = billing.getBillingSummary("usr_stripe");
       expect(afterRenewal.monthlyRemaining).toBe(2000);
       expect(afterRenewal.topupRemaining).toBe(5000);
@@ -464,7 +464,7 @@ describe("@repo/billing", () => {
           },
         },
       };
-      expect(billing.handleStripeWebhook(signStripeEvent(subUpdatedEvent)).handled).toBe(true);
+      expect((await billing.handleStripeWebhook(signStripeEvent(subUpdatedEvent))).handled).toBe(true);
       const afterScale = billing.getBillingSummary("usr_stripe");
       expect(afterScale.tier).toBe("scale");
       expect(afterScale.monthlyRemaining).toBe(6000);
@@ -495,7 +495,7 @@ describe("@repo/billing", () => {
           },
         },
       };
-      expect(billing.handleStripeWebhook(signStripeEvent(subDeletedEvent)).handled).toBe(true);
+      expect((await billing.handleStripeWebhook(signStripeEvent(subDeletedEvent))).handled).toBe(true);
       const afterCancel = billing.getBillingSummary("usr_stripe");
       expect(afterCancel.tier).toBe("free");
       expect(afterCancel.status).toBe("canceled");
@@ -595,8 +595,8 @@ describe("@repo/billing", () => {
           },
         },
         webhooks: {
-          constructEvent: (payload, header, secret) =>
-            Stripe.webhooks.constructEvent(payload, header, secret),
+          constructEventAsync: (payload, header, secret, tolerance, cryptoProvider) =>
+            Stripe.webhooks.constructEventAsync(payload, header, secret, tolerance, cryptoProvider),
         },
       };
 
@@ -754,6 +754,103 @@ describe("@repo/billing", () => {
 
       const unblocked = billing.reserveHold("usr_cap", "ws_cap", "reasoning");
       expect(unblocked.ok).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("verifies Stripe webhooks via SubtleCryptoProvider async path simulating Cloudflare workerd", async () => {
+    const db = createNodeSqliteDbStore(":memory:");
+    const currentTime = Date.UTC(2026, 11, 5, 16, 0, 0);
+    try {
+      createTestUser(db, "usr_workerd", "worker@example.com");
+      const subtleCrypto = Stripe.createSubtleCryptoProvider();
+      let asyncCalls = 0;
+
+      const workerdLikeClient: StripeClientLike = {
+        customers: {
+          create: () => Promise.resolve({ id: "cus_workerd_1" }),
+        },
+        checkout: {
+          sessions: {
+            create: () => Promise.resolve({ id: "cs_workerd_1", url: "https://checkout.stripe.com/c/pay/cs_workerd_1" }),
+          },
+        },
+        billingPortal: {
+          sessions: {
+            create: () => Promise.resolve({ url: "https://billing.stripe.com/p/session/bps_workerd_1" }),
+          },
+        },
+        webhooks: {
+          constructEvent: () => {
+            throw new Error("SubtleCryptoProvider cannot be used in a synchronous context.");
+          },
+          constructEventAsync: (payload, header, secret, tolerance, provider) => {
+            asyncCalls += 1;
+            return Stripe.webhooks.constructEventAsync(
+              payload,
+              header,
+              secret,
+              tolerance,
+              provider ?? subtleCrypto,
+            );
+          },
+        },
+      };
+
+      const billing = createBillingService(db, {
+        now: () => currentTime,
+        stripeClient: workerdLikeClient,
+        webhookSigningKey: TEST_WEBHOOK_SIGNING_KEY,
+        prices: {
+          proMonthly: "price_pro_live",
+          scaleMonthly: "price_scale_live",
+          topup1000: "price_topup_1000",
+          topup2500: "price_topup_2500",
+          topup10000: "price_topup_10000",
+        },
+      });
+
+      const rawBody = JSON.stringify({
+        id: "evt_workerd_sub_1",
+        object: "event",
+        type: "checkout.session.completed",
+        data: {
+          object: {
+            id: "cs_workerd_sub_1",
+            object: "checkout.session",
+            mode: "subscription",
+            customer: "cus_workerd_1",
+            subscription: "sub_workerd_1",
+            client_reference_id: "usr_workerd",
+            metadata: { userId: "usr_workerd", kind: "subscription", targetId: "pro" },
+          },
+        },
+      });
+      const signatureHeader = await Stripe.webhooks.generateTestHeaderStringAsync({
+        payload: rawBody,
+        secret: TEST_WEBHOOK_SIGNING_KEY,
+        cryptoProvider: subtleCrypto,
+      });
+
+      const result = await billing.handleStripeWebhook({
+        rawBody: new TextEncoder().encode(rawBody),
+        signatureHeader,
+      });
+      expect(asyncCalls).toBe(1);
+      expect(result).toEqual({
+        received: true,
+        duplicate: false,
+        eventId: "evt_workerd_sub_1",
+        eventType: "checkout.session.completed",
+        handled: true,
+        userId: "usr_workerd",
+      });
+
+      const summary = billing.getBillingSummary("usr_workerd");
+      expect(summary.tier).toBe("pro");
+      expect(summary.monthlyRemaining).toBe(2000);
+      expect(summary.subscription.stripeCustomerId).toBe("cus_workerd_1");
     } finally {
       db.close();
     }

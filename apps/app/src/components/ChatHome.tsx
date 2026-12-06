@@ -72,20 +72,20 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
             <div className="flex flex-wrap items-center justify-center gap-3 pt-1 text-xs text-muted-foreground">
               <button
                 type="button"
-                disabled={busyAuth}
-                onClick={() => void store.startDemoMode()}
-                className="font-medium text-foreground underline decoration-border underline-offset-4 transition-colors hover:decoration-foreground disabled:opacity-50"
+                data-auth-url="/api/auth/google/start?mode=signin"
+                onClick={() => void store.startGoogleAuth("signin")}
+                className="font-medium text-foreground underline decoration-border underline-offset-4 transition-colors hover:decoration-foreground"
               >
-                {busyAuth ? "Starting demo..." : "Try instant demo"}
+                Sign in with Google
               </button>
               <span aria-hidden="true">·</span>
               <button
                 type="button"
-                data-auth-url="/api/auth/google/start?mode=signin"
-                onClick={() => void store.startGoogleAuth("signin")}
-                className="transition-colors hover:text-foreground"
+                disabled={busyAuth}
+                onClick={() => void store.startDemoMode()}
+                className="transition-colors hover:text-foreground disabled:opacity-50"
               >
-                Sign in with Google
+                {busyAuth ? "Starting sandbox..." : "Try sandbox demo"}
               </button>
             </div>
           )}
@@ -223,13 +223,13 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
           Powered by VibeCloud
         </a>
         <span aria-hidden="true">·</span>
-        <button
-          type="button"
-          onClick={() => store.openModal("privacy")}
-          className="transition-colors hover:text-foreground"
-        >
+        <a href="/privacy" className="transition-colors hover:text-foreground">
           Privacy
-        </button>
+        </a>
+        <span aria-hidden="true">·</span>
+        <a href="/terms" className="transition-colors hover:text-foreground">
+          Terms
+        </a>
       </footer>
     </div>
   );
