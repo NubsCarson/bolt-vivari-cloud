@@ -7,10 +7,12 @@ import type {
   BillingSummaryResponse,
   BuildSuggestion,
   ByokProvider,
+  ChatTurnRequest,
   ContextProfileResponse,
   CreditSummary,
   QuotaExceededPayload,
   Workspace,
+  WorkspaceSnapshotSummary,
   WorkspaceSseEvent,
 } from "@repo/contracts";
 import { TIER_DEFINITIONS, TOP_UP_PACKS } from "@repo/contracts";
@@ -165,13 +167,34 @@ function makeBillingResponse(tier: "free" | "pro" | "scale", credits: number): B
   };
 }
 
-function makeMockApi(options?: { readonly failChatWith402?: boolean }): PlatformApiClient {
+function makeMockApi(options?: {
+  readonly failChatWith402?: boolean;
+  readonly onChatRequest?: (body: ChatTurnRequest) => void;
+  readonly onVibeCloudDeploy?: (env: Readonly<Record<string, string>> | undefined) => void;
+}): PlatformApiClient {
   let authenticated = false;
   let tier: "free" | "pro" | "scale" = "free";
   let credits = 150;
   let contextConnected = false;
   let suggestions = makeInitialSuggestions();
   const workspaces: Workspace[] = [];
+  let snapshots: Array<{
+    readonly summary: WorkspaceSnapshotSummary;
+    readonly files: Readonly<Record<string, string>>;
+  }> = [
+    {
+      summary: {
+        id: "snap-v1",
+        workspaceId: "ws-1",
+        version: 1,
+        label: "v1",
+        fileCount: 1,
+        createdAt: Date.now() - 60_000,
+        isLatest: true,
+      },
+      files: { "src/App.tsx": "export function App() { return <main>Initial v1</main>; }" },
+    },
+  ];
   let byokProviders: ByokProviderStatus[] = [
     { provider: "openrouter", connected: false, accountLabel: null, updatedAt: null },
     { provider: "anthropic", connected: false, accountLabel: null, updatedAt: null },
@@ -298,7 +321,83 @@ function makeMockApi(options?: { readonly failChatWith402?: boolean }): Platform
         createdAt: Date.now(),
       }),
     getLatestSnapshot: () => Promise.resolve(null),
-    streamChat: async function* (): AsyncIterable<WorkspaceSseEvent> {
+    listSnapshots: (workspaceId) =>
+      Promise.resolve({
+        workspaceId,
+        snapshots: snapshots.map((item) => item.summary),
+      }),
+    getSnapshotDetail: (_workspaceId, snapshotId) => {
+      const target = snapshots.find((item) => item.summary.id === snapshotId) ?? snapshots[0];
+      const summary = target?.summary ?? {
+        id: snapshotId,
+        workspaceId: "ws-1",
+        version: 1,
+        label: "v1",
+        fileCount: 1,
+        createdAt: Date.now(),
+        isLatest: true,
+      };
+      return Promise.resolve({
+        snapshot: summary,
+        previousSnapshotId: snapshots[1]?.summary.id ?? null,
+        files: target?.files ?? { "src/App.tsx": "export function App() { return <main>v1</main>; }" },
+        diffs: [
+          {
+            path: "src/App.tsx",
+            kind: "modified",
+            linesAdded: 4,
+            linesRemoved: 1,
+            preview: "+ export function App() { return <main>Retainer Tracker</main>; }",
+          },
+        ],
+      });
+    },
+    restoreSnapshot: (workspaceId, snapshotId) => {
+      const target = snapshots.find((item) => item.summary.id === snapshotId) ?? snapshots[snapshots.length - 1];
+      const nextVersion = snapshots.length + 1;
+      const restoredSummary: WorkspaceSnapshotSummary = {
+        id: `snap-v${nextVersion}`,
+        workspaceId,
+        version: nextVersion,
+        label: `v${nextVersion}`,
+        fileCount: Object.keys(target?.files ?? {}).length || 1,
+        createdAt: Date.now(),
+        isLatest: true,
+      };
+      const restoredFiles = target?.files ?? { "src/App.tsx": "export function App() { return <main>Initial v1</main>; }" };
+      snapshots = [
+        { summary: restoredSummary, files: restoredFiles },
+        ...snapshots.map((item) => ({ ...item, summary: { ...item.summary, isLatest: false } })),
+      ];
+      const ws = workspaces.find((item) => item.id === workspaceId) ?? {
+        id: workspaceId,
+        userId: "u-maya",
+        orgId: null,
+        title: "Restored App",
+        mode: "studio" as const,
+        templateId: null,
+        runtimeAdapter: "platform_gateway" as const,
+        cloudAdapter: "supabase_vercel" as const,
+        previewStatus: "ready" as const,
+        lastSnapshotId: restoredSummary.id,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      return Promise.resolve({
+        workspace: { ...ws, lastSnapshotId: restoredSummary.id },
+        restoredFromSnapshotId: snapshotId,
+        snapshot: restoredSummary,
+        files: restoredFiles,
+      });
+    },
+    enhancePrompt: (input) =>
+      Promise.resolve({
+        enhancedPrompt: `${input.prompt} — include responsive monochrome layout, search filter, and CSV export.`,
+        provider: "demo_enhancer",
+        mode: "demo",
+      }),
+    streamChat: async function* (workspaceId, body): AsyncIterable<WorkspaceSseEvent> {
+      options?.onChatRequest?.(body);
       if (options?.failChatWith402) {
         const payload: QuotaExceededPayload = {
           code: "QUOTA_EXCEEDED",
@@ -313,13 +412,27 @@ function makeMockApi(options?: { readonly failChatWith402?: boolean }): Platform
       }
       await Promise.resolve();
       credits = Math.max(0, credits - 18);
+      const v2Summary: WorkspaceSnapshotSummary = {
+        id: `snap-v${snapshots.length + 1}`,
+        workspaceId,
+        version: snapshots.length + 1,
+        label: `v${snapshots.length + 1}`,
+        fileCount: 1,
+        createdAt: Date.now(),
+        isLatest: true,
+      };
+      const nextFiles = { "src/App.tsx": "export function App() { return <main>Retainer Tracker</main>; }" };
+      snapshots = [
+        { summary: v2Summary, files: nextFiles },
+        ...snapshots.map((item) => ({ ...item, summary: { ...item.summary, isLatest: false } })),
+      ];
       yield { type: "intent_upgrade", mode: "build_app", reason: "Building interactive web app" };
       yield { type: "token", delta: "Generated your Retainer & Invoice Tracker app." };
       yield {
         type: "file_op",
         op: "write",
         path: "src/App.tsx",
-        content: "export function App() { return <main>Retainer Tracker</main>; }",
+        content: nextFiles["src/App.tsx"],
       };
       yield { type: "shell_op", command: "npm run dev" };
       yield {
@@ -330,6 +443,7 @@ function makeMockApi(options?: { readonly failChatWith402?: boolean }): Platform
         outputTokens: 450,
         exactCostMicroUsd: 90_000,
       };
+      yield { type: "snapshot_saved", snapshot: v2Summary };
       yield { type: "credits_updated", creditsCharged: 18, summary: makeCreditSummary(tier, credits) };
       yield { type: "done", finishReason: "stop" };
     },
@@ -472,8 +586,9 @@ function makeMockApi(options?: { readonly failChatWith402?: boolean }): Platform
         },
       }),
     disconnectVibeCloud: () => Promise.resolve(),
-    deployVibeCloud: (input) =>
-      Promise.resolve({
+    deployVibeCloud: (input) => {
+      options?.onVibeCloudDeploy?.(input.env);
+      return Promise.resolve({
         deployment: null,
         result: {
           mode: "live",
@@ -496,7 +611,8 @@ function makeMockApi(options?: { readonly failChatWith402?: boolean }): Platform
             `Preview live at https://${input.projectName}.vibecloud.app`,
           ],
         },
-      }),
+      });
+    },
   };
 }
 
@@ -536,10 +652,15 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
       root.render(<PlatformApp store={store} />);
     });
 
-    expect(container.textContent).toContain("vibecel");
-    expect(container.textContent).toContain("powered by VibeCloud");
-    expect(container.textContent).toContain("From your inbox to a live paid app in one tab — powered by VibeCloud");
+    expect(store.getSnapshot().theme).toBe("dark");
+    expect(store.getSnapshot().resolvedTheme).toBe("dark");
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    expect(container.textContent).toContain("<vibecel/>");
+    expect(container.textContent).toContain("Powered by VibeCloud");
     expect(container.textContent).toContain("What would you like to build?");
+    expect(container.textContent).not.toContain("Frontier cloud AI · Powered by VibeCloud");
+    expect(container.textContent).not.toContain("Try it immediately with zero setup");
+    expect(container.textContent).toContain("Try instant demo");
     expect(container.querySelector('button[data-auth-url="/api/auth/google/start?mode=signin"]')).not.toBeNull();
     expect(container.querySelector("iframe")).toBeNull();
 
@@ -567,7 +688,10 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
 
     expect(store.getSnapshot().route.kind).toBe("studio");
     expect(container.querySelector('iframe[title="Live application preview"]')).not.toBeNull();
-    expect(container.textContent).toContain("src/App.tsx");
+    expect(container.textContent).toContain("Edited 1 file");
+    expect(container.textContent).toContain("Preview");
+    expect(container.textContent).toContain("Code");
+    expect(container.textContent).toContain("Console");
     expect(store.getSnapshot().auth.billing?.availableCredits).toBe(132);
   });
 
@@ -825,7 +949,7 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
-  it("launches a Next.js App Router Full-Stack studio directly from the home quick-build chip", async () => {
+  it("launches a studio directly from the 4 normie quick-starter pills", async () => {
     const api = makeMockApi();
     const { store, container, root } = mountApp(api);
 
@@ -834,23 +958,32 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
       root.render(<PlatformApp store={store} />);
     });
 
-    const nextChip = [...container.querySelectorAll("button")].find((btn) =>
-      btn.textContent?.includes("Next.js App Router Full-Stack"),
+    for (const label of ["Invoice Tracker", "Landing Page", "Habit Dashboard", "Booking Portal"]) {
+      expect(container.textContent).toContain(label);
+    }
+
+    const invoicePill = [...container.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("Invoice Tracker"),
     );
-    expect(nextChip).toBeDefined();
+    expect(invoicePill).toBeDefined();
 
     await act(async () => {
-      nextChip?.click();
+      invoicePill?.click();
       await Promise.resolve();
     });
 
     expect(store.getSnapshot().route.kind).toBe("studio");
-    expect(store.getSnapshot().activeWorkspace?.title).toContain("Next.js App Router");
+    expect(store.getSnapshot().activeWorkspace?.title.toLowerCase()).toContain("invoice");
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
-  it("renders VibeCloud as the default CloudPanel tab with R2 cache status, Dollars-Only estimate, and 1-click deploy", async () => {
-    const api = makeMockApi();
+  it("opens PublishDialog via Publish CTA with quiet VibeCloud estimate, forwards Env Vars, and deploys 1-click", async () => {
+    let deployedEnv: Readonly<Record<string, string>> | undefined;
+    const api = makeMockApi({
+      onVibeCloudDeploy: (env) => {
+        deployedEnv = env;
+      },
+    });
     const { store, container, root } = mountApp(api);
 
     await act(async () => {
@@ -863,18 +996,23 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
     });
 
     await act(async () => {
-      store.setActiveTab("cloud");
+      await store.saveEnvVars({ VITE_STRIPE_PUBLIC_KEY: "pk_test_vibecel" });
+    });
+    expect(store.getSnapshot().envVars.VITE_STRIPE_PUBLIC_KEY).toBe("pk_test_vibecel");
+    expect(store.getSnapshot().files[".env.local"]).toContain("VITE_STRIPE_PUBLIC_KEY=pk_test_vibecel");
+
+    await act(async () => {
+      store.openModal("publish");
       await store.refreshCloud();
     });
 
-    expect(container.textContent).toContain("Connected to VibeCloud (:4326)");
+    expect(container.textContent).toContain("VibeCloud ready");
+    expect(container.textContent).toContain("~$0.12/mo ($0 in browser)");
     expect(container.textContent).toContain("R2 Turbo Cache v8 · 20 GB");
-    expect(container.textContent).toContain("Provider $0.10 + 20% Markup $0.02");
-    expect(container.textContent).toContain("$0.12/mo");
-    expect(container.textContent).toContain("$0.00");
+    expect(container.textContent).toContain("Custom Server / Token");
 
     const deployBtn = [...container.querySelectorAll("button")].find((btn) =>
-      btn.textContent?.includes("Deploy to VibeCloud"),
+      btn.textContent?.includes("Publish to VibeCloud"),
     );
     expect(deployBtn).toBeDefined();
 
@@ -884,9 +1022,64 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
     });
 
     expect(store.getSnapshot().viewState).toBe("STUDIO_DEPLOYED");
-    expect(store.getSnapshot().cloud.vibecloud.lastDeploy?.mode).toBe("live");
+    expect(deployedEnv?.VITE_STRIPE_PUBLIC_KEY).toBe("pk_test_vibecel");
     expect(container.textContent).toContain("Live on VibeCloud");
-    expect(container.textContent).toContain("VibeCloud Dashboard");
+    expect(container.textContent).toContain("Open Live App");
     expect(container.textContent).toContain("Turborepo R2 Cache v8 hit");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("supports version history diff inspection, 1-click snapshot restore, prompt enhance, image attachments, and Cmd+K palette", async () => {
+    let lastChatRequest: ChatTurnRequest | null = null;
+    const api = makeMockApi({
+      onChatRequest: (body) => {
+        lastChatRequest = body;
+      },
+    });
+    const { store, container, root } = mountApp(api);
+
+    await act(async () => {
+      await store.startDemoMode();
+      root.render(<PlatformApp store={store} />);
+    });
+
+    const enhanced = await store.enhancePrompt("invoice app");
+    expect(enhanced?.enhancedPrompt).toContain("CSV export");
+
+    await act(async () => {
+      await store.sendPrompt("Match this screenshot layout", true, [
+        {
+          id: "att-1",
+          name: "mockup.png",
+          mediaType: "image/png",
+          dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+        },
+      ]);
+    });
+
+    const capturedRequest = lastChatRequest as ChatTurnRequest | null;
+    expect(capturedRequest?.attachments).toHaveLength(1);
+    expect(capturedRequest?.attachments?.[0]?.name).toBe("mockup.png");
+    expect(store.getSnapshot().snapshotHistory.snapshots[0]?.label).toBe("v2");
+
+    await act(async () => {
+      await store.refreshSnapshots();
+      await store.inspectSnapshot("snap-v1");
+    });
+    expect(store.getSnapshot().snapshotHistory.selectedDetail?.diffs).toHaveLength(1);
+
+    await act(async () => {
+      await store.restoreSnapshot("snap-v1");
+    });
+    expect(store.getSnapshot().files["src/App.tsx"]).toContain("Initial v1");
+    expect(store.getSnapshot().snapshotHistory.snapshots[0]?.label).toBe("v3");
+
+    await act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true }));
+      return Promise.resolve();
+    });
+    expect(store.getSnapshot().openModal).toBe("command");
+    expect(container.textContent).toContain("Command palette");
+    expect(container.textContent).toContain("Invoice Tracker");
   });
 });

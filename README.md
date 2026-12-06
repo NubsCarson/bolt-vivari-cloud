@@ -2,12 +2,12 @@
 
 **Instant browser apps powered by VibeCloud + Vivari (`@vivari/core@1.3.11`)**, built on **Vibestack (`v0.3.5`)**.
 
-Start from a calm, ChatGPT-simple home screen (*"From your inbox to a live paid app in one tab — powered by VibeCloud"*), sign in with Google SSO (or launch 1-click **Interactive Demo** mode), optionally connect read-only Gmail & Calendar context for personalized *"Best things to build for you"* suggestions, and transition seamlessly into a live in-browser **Vivari Builder Studio** with hot reload, bounded auto-error-repair, Stripe credit metering, Viral OG + Stripe Paywall injection, Eliza CEO `/goal` operator, and **1-click VibeCloud deploy** (with Turborepo R2 Cache v8 and Dollars-Only transparent hosting) alongside Supabase and Vercel.
+Start from a calm, monochrome home screen (*"Describe an app in plain English, drop in a screenshot, and publish it live in one tab"*), sign in with Google SSO (or launch 1-click **Interactive Demo** mode), optionally connect read-only Gmail & Calendar context for personalized *"Best things to build for you"* suggestions, and transition seamlessly into a live in-browser **Vivari Builder Studio** with hot reload, version history & diff restore, bounded auto-error-repair, Stripe credit metering, Viral OG + Stripe Paywall injection, Eliza CEO `/goal` operator, and **1-click VibeCloud deploy** (with Turborepo R2 Cache v8 and Dollars-Only transparent hosting) alongside Supabase and Vercel.
 
 ## Architecture
 
 - **`spec/`** — Formally verified Quint state machines & Dafny proofs (`billingQuota.md`, `contextConsent.md`, `studioSession.md`, `app/`).
-- **`apps/app` (`@repo/app`)** — React 19 + Vite 8 + Tailwind v4 SPA (`@repo/design-system`, `@repo/ui`, COOP/COEP + isolated Vivari preview bridge), featuring the `vibecel` chat-first UX, Portfolio 6-Week Doubling Radar, and first-class **VibeCloud** deploy tab inside `CloudPanel`.
+- **`apps/app` (`@repo/app`)** — React 19 + Vite 8 + Tailwind v4 SPA (`@repo/design-system`, `@repo/ui`, COOP/COEP + isolated Vivari preview bridge), featuring the `vibecel` monochrome chat-first UX, Portfolio 6-Week Doubling Radar, Command Palette (`⌘K`), Version History + Diff Restore, and first-class **VibeCloud** deploy inside `PublishDialog`.
 - **`apps/api` (`@repo/api`)** — Fetch/Worker-compatible HTTP & SSE server (`127.0.0.1:4325` locally via `src/main.ts`; Cloudflare Worker + SQLite Durable Object `BoltCloudStateDO` in production via `src/worker.ts`), wiring Google SSO/Demo Auth, Fetch Metadata middleware, Context Intelligence, Frontier AI Gateway, Stripe Billing, Workspaces/Snapshots, and VibeCloud/Supabase/Vercel Cloud routes.
 - **`packages/contracts` (`@repo/contracts`)** — Shared DTOs plus Day-1 pluggable `AgentRuntimeAdapter` and `ManagedCloudAdapter` interfaces.
 - **`packages/db` (`@repo/db`)** — Node 26 `node:sqlite`, Cloudflare Durable Object `SqlStorage` (`createDurableObjectSqlDbStore`), and Cloudflare D1 stores, 16-table schema, AES-256-GCM + HKDF cipher, and typed repositories.
@@ -33,7 +33,7 @@ pnpm dev
 - **API Server**: `http://127.0.0.1:4325/api/health`
 - **Vibestack Studio**: `http://localhost:4321`
 
-Click **"Try Interactive Demo"** on the home screen to load *Maya Lin — Product Studio Founder* with seeded Gmail/Calendar workflow suggestions, simulated Stripe billing upgrades/top-ups, live Vivari preview builds, and 1-click VibeCloud (live when running on `:4326` or instant sandbox fallback), Supabase, and Vercel deployments without needing any API keys.
+Click **"Try instant demo"** on the home screen to load *Maya Lin — Product Studio Founder* with seeded Gmail/Calendar workflow suggestions, simulated Stripe billing upgrades/top-ups, live Vivari preview builds, and 1-click **VibeCloud** (live when running on `:4326` or instant sandbox fallback), Supabase, and Vercel deployments without needing any API keys.
 
 ## Production Configuration
 

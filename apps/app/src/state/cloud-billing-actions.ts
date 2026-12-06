@@ -213,7 +213,10 @@ function createVibeCloudActions(
       const controller = kernel.getStudioController();
       const files = controller ? (await controller.exportSnapshot()).files : kernel.getState().files;
       const binding = kernel.getState().cloud.activeDbBinding;
-      const env = includeSupabaseEnv ? (binding?.publicEnv ?? {}) : {};
+      const env = {
+        ...kernel.getState().envVars,
+        ...(includeSupabaseEnv ? (binding?.publicEnv ?? {}) : {}),
+      };
       const { result } = await api.deployVibeCloud({
         workspaceId,
         projectName,
@@ -418,7 +421,10 @@ function createCloudActions(api: PlatformApiClient, kernel: StoreKernel) {
     try {
       const controller = kernel.getStudioController();
       const files = controller ? (await controller.exportSnapshot()).files : kernel.getState().files;
-      const env = kernel.getState().cloud.activeDbBinding?.publicEnv ?? {};
+      const env = {
+        ...kernel.getState().envVars,
+        ...(kernel.getState().cloud.activeDbBinding?.publicEnv ?? {}),
+      };
       const { deployId } = await api.deployVercel({ workspaceId, projectName, files, env });
       kernel.setState({ cloud: { ...kernel.getState().cloud, deployId } });
 

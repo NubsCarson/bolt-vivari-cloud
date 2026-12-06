@@ -720,8 +720,23 @@ function createWorkspacesRepos(db: DbStore) {
     },
     getLatest(workspaceId: string): WorkspaceSnapshot | undefined {
       const row = db.queryOne<WorkspaceSnapshotRow>(
-        "SELECT * FROM workspace_snapshots WHERE workspace_id = ? ORDER BY created_at DESC LIMIT 1",
+        "SELECT * FROM workspace_snapshots WHERE workspace_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
         [workspaceId],
+      );
+      return row ? mapSnapshot(row) : undefined;
+    },
+    listByWorkspaceId(workspaceId: string): readonly WorkspaceSnapshot[] {
+      return db
+        .query<WorkspaceSnapshotRow>(
+          "SELECT * FROM workspace_snapshots WHERE workspace_id = ? ORDER BY created_at ASC, rowid ASC",
+          [workspaceId],
+        )
+        .map(mapSnapshot);
+    },
+    findByIdForWorkspace(workspaceId: string, snapshotId: string): WorkspaceSnapshot | undefined {
+      const row = db.queryOne<WorkspaceSnapshotRow>(
+        "SELECT * FROM workspace_snapshots WHERE workspace_id = ? AND id = ?",
+        [workspaceId, snapshotId],
       );
       return row ? mapSnapshot(row) : undefined;
     },

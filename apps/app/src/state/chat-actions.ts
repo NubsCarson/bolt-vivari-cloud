@@ -3,12 +3,32 @@ import type {
   ChatFileAction,
   ChatMessage,
   ChatShellAction,
+  EnhancePromptResponse,
+  ImageAttachment,
   ModelLane,
   Workspace,
+  WorkspaceSnapshotSummary,
 } from "@repo/contracts";
 import { ApiHttpError, type PlatformApiClient, isQuotaExceededPayload } from "../api/client.ts";
 import { buildLocalFileTree } from "../vivari/bridge.ts";
-import { DEFAULT_REPAIR, type StoreKernel } from "./types.ts";
+import { DEFAULT_REPAIR, DEFAULT_SNAPSHOT_HISTORY, type StoreKernel } from "./types.ts";
+
+function recordSnapshotSummary(kernel: StoreKernel, summary: WorkspaceSnapshotSummary): void {
+  const cur = kernel.getState();
+  const existing = cur.snapshotHistory.snapshots
+    .filter((item) => item.id !== summary.id)
+    .map((item) => ({ ...item, isLatest: false }));
+  const nextSnapshots: WorkspaceSnapshotSummary[] = [{ ...summary, isLatest: true }, ...existing];
+  kernel.setState({
+    activeWorkspace: cur.activeWorkspace
+      ? { ...cur.activeWorkspace, lastSnapshotId: summary.id }
+      : cur.activeWorkspace,
+    snapshotHistory: {
+      ...cur.snapshotHistory,
+      snapshots: nextSnapshots,
+    },
+  });
+}
 
 const DEV_SERVER_CMD =
   /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|preview)\b|\b(?:vite|next\s+dev|astro\s+dev|nuxt\s+dev)\b/i;
@@ -38,6 +58,7 @@ async function ensureWorkspaceForPrompt(
     workspaces: [workspace, ...current.workspaces.filter((w) => w.id !== workspace.id)],
     activeWorkspace: workspace,
     messages: [],
+    snapshotHistory: DEFAULT_SNAPSHOT_HISTORY,
   });
   if (forceStudio) {
     kernel.transitionToStudio(workspace.id, "STUDIO_BOOTING");
@@ -95,6 +116,8 @@ async function runAutoRepair(
         });
       } else if (event.type === "file_op") {
         await controller.applyFileOps([{ op: event.op, path: event.path, content: event.content }]);
+      } else if (event.type === "snapshot_saved") {
+        recordSnapshotSummary(kernel, event.snapshot);
       } else if (event.type === "credits_updated") {
         const snap = kernel.getState();
         kernel.setState({
@@ -154,10 +177,12 @@ async function runPromptTurn(
   kernel: StoreKernel,
   rawPrompt: string,
   forceStudio: boolean,
+  attachments: readonly ImageAttachment[] | undefined,
   setAbort: (abort: AbortController | null) => void,
   onGoalCommand?: (goalText: string) => Promise<void>,
 ): Promise<void> {
   const prompt = rawPrompt.trim();
+  const safeAttachments = attachments && attachments.length > 0 ? [...attachments] : undefined;
   if (!prompt || kernel.getState().busyChat) return;
 
   const goalMatch = GOAL_COMMAND_PATTERN.exec(prompt);
@@ -179,7 +204,10 @@ async function runPromptTurn(
       id: `local-user-${Date.now()}`,
       workspaceId: workspace.id,
       role: "user",
-      content: { text: prompt },
+      content: {
+        text: prompt,
+        ...(safeAttachments ? { attachments: safeAttachments } : {}),
+      },
       modelId: null,
       lane: null,
       inputTokens: 0,
@@ -196,6 +224,7 @@ async function runPromptTurn(
     const shellOps: ChatShellAction[] = [];
     let usedModel: string | null = null;
     let creditsCharged = 0;
+    let receivedSnapshotEvent = false;
     const selectedLane = kernel.getState().selectedLane;
     const usedLane: ModelLane | null = selectedLane === "auto" ? null : selectedLane;
 
@@ -223,6 +252,7 @@ async function runPromptTurn(
           supabaseBound: kernel.getState().cloud.activeDbBinding !== null,
         },
         preferByokProvider: kernel.getState().byok.preferredProvider ?? undefined,
+        ...(safeAttachments ? { attachments: safeAttachments } : {}),
       },
       abort.signal,
     )) {
@@ -266,6 +296,9 @@ async function runPromptTurn(
         });
       } else if (event.type === "usage") {
         usedModel = event.model;
+      } else if (event.type === "snapshot_saved") {
+        receivedSnapshotEvent = true;
+        recordSnapshotSummary(kernel, event.snapshot);
       } else if (event.type === "credits_updated") {
         creditsCharged = event.creditsCharged;
         const snap = kernel.getState();
@@ -307,8 +340,23 @@ async function runPromptTurn(
 
     const controller = kernel.getStudioController();
     if (fileOps.length > 0 && controller) {
-      const snapshotPayload = await controller.exportSnapshot();
-      void api.saveSnapshot(workspace.id, snapshotPayload).catch(() => undefined);
+      if (!receivedSnapshotEvent) {
+        const snapshotPayload = await controller.exportSnapshot();
+        void api
+          .saveSnapshot(workspace.id, snapshotPayload)
+          .then(async () => {
+            if (api.listSnapshots) {
+              const list = await api.listSnapshots(workspace.id);
+              kernel.setState({
+                snapshotHistory: {
+                  ...kernel.getState().snapshotHistory,
+                  snapshots: list.snapshots,
+                },
+              });
+            }
+          })
+          .catch(() => undefined);
+      }
       const check = await controller.checkPreview();
       if (!check.passed && check.errors.length > 0) {
         void runAutoRepair(api, kernel, check.errors.join("\n"), 1);
@@ -350,8 +398,38 @@ export function createChatAndRepairActions(
   const triggerRepair = (errorTrace: string, explicitAttempt?: number) =>
     runAutoRepair(api, kernel, errorTrace, explicitAttempt);
 
-  const sendPrompt = (rawPrompt: string, forceStudio = false) =>
-    runPromptTurn(api, kernel, rawPrompt, forceStudio, setAbort, onGoalCommand);
+  const sendPrompt = (
+    rawPrompt: string,
+    forceStudio = false,
+    attachments?: readonly ImageAttachment[],
+  ) => runPromptTurn(api, kernel, rawPrompt, forceStudio, attachments, setAbort, onGoalCommand);
+
+  const enhancePrompt = async (rawPrompt: string): Promise<EnhancePromptResponse | null> => {
+    const clean = rawPrompt.trim();
+    if (!clean || !api.enhancePrompt) return null;
+    kernel.setState({ busyEnhance: true, urgentAlert: null });
+    try {
+      if (!kernel.getState().auth.authenticated) {
+        await kernel.startDemoMode();
+      }
+      if (!kernel.getState().auth.authenticated) {
+        kernel.setState({ busyEnhance: false });
+        return null;
+      }
+      const result = await api.enhancePrompt({
+        prompt: clean,
+        workspaceId: kernel.getState().activeWorkspace?.id,
+      });
+      kernel.setState({ busyEnhance: false, announcement: "Prompt enhanced." });
+      return result;
+    } catch (err) {
+      kernel.setState({
+        busyEnhance: false,
+        urgentAlert: err instanceof Error ? err.message : "Could not enhance prompt.",
+      });
+      return null;
+    }
+  };
 
   const launchSuggestion = async (suggestion: BuildSuggestion): Promise<void> => {
     try {
@@ -403,5 +481,5 @@ export function createChatAndRepairActions(
     }
   };
 
-  return { sendPrompt, launchSuggestion, stopStreaming, triggerRepair, reportPreviewCrash };
+  return { sendPrompt, enhancePrompt, launchSuggestion, stopStreaming, triggerRepair, reportPreviewCrash };
 }

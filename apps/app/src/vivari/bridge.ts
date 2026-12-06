@@ -10,10 +10,13 @@ import type {
 import type {
   CheckPreviewOptions,
   MountCodeEditorOptions,
+  MountFilesOptions,
   MountTerminalOptions,
   MountedCodeEditor,
   MountedTerminal,
+  RestoreSnapshotOptions,
   RunShellOptions,
+  SetEnvVarsOptions,
   ShellRunResult,
   VivariStudioController,
   VivariStudioControllerOptions,
@@ -114,6 +117,7 @@ export function createTestStudioController(
 ): VivariStudioController {
   const listeners = new Set<() => void>();
   let files: Record<string, string> = { ...initialFiles };
+  let envVars: Record<string, string> = {};
   let terminalChunks: VivariTerminalChunk[] = [];
   let status: VivariRuntimeStatus = "idle";
   let activeFilePath: string | null = Object.keys(initialFiles)[0] ?? null;
@@ -121,6 +125,24 @@ export function createTestStudioController(
   let crashed = false;
   let lastError: string | null = null;
   let repairAttempt = 0;
+
+  const parseDotEnv = (raw: string): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const eq = trimmed.indexOf("=");
+      if (eq <= 0) continue;
+      const key = trimmed.slice(0, eq).trim();
+      const val = trimmed.slice(eq + 1).trim();
+      if (key) out[key] = val;
+    }
+    return out;
+  };
+
+  if (typeof initialFiles[".env.local"] === "string") {
+    envVars = parseDotEnv(initialFiles[".env.local"]);
+  }
 
   const makePreview = (): VivariPreviewState => ({
     port: 5173,
@@ -138,6 +160,7 @@ export function createTestStudioController(
       error: lastError,
       previewOrigin: "http://bolt-preview.localhost:5173",
       files: { ...files },
+      envVars: { ...envVars },
       fileTree: buildLocalFileTree(files),
       activeFilePath,
       previews: preview ? [preview] : [],
@@ -179,11 +202,29 @@ export function createTestStudioController(
       emit();
       return Promise.resolve();
     },
-    mountFiles: (nextFiles) => {
-      files = { ...nextFiles };
+    mountFiles: (nextFiles, options?: MountFilesOptions) => {
+      files = options?.replace === false ? { ...files, ...nextFiles } : { ...nextFiles };
+      if (typeof files[".env.local"] === "string") {
+        envVars = parseDotEnv(files[".env.local"]);
+      }
       activeFilePath = activeFilePath && files[activeFilePath] !== undefined
         ? activeFilePath
         : Object.keys(files)[0] ?? null;
+      if (options?.reloadPreview) reloadNonce += 1;
+      emit();
+      return Promise.resolve();
+    },
+    restoreSnapshot: (nextFiles, options?: RestoreSnapshotOptions) => {
+      const preservedEnv = options?.preserveEnvVars !== false ? files[".env.local"] : undefined;
+      files = { ...nextFiles };
+      if (preservedEnv !== undefined && files[".env.local"] === undefined) {
+        files[".env.local"] = preservedEnv;
+      }
+      envVars = typeof files[".env.local"] === "string" ? parseDotEnv(files[".env.local"]) : {};
+      activeFilePath = activeFilePath && files[activeFilePath] !== undefined
+        ? activeFilePath
+        : Object.keys(files)[0] ?? null;
+      if (options?.reloadPreview !== false) reloadNonce += 1;
       emit();
       return Promise.resolve();
     },
@@ -240,9 +281,18 @@ export function createTestStudioController(
       emit();
       return Promise.resolve({ processId: "local-sh", exitCode: 0, output: `$ ${command}\n`, running: false });
     },
-    setEnvVars: (vars) => {
-      const content = `${Object.entries(vars).map(([k, v]) => `${k}=${v}`).join("\n")}\n`;
-      files = { ...files, ".env.local": content };
+    getEnvVars: () => ({ ...envVars }),
+    setEnvVars: (vars, options?: SetEnvVarsOptions) => {
+      envVars = options?.replace ? { ...vars } : { ...envVars, ...vars };
+      const lines = Object.entries(envVars).map(([k, v]) => `${k}=${v}`);
+      if (lines.length > 0) {
+        files = { ...files, ".env.local": `${lines.join("\n")}\n` };
+      } else {
+        const next = { ...files };
+        delete next[".env.local"];
+        files = next;
+      }
+      if (options?.reloadPreview) reloadNonce += 1;
       emit();
       return Promise.resolve();
     },

@@ -1,4 +1,4 @@
-import type { ByokProvider, ModelLane, WorkspaceSummaryInput } from "./agent-runtime.ts";
+import type { ByokProvider, ImageAttachment, ModelLane, WorkspaceSummaryInput } from "./agent-runtime.ts";
 
 export type WorkspaceMode = "chat" | "studio";
 
@@ -51,6 +51,7 @@ export interface ChatShellAction {
 
 export interface ChatMessageContent {
   readonly text: string;
+  readonly attachments?: readonly ImageAttachment[];
   readonly fileOps?: readonly ChatFileAction[];
   readonly shellOps?: readonly ChatShellAction[];
   readonly repairAttempt?: number;
@@ -88,6 +89,57 @@ export interface WorkspaceSnapshotPayload {
   readonly files: Readonly<Record<string, string>>;
 }
 
+export type SnapshotFileDiffKind = "added" | "modified" | "deleted";
+
+export interface SnapshotFileDiffEntry {
+  readonly path: string;
+  readonly kind: SnapshotFileDiffKind;
+  readonly linesAdded: number;
+  readonly linesRemoved: number;
+  readonly preview: string;
+}
+
+export interface WorkspaceSnapshotSummary {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly version: number;
+  readonly label: string;
+  readonly fileCount: number;
+  readonly createdAt: number;
+  readonly isLatest: boolean;
+}
+
+export interface WorkspaceSnapshotListResponse {
+  readonly workspaceId: string;
+  readonly snapshots: readonly WorkspaceSnapshotSummary[];
+}
+
+export interface WorkspaceSnapshotDetailResponse {
+  readonly snapshot: WorkspaceSnapshotSummary;
+  readonly previousSnapshotId: string | null;
+  readonly files: Readonly<Record<string, string>>;
+  readonly diffs: readonly SnapshotFileDiffEntry[];
+}
+
+export interface WorkspaceSnapshotRestoreResponse {
+  readonly workspace: Workspace;
+  readonly restoredFromSnapshotId: string;
+  readonly snapshot: WorkspaceSnapshotSummary;
+  readonly files: Readonly<Record<string, string>>;
+}
+
+export interface EnhancePromptRequest {
+  readonly prompt: string;
+  readonly workspaceId?: string;
+  readonly stack?: string;
+}
+
+export interface EnhancePromptResponse {
+  readonly enhancedPrompt: string;
+  readonly provider: string;
+  readonly mode: "live" | "demo";
+}
+
 export interface CreateWorkspaceInput {
   readonly title?: string;
   readonly mode?: WorkspaceMode;
@@ -108,6 +160,7 @@ export interface ChatTurnRequest {
   readonly mode?: WorkspaceMode;
   readonly workspaceSummary?: WorkspaceSummaryInput;
   readonly preferByokProvider?: ByokProvider;
+  readonly attachments?: readonly ImageAttachment[];
 }
 
 export interface RepairTurnRequest {

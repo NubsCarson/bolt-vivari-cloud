@@ -3,8 +3,10 @@ import { X } from "lucide-react";
 import { Alert, Button } from "@repo/ui";
 import { BillingDialog } from "./components/BillingDialog.tsx";
 import { ChatHome } from "./components/ChatHome.tsx";
-import { CloudDialog } from "./components/CloudDialog.tsx";
+import { CommandPalette } from "./components/CommandPalette.tsx";
+import { EnvVarsDialog } from "./components/EnvVarsDialog.tsx";
 import { PrivacyDialog } from "./components/PrivacyDialog.tsx";
+import { PublishDialog } from "./components/PublishDialog.tsx";
 import { StudioWorkbench } from "./components/StudioWorkbench.tsx";
 import { TopBar } from "./components/TopBar.tsx";
 import { type PlatformStore, createPlatformStore } from "./state/platform-store.ts";
@@ -38,7 +40,7 @@ export function PlatformApp({ store }: PlatformAppProps) {
       <TopBar snapshot={snapshot} store={activeStore} />
 
       {snapshot.urgentAlert && (
-        <div className="mx-auto w-full max-w-4xl px-4 pt-3">
+        <div className="mx-auto w-full max-w-3xl px-4 pt-3">
           <Alert variant="destructive" className="flex items-center justify-between gap-3">
             <span>{snapshot.urgentAlert}</span>
             <Button
@@ -62,7 +64,9 @@ export function PlatformApp({ store }: PlatformAppProps) {
 
       <BillingDialog snapshot={snapshot} store={activeStore} />
       <PrivacyDialog snapshot={snapshot} store={activeStore} />
-      <CloudDialog snapshot={snapshot} store={activeStore} />
+      <PublishDialog snapshot={snapshot} store={activeStore} />
+      <EnvVarsDialog snapshot={snapshot} store={activeStore} />
+      <CommandPalette snapshot={snapshot} store={activeStore} />
 
       <p role="status" aria-live="polite" className="sr-only">
         {snapshot.announcement}

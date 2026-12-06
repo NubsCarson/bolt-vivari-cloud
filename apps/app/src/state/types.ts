@@ -11,9 +11,11 @@ import type {
   DatabaseBinding,
   DatabaseSummary,
   DeploymentStatus,
+  EnhancePromptResponse,
   GenerateGtmPlaybookRequest,
   GtmArtifactStatus,
   GtmPlaybook,
+  ImageAttachment,
   InjectStripePaywallRequest,
   InjectViralGrowthRequest,
   ModelLane,
@@ -36,15 +38,25 @@ import type {
   VivariTerminalChunk,
   Workspace,
   WorkspaceGrowthOverviewResponse,
+  WorkspaceSnapshotDetailResponse,
+  WorkspaceSnapshotSummary,
 } from "@repo/contracts";
 import type { ApiHealthResponse, ByokProviderStatus } from "../api/client.ts";
 import type { VivariStudioController } from "../vivari/bridge.ts";
 
 export type ThemePreference = "system" | "light" | "dark";
 export type LaneSelection = "auto" | ModelLane;
-export type StudioTab = "preview" | "code" | "terminal" | "cloud" | "launch" | "eliza_ceo";
+export type StudioTab = "preview" | "code" | "console" | "launch" | "eliza_ceo";
 export type PreviewViewport = "desktop" | "tablet" | "mobile";
-export type ModalKind = "billing" | "privacy" | "cloud" | null;
+export type ModalKind = "billing" | "privacy" | "publish" | "env" | "command" | null;
+
+export interface SnapshotHistoryState {
+  readonly snapshots: readonly WorkspaceSnapshotSummary[];
+  readonly selectedDetail: WorkspaceSnapshotDetailResponse | null;
+  readonly loadingList: boolean;
+  readonly loadingDetail: boolean;
+  readonly restoring: boolean;
+}
 
 export interface StreamingAssistantDraft {
   readonly text: string;
@@ -108,6 +120,7 @@ export interface PlatformSnapshot {
   readonly busyAuth: boolean;
   readonly busyContext: boolean;
   readonly busyChat: boolean;
+  readonly busyEnhance: boolean;
   readonly busyBilling: boolean;
   readonly viewState: StudioViewState;
   readonly route: { readonly kind: "home" } | { readonly kind: "studio"; readonly workspaceId: string };
@@ -121,12 +134,14 @@ export interface PlatformSnapshot {
   readonly activeTab: StudioTab;
   readonly previewViewport: PreviewViewport;
   readonly files: Readonly<Record<string, string>>;
+  readonly envVars: Readonly<Record<string, string>>;
   readonly fileTree: readonly VivariFileNode[];
   readonly selectedFilePath: string | null;
   readonly terminal: readonly VivariTerminalChunk[];
   readonly previewState: VivariPreviewState | null;
   readonly activePreviewUrl: string | null;
   readonly runtimeStatus: "idle" | "booting" | "ready" | "error";
+  readonly snapshotHistory: SnapshotHistoryState;
   readonly autoRepair: AutoRepairState;
   readonly billing: BillingSummaryResponse | null;
   readonly quotaBlocked: QuotaExceededPayload | null;
@@ -175,9 +190,18 @@ export interface PlatformStore {
   readonly openWorkspace: (workspaceId: string) => Promise<void>;
   readonly openWorkspaceTab: (workspaceId: string, tab: StudioTab) => Promise<void>;
   readonly launchSuggestion: (suggestion: BuildSuggestion) => Promise<void>;
-  readonly sendPrompt: (prompt: string, forceStudio?: boolean) => Promise<void>;
+  readonly sendPrompt: (
+    prompt: string,
+    forceStudio?: boolean,
+    attachments?: readonly ImageAttachment[],
+  ) => Promise<void>;
+  readonly enhancePrompt: (prompt: string) => Promise<EnhancePromptResponse | null>;
   readonly stopStreaming: () => void;
   readonly triggerRepair: (errorTrace: string, attempt?: number) => Promise<void>;
+  readonly refreshSnapshots: () => Promise<void>;
+  readonly inspectSnapshot: (snapshotId: string) => Promise<void>;
+  readonly restoreSnapshot: (snapshotId: string) => Promise<void>;
+  readonly saveEnvVars: (vars: Readonly<Record<string, string>>) => Promise<void>;
   readonly attachPreviewIframe: (frame: HTMLIFrameElement | null) => () => void;
   readonly reloadPreview: () => void;
   readonly exportWorkspaceZip: () => Promise<void>;
@@ -292,4 +316,12 @@ export const DEFAULT_GROWTH: GrowthState = {
   ogRefreshNonce: 0,
   busy: false,
   busyGoal: false,
+};
+
+export const DEFAULT_SNAPSHOT_HISTORY: SnapshotHistoryState = {
+  snapshots: [],
+  selectedDetail: null,
+  loadingList: false,
+  loadingDetail: false,
+  restoring: false,
 };

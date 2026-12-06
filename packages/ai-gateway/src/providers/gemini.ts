@@ -1,5 +1,6 @@
 import { calculateCostMicroUsd } from "../models.ts";
 import { parseSseStream } from "../sse.ts";
+import { toGeminiParts, type GeminiContentPart } from "./multimodal.ts";
 import {
   ProviderHttpError,
   isRetryableHttpStatus,
@@ -27,7 +28,7 @@ interface GeminiChunkPayload {
 
 function buildGeminiBody(req: ProviderCallRequest): Record<string, unknown> {
   const systemParts: string[] = [req.systemPrompt];
-  const contents: { readonly role: "user" | "model"; readonly parts: readonly { readonly text: string }[] }[] = [];
+  const contents: { readonly role: "user" | "model"; readonly parts: readonly GeminiContentPart[] }[] = [];
 
   for (const msg of req.messages) {
     if (msg.role === "system") {
@@ -35,7 +36,7 @@ function buildGeminiBody(req: ProviderCallRequest): Record<string, unknown> {
     } else {
       contents.push({
         role: msg.role === "assistant" ? "model" : "user",
-        parts: [{ text: msg.content }],
+        parts: toGeminiParts(msg),
       });
     }
   }

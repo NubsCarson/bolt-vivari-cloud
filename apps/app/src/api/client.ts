@@ -16,6 +16,8 @@ import type {
   DatabaseSummary,
   DeployWorkspaceResult,
   DeploymentEvent,
+  EnhancePromptRequest,
+  EnhancePromptResponse,
   GenerateGtmPlaybookRequest,
   GtmArtifact,
   GtmArtifactStatus,
@@ -43,7 +45,10 @@ import type {
   WorkspaceGrowthConfigRecord,
   WorkspaceGrowthOverviewResponse,
   WorkspaceSnapshot,
+  WorkspaceSnapshotDetailResponse,
+  WorkspaceSnapshotListResponse,
   WorkspaceSnapshotPayload,
+  WorkspaceSnapshotRestoreResponse,
   WorkspaceSseEvent,
 } from "@repo/contracts";
 
@@ -151,6 +156,10 @@ export interface PlatformApiClient {
   deleteWorkspace(id: string): Promise<void>;
   saveSnapshot(id: string, payload: WorkspaceSnapshotPayload): Promise<WorkspaceSnapshot>;
   getLatestSnapshot(id: string): Promise<WorkspaceSnapshotPayload | null>;
+  listSnapshots?(id: string): Promise<WorkspaceSnapshotListResponse>;
+  getSnapshotDetail?(id: string, snapshotId: string): Promise<WorkspaceSnapshotDetailResponse>;
+  restoreSnapshot?(id: string, snapshotId: string): Promise<WorkspaceSnapshotRestoreResponse>;
+  enhancePrompt?(input: EnhancePromptRequest): Promise<EnhancePromptResponse>;
   streamChat(
     workspaceId: string,
     body: ChatTurnRequest,
@@ -446,6 +455,74 @@ function createGrowthApiClient(fetchFn: typeof fetch): Pick<
   };
 }
 
+function createVibeCloudApiMethods(fetchFn: typeof fetch) {
+  return {
+    getVibeCloudStatus: async (): Promise<VibeCloudStatusResponse> => {
+      const data = await requestJson<
+        | VibeCloudStatusResponse
+        | (VibeCloudProbeStatus & {
+            readonly status?: VibeCloudProbeStatus;
+            readonly connection?: CloudConnectionSummary | null;
+          })
+      >(fetchFn, "/api/cloud/vibecloud/status");
+      if ("probe" in data && data.probe) {
+        return { probe: data.probe, connection: data.connection ?? null };
+      }
+      if ("status" in data && data.status) {
+        return { probe: data.status, connection: data.connection ?? null };
+      }
+      const flat = data as VibeCloudProbeStatus & {
+        readonly connection?: CloudConnectionSummary | null;
+      };
+      return {
+        probe: {
+          reachable: flat.reachable,
+          mode: flat.mode,
+          apiUrl: flat.apiUrl,
+          cacheEnabled: flat.cacheEnabled,
+          cacheQuotaGb: flat.cacheQuotaGb,
+          checkedAt: flat.checkedAt,
+          ...(flat.error ? { error: flat.error } : {}),
+        },
+        connection: flat.connection ?? null,
+      };
+    },
+    connectVibeCloud: async (input: VibeCloudConnectInput): Promise<VibeCloudConnectResponse> => {
+      const data = await requestJson<
+        VibeCloudConnectResponse | CloudConnectionSummary
+      >(fetchFn, "/api/cloud/vibecloud/connect", {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+      if ("connection" in data) {
+        const probe = data.probe ?? data.status;
+        return {
+          connection: data.connection,
+          ...(probe ? { probe } : {}),
+        };
+      }
+      return { connection: data };
+    },
+    disconnectVibeCloud: () =>
+      requestJson<void>(fetchFn, "/api/cloud/vibecloud", { method: "DELETE" }),
+    deployVibeCloud: async (input: VibeCloudDeployInput): Promise<VibeCloudDeployResponse> => {
+      const data = await requestJson<
+        VibeCloudDeployResponse | VibeCloudDeployResult
+      >(fetchFn, "/api/cloud/vibecloud/deploy", {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+      if ("result" in data) {
+        return {
+          deployment: data.deployment ?? null,
+          result: data.result,
+        };
+      }
+      return { deployment: null, result: data };
+    },
+  };
+}
+
 export function createPlatformApiClient(fetchFn: typeof fetch = fetch): PlatformApiClient {
   return {
     getHealth: async () => {
@@ -508,6 +585,27 @@ export function createPlatformApiClient(fetchFn: typeof fetch = fetch): Platform
         throw err;
       }
     },
+    listSnapshots: (id) =>
+      requestJson<WorkspaceSnapshotListResponse>(
+        fetchFn,
+        `/api/workspaces/${encodeURIComponent(id)}/snapshots`,
+      ),
+    getSnapshotDetail: (id, snapshotId) =>
+      requestJson<WorkspaceSnapshotDetailResponse>(
+        fetchFn,
+        `/api/workspaces/${encodeURIComponent(id)}/snapshots/${encodeURIComponent(snapshotId)}`,
+      ),
+    restoreSnapshot: (id, snapshotId) =>
+      requestJson<WorkspaceSnapshotRestoreResponse>(
+        fetchFn,
+        `/api/workspaces/${encodeURIComponent(id)}/snapshots/${encodeURIComponent(snapshotId)}/restore`,
+        { method: "POST" },
+      ),
+    enhancePrompt: (input) =>
+      requestJson<EnhancePromptResponse>(fetchFn, "/api/chat/enhance", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
     streamChat: (workspaceId, body, signal) =>
       readSseStream<WorkspaceSseEvent>(
         fetchFn,
@@ -614,69 +712,7 @@ export function createPlatformApiClient(fetchFn: typeof fetch = fetch): Platform
         `/api/cloud/vercel/deployments/${encodeURIComponent(deployId)}/events`,
         { method: "GET", signal },
       ),
-    getVibeCloudStatus: async () => {
-      const data = await requestJson<
-        | VibeCloudStatusResponse
-        | (VibeCloudProbeStatus & {
-            readonly status?: VibeCloudProbeStatus;
-            readonly connection?: CloudConnectionSummary | null;
-          })
-      >(fetchFn, "/api/cloud/vibecloud/status");
-      if ("probe" in data && data.probe) {
-        return { probe: data.probe, connection: data.connection ?? null };
-      }
-      if ("status" in data && data.status) {
-        return { probe: data.status, connection: data.connection ?? null };
-      }
-      const flat = data as VibeCloudProbeStatus & {
-        readonly connection?: CloudConnectionSummary | null;
-      };
-      return {
-        probe: {
-          reachable: flat.reachable,
-          mode: flat.mode,
-          apiUrl: flat.apiUrl,
-          cacheEnabled: flat.cacheEnabled,
-          cacheQuotaGb: flat.cacheQuotaGb,
-          checkedAt: flat.checkedAt,
-          ...(flat.error ? { error: flat.error } : {}),
-        },
-        connection: flat.connection ?? null,
-      };
-    },
-    connectVibeCloud: async (input) => {
-      const data = await requestJson<
-        VibeCloudConnectResponse | CloudConnectionSummary
-      >(fetchFn, "/api/cloud/vibecloud/connect", {
-        method: "POST",
-        body: JSON.stringify(input),
-      });
-      if ("connection" in data) {
-        const probe = data.probe ?? data.status;
-        return {
-          connection: data.connection,
-          ...(probe ? { probe } : {}),
-        };
-      }
-      return { connection: data };
-    },
-    disconnectVibeCloud: () =>
-      requestJson<void>(fetchFn, "/api/cloud/vibecloud", { method: "DELETE" }),
-    deployVibeCloud: async (input) => {
-      const data = await requestJson<
-        VibeCloudDeployResponse | VibeCloudDeployResult
-      >(fetchFn, "/api/cloud/vibecloud/deploy", {
-        method: "POST",
-        body: JSON.stringify(input),
-      });
-      if ("result" in data) {
-        return {
-          deployment: data.deployment ?? null,
-          result: data.result,
-        };
-      }
-      return { deployment: null, result: data };
-    },
+    ...createVibeCloudApiMethods(fetchFn),
     ...createGrowthApiClient(fetchFn),
   };
 }

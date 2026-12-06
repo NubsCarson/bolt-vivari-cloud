@@ -1,7 +1,9 @@
 import {
   createAgentRuntimeAdapter,
+  enhancePrompt,
   hasConfiguredCloudProvider,
   readGatewayConfigFromEnv,
+  type PlatformGatewayConfig,
 } from "@repo/ai-gateway";
 import {
   createBillingService,
@@ -48,6 +50,7 @@ import { createChatRoutes } from "./routes/chat.ts";
 import { createCloudRoutes } from "./routes/cloud.ts";
 import { createContextRoutes } from "./routes/context.ts";
 import { createGrowthRoutes, seedDemoPortfolioForUser } from "./routes/growth.ts";
+import { applyFileOpsToFiles, findSnapshotWithPosition } from "./routes/snapshot-utils.ts";
 import { createWorkspaceRoutes } from "./routes/workspaces.ts";
 
 export const API_DEFAULT_PORT = 4325;
@@ -214,6 +217,73 @@ function finalizeResponse(request: Request, response: Response): Response {
   });
 }
 
+function buildApiChatRoutes(params: {
+  readonly db: DbStore;
+  readonly repos: DbRepositories;
+  readonly cipher: FieldCipher;
+  readonly billingService: BillingService;
+  readonly gatewayConfig: PlatformGatewayConfig;
+  readonly resolveTier: (userId: string) => SubscriptionTier;
+}) {
+  const { db, repos, cipher, billingService, gatewayConfig, resolveTier } = params;
+  return createChatRoutes({
+    getWorkspaceForUser: (userId, workspaceId) =>
+      repos.workspaces.findByIdForUser(workspaceId, userId) ?? null,
+    listWorkspaceMessages: (workspaceId) => repos.chatMessages.listByWorkspaceId(workspaceId),
+    appendChatMessage: (input) => repos.chatMessages.append(input),
+    updateWorkspaceMode: (workspaceId, mode) => {
+      db.execute("UPDATE workspaces SET mode = ?, updated_at = ? WHERE id = ?", [
+        mode,
+        Date.now(),
+        workspaceId,
+      ]);
+    },
+    getWorkspaceFiles: (workspaceId) => {
+      const latest = repos.snapshots.getLatest(workspaceId);
+      if (!latest) {
+        return [];
+      }
+      const files = repos.snapshots.getFilesBySnapshotId(latest.id) ?? {};
+      return Object.keys(files).sort();
+    },
+    persistWorkspaceFileOps: (userId, workspaceId, fileOps) => {
+      const latest = repos.snapshots.getLatest(workspaceId);
+      const baseFiles = latest ? (repos.snapshots.getFilesBySnapshotId(latest.id) ?? {}) : {};
+      const nextFiles = applyFileOpsToFiles(baseFiles, fileOps);
+      const saved = repos.snapshots.save(workspaceId, userId, nextFiles);
+      if (!saved) {
+        return null;
+      }
+      const orderedAsc = repos.snapshots.listByWorkspaceId(workspaceId);
+      return findSnapshotWithPosition(orderedAsc, saved.id)?.summary ?? null;
+    },
+    enhancePromptFn: (input) =>
+      enhancePrompt({
+        prompt: input.prompt,
+        ...(input.stack ? { stack: input.stack } : {}),
+        ...(input.workspaceTitle ? { workspaceTitle: input.workspaceTitle } : {}),
+        ...(input.existingFiles ? { existingFiles: input.existingFiles } : {}),
+        gatewayConfig,
+        forceDemo: input.isDemo,
+        ...(input.signal ? { signal: input.signal } : {}),
+      }),
+    getPersonalContext: (userId) => repos.contextProfiles.getByUserId(userId)?.profile ?? null,
+    getByokCredentials: (userId, provider) => resolveByokCredentials(userId, provider, repos, cipher),
+    billing: {
+      reserveHold: (userId, workspaceId, lane) => billingService.reserveHold(userId, workspaceId, lane),
+      settleHold: (holdId, usage) => billingService.settleHold(holdId, usage),
+      releaseHold: (holdId) => billingService.releaseHold(holdId),
+      getUserTier: resolveTier,
+    },
+    resolveRuntimeAdapter: (session, workspace) =>
+      createAgentRuntimeAdapter({
+        mode: workspace.runtimeAdapter === "eliza_os" ? "eliza_os" : "auto",
+        isDemo: session.user.isDemo,
+        gatewayConfig,
+      }),
+  });
+}
+
 export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
   const env = options.env ?? process.env;
   const ownsDb = !options.db;
@@ -359,32 +429,13 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
     ...(fetchImpl ? { fetchFn: fetchImpl } : {}),
   });
 
-  const chatRoutes = createChatRoutes({
-    getWorkspaceForUser: (userId, workspaceId) =>
-      repos.workspaces.findByIdForUser(workspaceId, userId) ?? null,
-    listWorkspaceMessages: (workspaceId) => repos.chatMessages.listByWorkspaceId(workspaceId),
-    appendChatMessage: (input) => repos.chatMessages.append(input),
-    updateWorkspaceMode: (workspaceId, mode) => {
-      db.execute("UPDATE workspaces SET mode = ?, updated_at = ? WHERE id = ?", [
-        mode,
-        Date.now(),
-        workspaceId,
-      ]);
-    },
-    getPersonalContext: (userId) => repos.contextProfiles.getByUserId(userId)?.profile ?? null,
-    getByokCredentials: (userId, provider) => resolveByokCredentials(userId, provider, repos, cipher),
-    billing: {
-      reserveHold: (userId, workspaceId, lane) => billingService.reserveHold(userId, workspaceId, lane),
-      settleHold: (holdId, usage) => billingService.settleHold(holdId, usage),
-      releaseHold: (holdId) => billingService.releaseHold(holdId),
-      getUserTier: resolveTier,
-    },
-    resolveRuntimeAdapter: (session, workspace) =>
-      createAgentRuntimeAdapter({
-        mode: workspace.runtimeAdapter === "eliza_os" ? "eliza_os" : "auto",
-        isDemo: session.user.isDemo,
-        gatewayConfig,
-      }),
+  const chatRoutes = buildApiChatRoutes({
+    db,
+    repos,
+    cipher,
+    billingService,
+    gatewayConfig,
+    resolveTier,
   });
 
   const health = (): ApiHealthStatus => {

@@ -34,6 +34,22 @@ export {
   type ProviderCompletionResult,
   type ProviderStreamChunk,
 } from "./providers/types.ts";
+export {
+  parseImageDataUrl,
+  toAnthropicMessageContent,
+  toGeminiParts,
+  toOpenAiMessageContent,
+  validateImageAttachments,
+  type AnthropicContentBlock,
+  type GeminiContentPart,
+  type OpenAiContentPart,
+  type ParsedImageDataUrl,
+} from "./providers/multimodal.ts";
+export {
+  buildDeterministicEnhancedPrompt,
+  enhancePrompt,
+  type EnhancePromptOptions,
+} from "./enhance.ts";
 export { PlatformGatewayAdapter, type PlatformGatewayConfig } from "./platform-gateway.ts";
 export {
   buildDemoRepairPatch,

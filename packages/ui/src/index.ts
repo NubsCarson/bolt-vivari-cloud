@@ -7,6 +7,7 @@ export * from "./components/Checkbox.tsx";
 export * from "./components/Dialog.tsx";
 export * from "./components/EmptyState.tsx";
 export * from "./components/Input.tsx";
+export * from "./components/Kbd.tsx";
 export * from "./components/Label.tsx";
 export * from "./components/NativeDialog.tsx";
 export * from "./components/Popover.tsx";

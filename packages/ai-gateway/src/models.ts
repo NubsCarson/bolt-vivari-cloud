@@ -222,6 +222,15 @@ export function detectBuildIntent(
 ): DetectedBuildIntent {
   const lastUserMessage = [...messages].reverse().find((msg) => msg.role === "user");
   const prompt = (lastUserMessage?.content ?? "").trim();
+  const hasAttachments = (lastUserMessage?.attachments?.length ?? 0) > 0;
+
+  if (hasAttachments) {
+    return {
+      mode: "build_app",
+      reason: "Visual reference attached; routing to builder studio.",
+      recommendedLane: "frontier_code",
+    };
+  }
 
   if (prompt.length === 0) {
     return {

@@ -1,12 +1,8 @@
 import { useState } from "react";
 import {
-  AlertTriangle,
-  ArrowLeft,
   Bot,
-  CheckCircle2,
-  Cloud,
+  ChevronRight,
   Code2,
-  Download,
   ExternalLink,
   Eye,
   FileCode2,
@@ -20,7 +16,6 @@ import {
 } from "lucide-react";
 import {
   Alert,
-  Badge,
   Button,
   ScrollArea,
   Spinner,
@@ -29,6 +24,7 @@ import {
   TabsList,
   TabsTrigger,
 } from "@repo/ui";
+import type { ChatFileAction, ChatShellAction } from "@repo/contracts";
 import type {
   PlatformSnapshot,
   PlatformStore,
@@ -36,7 +32,6 @@ import type {
   StudioTab,
 } from "../state/platform-store.ts";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
-import { CloudPanel } from "./CloudPanel.tsx";
 import { ElizaCeoPanel } from "./ElizaCeoPanel.tsx";
 import { LaunchGtmPanel } from "./LaunchGtmPanel.tsx";
 import { PromptComposer } from "./PromptComposer.tsx";
@@ -54,6 +49,66 @@ function viewportWidthClass(viewport: PreviewViewport): string {
   return "w-full";
 }
 
+function CollapsibleEditSummary({
+  messageId,
+  fileOps,
+  shellOps,
+  onOpenFile,
+}: {
+  readonly messageId: string;
+  readonly fileOps: readonly ChatFileAction[];
+  readonly shellOps: readonly ChatShellAction[];
+  readonly onOpenFile: (path: string) => void;
+}) {
+  const uniqueFiles = [...new Set(fileOps.map((op) => op.path))];
+  if (uniqueFiles.length === 0 && shellOps.length === 0) return null;
+
+  const summaryLabel =
+    uniqueFiles.length > 0
+      ? `Edited ${uniqueFiles.length} ${uniqueFiles.length === 1 ? "file" : "files"}`
+      : `Ran ${shellOps.length} ${shellOps.length === 1 ? "command" : "commands"}`;
+
+  return (
+    <details className="group rounded-lg border border-border/80 bg-card/60 px-3 py-2 text-xs">
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-muted-foreground transition-colors hover:text-foreground">
+        <span className="inline-flex items-center gap-1.5 font-medium">
+          <ChevronRight
+            className="size-3.5 transition-transform group-open:rotate-90"
+            aria-hidden="true"
+          />
+          <span>{summaryLabel}</span>
+        </span>
+        {shellOps.length > 0 && uniqueFiles.length > 0 && (
+          <span className="font-mono text-muted-foreground/80">
+            {shellOps.length} cmd
+          </span>
+        )}
+      </summary>
+      <div className="mt-2 flex flex-col gap-1 border-t border-border/70 pt-2">
+        {fileOps.map((op) => (
+          <button
+            key={`${messageId}:${op.op}:${op.path}`}
+            type="button"
+            onClick={() => onOpenFile(op.path)}
+            className="flex items-center gap-2 rounded-md px-1.5 py-1 text-left font-mono text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          >
+            <FileCode2 className="size-3 shrink-0" aria-hidden="true" />
+            <span className="truncate">{op.path}</span>
+          </button>
+        ))}
+        {shellOps.map((shell) => (
+          <div
+            key={`${messageId}:${shell.command}:${shell.cwd ?? ""}`}
+            className="truncate px-1.5 py-0.5 font-mono text-xs text-muted-foreground"
+          >
+            $ {shell.command}
+          </div>
+        ))}
+      </div>
+    </details>
+  );
+}
+
 function StudioChatRail({
   snapshot,
   store,
@@ -66,6 +121,7 @@ function StudioChatRail({
     selectedLane,
     auth,
     busyChat,
+    busyEnhance,
     runtimeStatus,
     autoRepair,
   } = snapshot;
@@ -78,145 +134,130 @@ function StudioChatRail({
       style={{ flexBasis: `${splitPercent}%` }}
       className="flex min-h-0 shrink-0 flex-col border-b border-border bg-background lg:border-r lg:border-b-0"
     >
-      <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="Back to chat home"
-            onClick={() => store.returnHome()}
-          >
-            <ArrowLeft className="size-4" aria-hidden="true" />
-          </Button>
-          <h1
-            id="studio-heading"
-            tabIndex={-1}
-            className="truncate text-sm font-semibold text-foreground outline-none"
-          >
-            {activeWorkspace?.title ?? "Builder Studio"}
-          </h1>
-        </div>
-        <div className="flex items-center gap-1.5">
-          {autoRepair.active && (
-            <Badge variant="warn">
-              <Wrench className="size-3" aria-hidden="true" />
+      <div className="flex h-11 items-center justify-between gap-2 border-b border-border px-3.5">
+        <h1
+          id="studio-heading"
+          tabIndex={-1}
+          className="truncate text-xs font-medium text-foreground outline-none"
+        >
+          {activeWorkspace?.title ?? "Builder Studio"}
+        </h1>
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          {autoRepair.active ? (
+            <span className="inline-flex items-center gap-1.5 text-warn">
+              <Spinner size="sm" aria-hidden />
               <span>
                 Repair {autoRepair.attempt}/{autoRepair.maxAttempts}
               </span>
-            </Badge>
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5">
+              <span
+                className={`size-1.5 rounded-full ${
+                  runtimeStatus === "ready"
+                    ? "bg-ok"
+                    : runtimeStatus === "error"
+                      ? "bg-destructive"
+                      : "bg-muted-foreground"
+                }`}
+              />
+              <span>{runtimeStatus === "ready" ? "Ready" : runtimeStatus}</span>
+            </span>
           )}
-          <Badge variant={runtimeStatus === "ready" ? "ok" : runtimeStatus === "error" ? "destructive" : "info"}>
-            {runtimeStatus === "ready" ? "Live" : runtimeStatus}
-          </Badge>
         </div>
       </div>
 
       {autoRepair.active && (
-        <div className="border-b border-border px-3 py-2">
-          <Alert variant="info">
-            <div className="flex items-center gap-2">
-              <Spinner size="sm" aria-hidden />
-              <div className="flex flex-col text-xs">
-                <span className="font-semibold">
-                  Auto-repairing preview (attempt {autoRepair.attempt}/{autoRepair.maxAttempts})
-                </span>
-                {autoRepair.diagnosis && <span className="text-muted-foreground">{autoRepair.diagnosis}</span>}
-              </div>
+        <div className="border-b border-border px-3.5 py-2">
+          <div className="flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs">
+            <Spinner size="sm" aria-hidden />
+            <div className="flex flex-col">
+              <span className="font-medium text-foreground">
+                Fixing preview error ({autoRepair.attempt}/{autoRepair.maxAttempts})
+              </span>
+              {autoRepair.diagnosis && (
+                <span className="text-muted-foreground">{autoRepair.diagnosis}</span>
+              )}
             </div>
-          </Alert>
+          </div>
         </div>
       )}
 
       {!autoRepair.active && autoRepair.manualError && (
-        <div className="border-b border-border px-3 py-2">
+        <div className="border-b border-border px-3.5 py-2">
           <Alert variant="destructive">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-col text-xs">
-                <span className="font-semibold">Preview error needs attention</span>
-                <span className="line-clamp-2">{autoRepair.manualError}</span>
-              </div>
+              <span className="line-clamp-2 text-xs">{autoRepair.manualError}</span>
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => void store.triggerRepair(autoRepair.manualError ?? "Runtime error", 1)}
+                className="h-7 px-2.5 text-xs"
               >
-                <Wrench className="size-3.5" aria-hidden="true" />
-                <span>Retry Repair</span>
+                <Wrench className="size-3" aria-hidden="true" />
+                <span>Fix with AI</span>
               </Button>
             </div>
           </Alert>
         </div>
       )}
 
-      <ScrollArea className="min-h-0 flex-1 px-3 py-3">
-        <div className="flex flex-col gap-3">
+      <ScrollArea className="min-h-0 flex-1 px-3.5 py-4">
+        <div className="flex flex-col gap-5">
           {messages.map((msg) => (
             <article
               key={msg.id}
               className={
                 msg.role === "user"
-                  ? "ml-6 rounded-xl border border-primary/20 bg-primary/8 px-3.5 py-2.5 text-sm text-foreground"
-                  : "mr-2 flex flex-col gap-2 rounded-xl border border-border bg-card px-3.5 py-2.5 text-sm text-foreground"
+                  ? "ml-8 flex flex-col gap-2 rounded-xl bg-muted/70 px-3.5 py-2.5 text-sm text-foreground"
+                  : "flex flex-col gap-2.5 px-0.5 text-sm text-foreground"
               }
             >
+              {msg.content.attachments && msg.content.attachments.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {msg.content.attachments.map((att) => (
+                    <img
+                      key={att.id ?? `${msg.id}:${att.name}:${att.dataUrl.slice(0, 32)}`}
+                      src={att.dataUrl}
+                      alt={att.name}
+                      className="size-12 rounded-md border border-border object-cover"
+                    />
+                  ))}
+                </div>
+              )}
+
               {msg.role === "assistant" ? (
                 <ChatMarkdown content={msg.content.text} />
               ) : (
                 <p className="leading-relaxed whitespace-pre-wrap">{msg.content.text}</p>
               )}
-              {msg.content.fileOps && msg.content.fileOps.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {msg.content.fileOps.map((op) => (
-                    <button
-                      key={`${msg.id}:${op.op}:${op.path}`}
-                      type="button"
-                      onClick={() => {
-                        store.selectFile(op.path);
-                        store.setActiveTab("code");
-                      }}
-                      className="inline-flex items-center gap-1 rounded-md border border-border bg-muted px-2 py-0.5 font-mono text-xs text-foreground hover:bg-accent"
-                    >
-                      <FileCode2 className="size-3 text-primary" aria-hidden="true" />
-                      <span>
-                        {op.op} {op.path}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-              {msg.content.shellOps && msg.content.shellOps.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {msg.content.shellOps.map((shell) => (
-                    <Badge key={`${msg.id}:${shell.command}:${shell.cwd ?? ""}`} variant="outline" className="font-mono">
-                      $ {shell.command}
-                    </Badge>
-                  ))}
-                </div>
-              )}
-              {msg.role === "assistant" && (msg.modelId || msg.creditsCharged > 0) && (
-                <div className="flex items-center justify-between pt-1 text-xs text-muted-foreground">
-                  <span className="font-mono">{msg.modelId ?? "cloud-router"}</span>
-                  {msg.creditsCharged > 0 && <span className="tabular-nums">{msg.creditsCharged} cr</span>}
-                </div>
+
+              {Boolean(msg.content.fileOps?.length || msg.content.shellOps?.length) && (
+                <CollapsibleEditSummary
+                  messageId={msg.id}
+                  fileOps={msg.content.fileOps ?? []}
+                  shellOps={msg.content.shellOps ?? []}
+                  onOpenFile={(path) => {
+                    store.selectFile(path);
+                    store.setActiveTab("code");
+                  }}
+                />
               )}
             </article>
           ))}
 
           {streamingDraft && (
-            <article className="mr-2 flex flex-col gap-2 rounded-xl border border-primary/30 bg-card px-3.5 py-2.5 text-sm text-foreground">
+            <article className="flex flex-col gap-2 px-0.5 text-sm text-foreground">
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <Spinner size="sm" aria-hidden />
-                <span className="motion-safe:animate-pulse">Streaming changes into Vivari...</span>
+                <span>Applying changes...</span>
               </div>
               {streamingDraft.text && <ChatMarkdown content={streamingDraft.text} />}
               {streamingDraft.fileOps.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {streamingDraft.fileOps.map((op) => (
-                    <Badge key={`stream:${op.op}:${op.path}`} variant="secondary" className="font-mono">
-                      {op.op} {op.path}
-                    </Badge>
-                  ))}
-                </div>
+                <p className="font-mono text-xs text-muted-foreground">
+                  Editing {streamingDraft.fileOps.length}{" "}
+                  {streamingDraft.fileOps.length === 1 ? "file" : "files"}...
+                </p>
               )}
             </article>
           )}
@@ -228,10 +269,12 @@ function StudioChatRail({
           lane={selectedLane}
           tier={tier}
           busy={busyChat}
+          busyEnhance={busyEnhance}
           compact
-          placeholder="Describe a feature, fix, or run '/goal <objective>' for Eliza CEO..."
+          placeholder="Ask for a change, fix, or run '/goal <objective>' for Eliza CEO..."
           onLaneChange={(lane) => store.setLane(lane)}
-          onSubmit={(prompt) => void store.sendPrompt(prompt, true)}
+          onSubmit={(prompt, attachments) => void store.sendPrompt(prompt, true, attachments)}
+          onEnhance={(prompt) => store.enhancePrompt(prompt)}
           onStop={() => store.stopStreaming()}
         />
       </div>
@@ -240,55 +283,34 @@ function StudioChatRail({
 }
 
 function StudioPreviewStage({ snapshot, store }: StudioWorkbenchProps) {
-  const { previewState, activePreviewUrl, previewViewport } = snapshot;
+  const { activePreviewUrl, previewViewport } = snapshot;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2">
-      <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-xs">
-        <div className="flex min-w-0 items-center gap-2">
-          {previewState?.crashed ? (
-            <AlertTriangle className="size-3.5 shrink-0 text-destructive" aria-hidden="true" />
-          ) : (
-            <CheckCircle2 className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
-          )}
-          <span className="truncate font-mono text-muted-foreground">
-            {activePreviewUrl ?? "Booting isolated Vivari preview..."}
-          </span>
-        </div>
-        <Badge variant={previewState?.crashed ? "destructive" : previewState?.ready ? "ok" : "secondary"}>
-          {previewState?.crashed ? "Recovering" : previewState?.ready ? "Healthy" : "Starting"}
-        </Badge>
-      </div>
-
-      <div className="flex min-h-96 flex-1 justify-center overflow-hidden rounded-lg border border-border bg-background shadow-sm">
-        {activePreviewUrl ? (
-          <iframe
-            ref={store.attachPreviewIframe}
-            src={activePreviewUrl}
-            title="Live application preview"
-            className={`block h-full border-none bg-background transition-all ${viewportWidthClass(previewViewport)}`}
-          />
-        ) : (
-          <div className="flex flex-col items-center justify-center gap-3 p-8 text-center">
-            <Spinner size="md" aria-hidden />
-            <div className="flex flex-col gap-1">
-              <p className="text-sm font-medium text-foreground">
-                Preparing in-browser Vivari runtime
-              </p>
-              <p className="max-w-sm text-xs text-muted-foreground">
-                Your app mounts inside an isolated browser sandbox with live HMR and automatic crash
-                recovery.
-              </p>
-            </div>
+    <div className="flex min-h-96 flex-1 justify-center overflow-hidden rounded-xl border border-border bg-background">
+      {activePreviewUrl ? (
+        <iframe
+          ref={store.attachPreviewIframe}
+          src={activePreviewUrl}
+          title="Live application preview"
+          className={`block h-full border-none bg-background transition-all ${viewportWidthClass(previewViewport)}`}
+        />
+      ) : (
+        <div className="flex flex-col items-center justify-center gap-3 p-8 text-center">
+          <Spinner size="md" aria-hidden />
+          <div className="flex flex-col gap-1">
+            <p className="text-sm font-medium text-foreground">Starting live preview</p>
+            <p className="max-w-xs text-xs text-muted-foreground">
+              Mounting your app inside an isolated browser runtime.
+            </p>
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }
 
 export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
-  const [splitPercent, setSplitPercent] = useState(38);
+  const [splitPercent, setSplitPercent] = useState(36);
   const {
     activeTab,
     previewViewport,
@@ -297,8 +319,14 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
     selectedFilePath,
     terminal,
     activePreviewUrl,
+    previewState,
+    autoRepair,
     resolvedTheme,
   } = snapshot;
+
+  const activePreviewError = previewState?.crashed
+    ? (previewState.lastError ?? "Runtime preview error")
+    : autoRepair.manualError;
 
   const onDragStart = (startEvent: React.PointerEvent<HTMLDivElement>) => {
     const startX = startEvent.clientX;
@@ -306,7 +334,7 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
     const width = window.innerWidth || 1200;
     const onMove = (moveEvent: PointerEvent) => {
       const deltaPct = ((moveEvent.clientX - startX) / width) * 100;
-      setSplitPercent(Math.min(58, Math.max(26, Math.round(startPct + deltaPct))));
+      setSplitPercent(Math.min(56, Math.max(26, Math.round(startPct + deltaPct))));
     };
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
@@ -328,59 +356,67 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
         onPointerDown={onDragStart}
         onKeyDown={(event) => {
           if (event.key === "ArrowLeft") setSplitPercent((pct) => Math.max(26, pct - 3));
-          if (event.key === "ArrowRight") setSplitPercent((pct) => Math.min(58, pct + 3));
+          if (event.key === "ArrowRight") setSplitPercent((pct) => Math.min(56, pct + 3));
         }}
-        className="hidden w-1.5 cursor-col-resize bg-border/60 transition-colors hover:bg-primary/50 focus-visible:bg-primary lg:block"
+        className="hidden w-px cursor-col-resize bg-border transition-colors hover:bg-foreground/40 focus-visible:bg-foreground lg:block"
       />
 
       <section
         data-pane="studio"
         aria-label="Browser builder workbench"
-        className="flex min-h-0 flex-1 flex-col bg-muted/25 p-3"
+        className="flex min-h-0 flex-1 flex-col bg-muted/20 p-3"
       >
         <Tabs
           value={activeTab}
           onValueChange={(value) => store.setActiveTab(value as StudioTab)}
-          className="flex min-h-0 flex-1 flex-col gap-3"
+          className="flex min-h-0 flex-1 flex-col gap-2.5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <TabsList>
-              <TabsTrigger value="preview">
+            <TabsList className="h-8 bg-card/80">
+              <TabsTrigger value="preview" className="h-7 px-2.5 text-xs">
                 <Eye className="size-3.5" aria-hidden="true" />
                 <span>Preview</span>
               </TabsTrigger>
-              <TabsTrigger value="code">
+              <TabsTrigger value="code" className="h-7 px-2.5 text-xs">
                 <Code2 className="size-3.5" aria-hidden="true" />
                 <span>Code</span>
               </TabsTrigger>
-              <TabsTrigger value="terminal">
+              <TabsTrigger value="console" className="h-7 px-2.5 text-xs">
                 <TerminalIcon className="size-3.5" aria-hidden="true" />
-                <span>Terminal</span>
+                <span>Console</span>
               </TabsTrigger>
-              <TabsTrigger value="cloud">
-                <Cloud className="size-3.5" aria-hidden="true" />
-                <span>Cloud</span>
-              </TabsTrigger>
-              <TabsTrigger value="launch">
+              <TabsTrigger value="launch" className="h-7 px-2.5 text-xs">
                 <Rocket className="size-3.5" aria-hidden="true" />
                 <span>Launch</span>
               </TabsTrigger>
-              <TabsTrigger value="eliza_ceo">
+              <TabsTrigger value="eliza_ceo" className="h-7 px-2.5 text-xs">
                 <Bot className="size-3.5" aria-hidden="true" />
                 <span>Eliza CEO</span>
               </TabsTrigger>
             </TabsList>
 
             <div className="flex flex-wrap items-center gap-1.5">
+              {activePreviewError && !autoRepair.active && (
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  onClick={() => void store.triggerRepair(activePreviewError, 1)}
+                  className="h-8 gap-1.5 rounded-lg px-2.5 text-xs"
+                >
+                  <Wrench className="size-3.5" aria-hidden="true" />
+                  <span>Fix with AI</span>
+                </Button>
+              )}
+
               {activeTab === "preview" && (
                 <>
-                  <div className="inline-flex items-center rounded-md border border-border bg-card p-0.5">
+                  <div className="inline-flex items-center rounded-lg border border-border bg-card p-0.5">
                     <Button
                       variant={previewViewport === "desktop" ? "secondary" : "ghost"}
                       size="icon"
                       aria-label="Desktop preview width"
                       onClick={() => store.setPreviewViewport("desktop")}
-                      className="size-7"
+                      className="size-7 rounded-md"
                     >
                       <Monitor className="size-3.5" aria-hidden="true" />
                     </Button>
@@ -389,7 +425,7 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
                       size="icon"
                       aria-label="Tablet preview width"
                       onClick={() => store.setPreviewViewport("tablet")}
-                      className="size-7"
+                      className="size-7 rounded-md"
                     >
                       <Tablet className="size-3.5" aria-hidden="true" />
                     </Button>
@@ -398,7 +434,7 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
                       size="icon"
                       aria-label="Mobile preview width"
                       onClick={() => store.setPreviewViewport("mobile")}
-                      className="size-7"
+                      className="size-7 rounded-md"
                     >
                       <Smartphone className="size-3.5" aria-hidden="true" />
                     </Button>
@@ -409,12 +445,19 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
                     size="icon"
                     aria-label="Reload live preview"
                     onClick={() => store.reloadPreview()}
-                    className="size-8"
+                    className="size-8 rounded-lg"
                   >
                     <RefreshCw className="size-3.5" aria-hidden="true" />
                   </Button>
+
                   {activePreviewUrl && (
-                    <Button variant="outline" size="icon" aria-label="Open preview in new tab" className="size-8" asChild>
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      aria-label="Open preview in new tab"
+                      className="size-8 rounded-lg"
+                      asChild
+                    >
                       <a href={activePreviewUrl} target="_blank" rel="noopener noreferrer">
                         <ExternalLink className="size-3.5" aria-hidden="true" />
                       </a>
@@ -422,16 +465,6 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
                   )}
                 </>
               )}
-
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => void store.exportWorkspaceZip()}
-                aria-label="Export workspace as ZIP"
-              >
-                <Download className="size-3.5" aria-hidden="true" />
-                <span data-toolbar-label="">Export ZIP</span>
-              </Button>
             </div>
           </div>
 
@@ -450,19 +483,14 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
             />
           </TabsContent>
 
-          <TabsContent value="terminal" className="min-h-0 flex-1">
+          <TabsContent value="console" className="min-h-0 flex-1">
             <StudioTerminalView chunks={terminal} theme={resolvedTheme} />
           </TabsContent>
-
-          <TabsContent value="cloud" className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-border bg-card p-4">
-            <CloudPanel snapshot={snapshot} store={store} />
-          </TabsContent>
-
-          <TabsContent value="launch" className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-border bg-card p-4">
+          <TabsContent value="launch" className="min-h-0 flex-1 overflow-y-auto rounded-xl border border-border bg-card p-4">
             <LaunchGtmPanel snapshot={snapshot} store={store} />
           </TabsContent>
 
-          <TabsContent value="eliza_ceo" className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-border bg-card p-4">
+          <TabsContent value="eliza_ceo" className="min-h-0 flex-1 overflow-y-auto rounded-xl border border-border bg-card p-4">
             <ElizaCeoPanel snapshot={snapshot} store={store} />
           </TabsContent>
         </Tabs>

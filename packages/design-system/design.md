@@ -36,37 +36,37 @@ this prose into tokens. To change the design, describe it, and have the change w
 <!-- tokens:start -->
 | Color | Light | Dark |
 | --- | --- | --- |
-| `background` | oklch(0.985 0.002 264) | oklch(0.145 0.008 265) |
-| `foreground` | oklch(0.185 0.01 264) | oklch(0.955 0.004 264) |
-| `card` | oklch(1 0 0) | oklch(0.185 0.01 265) |
-| `card-foreground` | oklch(0.185 0.01 264) | oklch(0.955 0.004 264) |
-| `popover` | oklch(1 0 0) | oklch(0.195 0.011 265) |
-| `popover-foreground` | oklch(0.185 0.01 264) | oklch(0.955 0.004 264) |
-| `primary` | oklch(0.49 0.21 268) | oklch(0.71 0.165 268) |
-| `primary-foreground` | oklch(1 0 0) | oklch(0.145 0.008 265) |
-| `secondary` | oklch(0.955 0.005 264) | oklch(0.23 0.012 265) |
-| `secondary-foreground` | oklch(0.185 0.01 264) | oklch(0.955 0.004 264) |
-| `muted` | oklch(0.955 0.005 264) | oklch(0.225 0.011 265) |
-| `muted-foreground` | oklch(0.49 0.016 264) | oklch(0.72 0.014 264) |
-| `accent` | oklch(0.948 0.022 268) | oklch(0.255 0.048 268) |
-| `accent-foreground` | oklch(0.185 0.01 264) | oklch(0.955 0.004 264) |
-| `destructive` | oklch(0.55 0.215 27.3) | oklch(0.71 0.17 22.2) |
-| `destructive-foreground` | oklch(1 0 0) | oklch(0.145 0.008 265) |
-| `border` | oklch(0.91 0.006 264) | oklch(0.27 0.012 265) |
-| `input` | oklch(0.6 0.014 264) | oklch(0.54 0.016 265) |
-| `ring` | oklch(0.49 0.21 268) | oklch(0.71 0.165 268) |
-| `ok` | oklch(0.51 0.145 152) | oklch(0.79 0.17 152) |
-| `warn` | oklch(0.54 0.15 55) | oklch(0.83 0.16 84) |
-| `info` | oklch(0.5 0.14 252) | oklch(0.8 0.11 252) |
+| `background` | oklch(0.985 0 0) | oklch(0.115 0 0) |
+| `foreground` | oklch(0.185 0 0) | oklch(0.955 0 0) |
+| `card` | oklch(1 0 0) | oklch(0.165 0 0) |
+| `card-foreground` | oklch(0.185 0 0) | oklch(0.955 0 0) |
+| `popover` | oklch(1 0 0) | oklch(0.185 0 0) |
+| `popover-foreground` | oklch(0.185 0 0) | oklch(0.955 0 0) |
+| `primary` | oklch(0.185 0 0) | oklch(0.96 0 0) |
+| `primary-foreground` | oklch(0.985 0 0) | oklch(0.115 0 0) |
+| `secondary` | oklch(0.96 0 0) | oklch(0.21 0 0) |
+| `secondary-foreground` | oklch(0.185 0 0) | oklch(0.955 0 0) |
+| `muted` | oklch(0.96 0 0) | oklch(0.205 0 0) |
+| `muted-foreground` | oklch(0.45 0 0) | oklch(0.715 0 0) |
+| `accent` | oklch(0.935 0 0) | oklch(0.245 0 0) |
+| `accent-foreground` | oklch(0.185 0 0) | oklch(0.955 0 0) |
+| `destructive` | oklch(0.55 0.21 27) | oklch(0.71 0.17 22) |
+| `destructive-foreground` | oklch(0.985 0 0) | oklch(0.115 0 0) |
+| `border` | oklch(0.905 0 0) | oklch(0.245 0 0) |
+| `input` | oklch(0.62 0 0) | oklch(0.54 0 0) |
+| `ring` | oklch(0.42 0 0) | oklch(0.76 0 0) |
+| `ok` | oklch(0.51 0.145 148) | oklch(0.79 0.17 148) |
+| `warn` | oklch(0.54 0.14 60) | oklch(0.82 0.14 82) |
+| `info` | oklch(0.50 0.12 240) | oklch(0.80 0.11 230) |
 
 | Token | Value |
 | --- | --- |
-| `radius` | 0.625rem |
-| `font.sans` | ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif |
-| `font.mono` | ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace |
-| `shadow.sm` | 0 1px 2px oklch(0 0 0 / 0.06) |
-| `shadow.md` | 0 6px 20px oklch(0 0 0 / 0.1) |
-| `shadow.lg` | 0 16px 40px oklch(0 0 0 / 0.16) |
+| `radius` | 0.75rem |
+| `font.sans` | Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif |
+| `font.mono` | "Fira Code", "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace |
+| `shadow.sm` | 0 1px 2px oklch(0 0 0 / 0.05) |
+| `shadow.md` | 0 8px 24px oklch(0 0 0 / 0.12) |
+| `shadow.lg` | 0 20px 48px oklch(0 0 0 / 0.24) |
 | `breakpoint.sm` | 40rem |
 | `breakpoint.md` | 48rem |
 | `breakpoint.lg` | 64rem |
