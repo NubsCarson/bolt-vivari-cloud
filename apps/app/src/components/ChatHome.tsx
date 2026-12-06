@@ -58,7 +58,7 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
       <section className="flex flex-col items-center gap-3 text-center">
         <Badge variant="outline" className="gap-1.5 px-3 py-1 text-xs">
           <Sparkles className="size-3 text-primary" aria-hidden="true" />
-          <span>Frontier cloud AI · Instant browser studio</span>
+          <span>Frontier cloud AI · Powered by VibeCloud</span>
         </Badge>
         <h1
           id="home-heading"
@@ -68,8 +68,8 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
           {firstName ? `What should we build next, ${firstName}?` : "What would you like to build?"}
         </h1>
         <p className="max-w-xl text-sm text-muted-foreground">
-          Start with a simple conversation, or optionally connect read-only Gmail &amp; Calendar to
-          discover tailored tools you can build and run live in your browser.
+          From your inbox to a live paid app in one tab — powered by VibeCloud. Start with plain
+          English, or optionally connect read-only Gmail &amp; Calendar for tailored build ideas.
         </p>
       </section>
 

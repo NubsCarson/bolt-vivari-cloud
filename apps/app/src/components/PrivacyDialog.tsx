@@ -22,13 +22,13 @@ export function PrivacyDialog({ snapshot, store }: PrivacyDialogProps) {
         if (!next) setSummaryDraft(null);
         store.openModal(next ? "privacy" : null);
       }}
-      title="Personal Context & Privacy"
+      title="vibecel Context & Privacy"
       description="Inspect, edit, or permanently erase the structured profile inferred from your read-only Gmail & Calendar sync."
       className="w-[min(94vw,46rem)]"
     >
       <div className="flex flex-col gap-4">
         <Alert variant="info">
-          Zero raw email bodies or attachments are ever persisted to disk. Only the minimal JSON
+          vibecel never persists raw email bodies or attachments to disk. Only the minimal JSON
           summary shown below is stored, and revoking removes both OAuth tokens and derived signals.
         </Alert>
 

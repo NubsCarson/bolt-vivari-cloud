@@ -440,6 +440,63 @@ function makeMockApi(options?: { readonly failChatWith402?: boolean }): Platform
         logLine: "Deployment ready.",
       };
     },
+    getVibeCloudStatus: () =>
+      Promise.resolve({
+        probe: {
+          reachable: true,
+          mode: "live",
+          apiUrl: "http://127.0.0.1:4326",
+          cacheEnabled: true,
+          cacheQuotaGb: 20,
+          checkedAt: Date.now(),
+        },
+        connection: null,
+      }),
+    connectVibeCloud: (input) =>
+      Promise.resolve({
+        connection: {
+          id: "conn-vc-cloud",
+          provider: "vibecloud",
+          accountLabel: input.label ?? input.apiUrl ?? "http://127.0.0.1:4326",
+          connected: true,
+          metadata: { apiUrl: input.apiUrl ?? "http://127.0.0.1:4326" },
+          createdAt: Date.now(),
+        },
+        probe: {
+          reachable: true,
+          mode: "live",
+          apiUrl: input.apiUrl ?? "http://127.0.0.1:4326",
+          cacheEnabled: true,
+          cacheQuotaGb: 20,
+          checkedAt: Date.now(),
+        },
+      }),
+    disconnectVibeCloud: () => Promise.resolve(),
+    deployVibeCloud: (input) =>
+      Promise.resolve({
+        deployment: null,
+        result: {
+          mode: "live",
+          projectId: "proj-vibecloud-1",
+          projectSlug: input.projectName,
+          deployId: "dep-vibecloud-1",
+          status: "ready",
+          liveUrl: `https://${input.projectName}.vibecloud.app`,
+          dashboardUrl: "http://127.0.0.1:5174/#projects/proj-vibecloud-1",
+          apiUrl: "http://127.0.0.1:4326",
+          estimatedMonthlyUsd: {
+            provider: "$0.10",
+            markup: "$0.02",
+            total: "$0.12",
+          },
+          cacheStatus: "r2_v8_ready",
+          logs: [
+            "Connected to VibeCloud control plane (http://127.0.0.1:4326)",
+            "Turborepo R2 Cache v8 hit: reused build artifacts",
+            `Preview live at https://${input.projectName}.vibecloud.app`,
+          ],
+        },
+      }),
   };
 }
 
@@ -479,6 +536,9 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
       root.render(<PlatformApp store={store} />);
     });
 
+    expect(container.textContent).toContain("vibecel");
+    expect(container.textContent).toContain("powered by VibeCloud");
+    expect(container.textContent).toContain("From your inbox to a live paid app in one tab — powered by VibeCloud");
     expect(container.textContent).toContain("What would you like to build?");
     expect(container.querySelector('button[data-auth-url="/api/auth/google/start?mode=signin"]')).not.toBeNull();
     expect(container.querySelector("iframe")).toBeNull();
@@ -603,6 +663,77 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
           ),
         );
       }
+      if (url.endsWith("/api/cloud/vibecloud/status")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              reachable: true,
+              mode: "live",
+              apiUrl: "http://127.0.0.1:4326",
+              cacheEnabled: true,
+              cacheQuotaGb: 20,
+              checkedAt: 1796500000000,
+              connected: true,
+              hasToken: false,
+              accountLabel: "VibeCloud Local (:4326)",
+              connection: null,
+              estimatedMonthlyUsd: { provider: "$0.10", markup: "$0.02", total: "$0.12" },
+              deployments: [],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+        );
+      }
+      if (url.endsWith("/api/cloud/vibecloud/connect")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              connection: {
+                id: "conn-vc",
+                provider: "vibecloud",
+                accountLabel: "VibeCloud Local (:4326)",
+                connected: true,
+                metadata: { apiUrl: "http://127.0.0.1:4326" },
+                createdAt: 1796500000000,
+              },
+              status: {
+                reachable: true,
+                mode: "live",
+                apiUrl: "http://127.0.0.1:4326",
+                cacheEnabled: true,
+                cacheQuotaGb: 20,
+                checkedAt: 1796500000000,
+              },
+              mode: "live",
+              hasToken: true,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+        );
+      }
+      if (url.endsWith("/api/cloud/vibecloud/deploy")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              deployment: { id: "dep-vc-row-1" },
+              result: {
+                mode: "live",
+                projectId: "prj_1",
+                projectSlug: "demo",
+                deployId: "dep_1",
+                status: "ready",
+                liveUrl: "https://demo.vibecloud.app",
+                dashboardUrl: "http://127.0.0.1:5174/#p/demo/ship",
+                apiUrl: "http://127.0.0.1:4326",
+                estimatedMonthlyUsd: { provider: "$0.10", markup: "$0.02", total: "$0.12" },
+                cacheStatus: "r2_v8_ready",
+                logs: ["Preview live"],
+              },
+            }),
+            { status: 201, headers: { "content-type": "application/json" } },
+          ),
+        );
+      }
       return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
     };
 
@@ -616,6 +747,19 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
       env: {},
     });
     expect(deployed.deployId).toBe("dep-db-1");
+    const vcStatus = await client.getVibeCloudStatus?.();
+    expect(vcStatus?.probe.reachable).toBe(true);
+    expect(vcStatus?.probe.cacheQuotaGb).toBe(20);
+    const vcConnected = await client.connectVibeCloud?.({ apiUrl: "http://127.0.0.1:4326", token: "vc_tok" });
+    expect(vcConnected?.connection.provider).toBe("vibecloud");
+    expect(vcConnected?.probe?.mode).toBe("live");
+    const vcDeployed = await client.deployVibeCloud?.({
+      workspaceId: "ws-1",
+      projectName: "demo",
+      files: { "index.html": "<html/>" },
+    });
+    expect(vcDeployed?.result.liveUrl).toBe("https://demo.vibecloud.app");
+    expect(vcDeployed?.result.cacheStatus).toBe("r2_v8_ready");
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
@@ -702,5 +846,47 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
 
     expect(store.getSnapshot().route.kind).toBe("studio");
     expect(store.getSnapshot().activeWorkspace?.title).toContain("Next.js App Router");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("renders VibeCloud as the default CloudPanel tab with R2 cache status, Dollars-Only estimate, and 1-click deploy", async () => {
+    const api = makeMockApi();
+    const { store, container, root } = mountApp(api);
+
+    await act(async () => {
+      await store.startDemoMode();
+      root.render(<PlatformApp store={store} />);
+    });
+
+    await act(async () => {
+      await store.sendPrompt("Build a quick invoice widget", true);
+    });
+
+    await act(async () => {
+      store.setActiveTab("cloud");
+      await store.refreshCloud();
+    });
+
+    expect(container.textContent).toContain("Connected to VibeCloud (:4326)");
+    expect(container.textContent).toContain("R2 Turbo Cache v8 · 20 GB");
+    expect(container.textContent).toContain("Provider $0.10 + 20% Markup $0.02");
+    expect(container.textContent).toContain("$0.12/mo");
+    expect(container.textContent).toContain("$0.00");
+
+    const deployBtn = [...container.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("Deploy to VibeCloud"),
+    );
+    expect(deployBtn).toBeDefined();
+
+    await act(async () => {
+      deployBtn?.click();
+      await Promise.resolve();
+    });
+
+    expect(store.getSnapshot().viewState).toBe("STUDIO_DEPLOYED");
+    expect(store.getSnapshot().cloud.vibecloud.lastDeploy?.mode).toBe("live");
+    expect(container.textContent).toContain("Live on VibeCloud");
+    expect(container.textContent).toContain("VibeCloud Dashboard");
+    expect(container.textContent).toContain("Turborepo R2 Cache v8 hit");
   });
 });

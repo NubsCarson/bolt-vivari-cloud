@@ -36,6 +36,7 @@ export type {
   StreamingAssistantDraft,
   StudioTab,
   ThemePreference,
+  VibeCloudState,
 } from "./types.ts";
 
 function computeResolvedTheme(pref: ThemePreference): "light" | "dark" {
@@ -242,12 +243,20 @@ async function fetchAuthenticatedData(
   getState: () => PlatformSnapshot,
   setState: (patch: Partial<PlatformSnapshot>) => void,
 ): Promise<void> {
-  const [contextResult, workspacesResult, billingResult, cloudResult, byokResult] = await Promise.allSettled([
+  const [
+    contextResult,
+    workspacesResult,
+    billingResult,
+    cloudResult,
+    byokResult,
+    vibeCloudResult,
+  ] = await Promise.allSettled([
     api.getContextProfile(),
     api.listWorkspaces(),
     api.getBillingSummary(),
     api.getCloudStatus(),
     api.getByokStatus(),
+    api.getVibeCloudStatus ? api.getVibeCloudStatus() : Promise.resolve(null),
   ]);
   const cur = getState();
   const nextContext = contextResult.status === "fulfilled" ? contextResult.value : DEFAULT_CONTEXT;
@@ -255,6 +264,7 @@ async function fetchAuthenticatedData(
   const nextBilling = billingResult.status === "fulfilled" ? billingResult.value : null;
   const nextCloudStatus = cloudResult.status === "fulfilled" ? cloudResult.value : null;
   const nextByok = byokResult.status === "fulfilled" ? byokResult.value : null;
+  const nextVibeCloud = vibeCloudResult.status === "fulfilled" ? vibeCloudResult.value : null;
   setState({
     context: nextContext,
     workspaces: nextWorkspaces,
@@ -263,9 +273,21 @@ async function fetchAuthenticatedData(
     byok: nextByok
       ? { ...cur.byok, providers: nextByok.providers, byokAllowed: nextByok.byokAllowed }
       : cur.byok,
-    cloud: nextCloudStatus
-      ? { ...cur.cloud, connections: nextCloudStatus.connections, demoMode: nextCloudStatus.demoMode }
-      : cur.cloud,
+    cloud: {
+      ...cur.cloud,
+      ...(nextCloudStatus
+        ? { connections: nextCloudStatus.connections, demoMode: nextCloudStatus.demoMode }
+        : {}),
+      ...(nextVibeCloud
+        ? {
+            vibecloud: {
+              ...cur.cloud.vibecloud,
+              status: nextVibeCloud.probe,
+              connection: nextVibeCloud.connection,
+            },
+          }
+        : {}),
+    },
     viewState: cur.route.kind === "home" ? deriveHomeViewState(cur.auth, nextContext) : cur.viewState,
   });
 }
@@ -302,7 +324,7 @@ async function downloadZipFromController(
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = `${(workspaceTitle ?? "vivari-app").toLowerCase().replace(/[^a-z0-9-]+/g, "-")}.zip`;
+    anchor.download = `${(workspaceTitle ?? "vibecel-app").toLowerCase().replace(/[^a-z0-9-]+/g, "-")}.zip`;
     anchor.click();
     URL.revokeObjectURL(url);
   } catch (err) {

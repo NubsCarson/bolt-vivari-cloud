@@ -5,17 +5,22 @@ import {
   createDemoCloudAdapter,
   createElizaCloudAdapterStub,
   createSupabaseVercelAdapter,
+  createVibeCloudBridgeAdapter,
   evaluateByokAccess,
   formatDotEnvFile,
   isByokProvider,
   isElizaCloudComingSoonError,
   maskAccountLabel,
+  resolveVibeCloudApiUrl,
+  sanitizeProjectName,
+  VIBECLOUD_DEFAULT_ESTIMATE,
   type ByokKeyVault,
   type CloudProviderToken,
   type DemoCloudAdapter,
   type DetailedMigrationsResult,
   type ElizaCloudAdapterStub,
   type SupabaseVercelAdapter,
+  type VibeCloudBridgeAdapter,
 } from "@repo/cloud-integrations";
 import {
   TIER_DEFINITIONS,
@@ -97,6 +102,22 @@ const upsertByokSchema = z.object({
   label: z.string().trim().min(1).max(80).optional(),
 });
 
+const connectVibeCloudSchema = z.object({
+  apiUrl: z.string().trim().url().max(512).optional(),
+  token: z.string().trim().min(1).max(4096).optional(),
+  label: z.string().trim().min(1).max(120).optional(),
+});
+
+const deployVibeCloudSchema = z.object({
+  workspaceId: z.string().trim().min(1).max(128),
+  projectName: z.string().trim().min(1).max(80).optional(),
+  files: z.record(z.string().min(1).max(512), z.string()).optional(),
+  env: z.record(z.string().min(1).max(128), z.string()).optional(),
+  includeSupabaseEnv: z.boolean().optional(),
+  supabaseProjectId: z.string().trim().min(1).max(128).optional(),
+  apiUrl: z.string().trim().url().max(512).optional(),
+});
+
 export interface CloudRouteDeps {
   readonly db: DbStore;
   readonly repos: DbRepositories;
@@ -104,6 +125,7 @@ export interface CloudRouteDeps {
   readonly supabaseVercelAdapter?: SupabaseVercelAdapter;
   readonly demoAdapter?: DemoCloudAdapter;
   readonly elizaAdapter?: ElizaCloudAdapterStub;
+  readonly vibeCloudAdapter?: VibeCloudBridgeAdapter;
   readonly resolveUserTier?: (userId: string) => SubscriptionTier;
   readonly isLocalZeroKeyMode?: () => boolean;
 }
@@ -116,6 +138,7 @@ interface StoredTokenPayload {
   readonly accessToken: string;
   readonly organizationId?: string;
   readonly teamId?: string;
+  readonly apiUrl?: string;
 }
 
 interface ResolvedCloudContext {
@@ -126,6 +149,7 @@ interface ResolvedCloudContext {
   readonly supabaseVercelAdapter: SupabaseVercelAdapter;
   readonly demoAdapter: DemoCloudAdapter;
   readonly elizaAdapter: ElizaCloudAdapterStub;
+  readonly vibeCloudAdapter: VibeCloudBridgeAdapter;
   readonly resolveUserTier: (userId: string) => SubscriptionTier;
   readonly isLocalZeroKeyMode: () => boolean;
 }
@@ -380,6 +404,11 @@ function handleCloudStatus(
   const summaries = records.map(toConnectionSummary);
   const supabaseRecord = records.find((item) => item.provider === "supabase");
   const vercelRecord = records.find((item) => item.provider === "vercel");
+  const vibeCloudRecord = records.find((item) => item.provider === "vibecloud");
+  const vibeCloudApiUrl =
+    typeof vibeCloudRecord?.metadata.apiUrl === "string"
+      ? resolveVibeCloudApiUrl(vibeCloudRecord.metadata.apiUrl)
+      : resolveVibeCloudApiUrl();
   const workspaceId = url.searchParams.get("workspaceId")?.trim();
   const deployments = workspaceId
     ? ctx.repos.deployments.listByWorkspaceId(workspaceId, userId)
@@ -390,6 +419,17 @@ function handleCloudStatus(
       demoMode: session.user.isDemo,
       connections: summaries,
       providers: {
+        vibecloud: {
+          connected: Boolean(vibeCloudRecord) || session.user.isDemo,
+          mode: vibeCloudRecord
+            ? vibeCloudRecord.metadata.mode === "live"
+              ? "live"
+              : "sandbox"
+            : "sandbox",
+          accountLabel:
+            vibeCloudRecord?.accountLabel ?? "VibeCloud Control Plane",
+          apiUrl: vibeCloudApiUrl,
+        },
         supabase: {
           connected: Boolean(supabaseRecord) || session.user.isDemo,
           mode: supabaseRecord
@@ -911,6 +951,223 @@ function handleVercelDeploymentEvents(
   });
 }
 
+function readStoredVibeCloudCredentials(
+  ctx: ResolvedCloudContext,
+  userId: string,
+): {
+  readonly record: CloudConnectionRecord | undefined;
+  readonly apiUrl: string;
+  readonly accessToken: string | null;
+  readonly hasToken: boolean;
+} {
+  const record = ctx.repos.cloudConnections.getByUserAndProvider(userId, "vibecloud");
+  if (!record) {
+    return {
+      record: undefined,
+      apiUrl: resolveVibeCloudApiUrl(),
+      accessToken: null,
+      hasToken: false,
+    };
+  }
+  let storedPayload: StoredTokenPayload;
+  try {
+    const decrypted = ctx.cipher.decrypt(record.credentialsEnc, cipherPurpose(userId, "vibecloud"));
+    storedPayload = JSON.parse(decrypted) as StoredTokenPayload;
+  } catch {
+    storedPayload = { accessToken: "" };
+  }
+  const metaApiUrl = typeof record.metadata.apiUrl === "string" ? record.metadata.apiUrl : undefined;
+  const apiUrl = resolveVibeCloudApiUrl(storedPayload.apiUrl ?? metaApiUrl);
+  const token = storedPayload.accessToken.trim() || null;
+  return {
+    record,
+    apiUrl,
+    accessToken: token,
+    hasToken: token !== null,
+  };
+}
+
+async function handleVibeCloudStatus(
+  ctx: ResolvedCloudContext,
+  url: URL,
+  session: AuthenticatedSession,
+): Promise<Response> {
+  const userId = session.user.id;
+  const stored = readStoredVibeCloudCredentials(ctx, userId);
+  const probe = await ctx.vibeCloudAdapter.probe(stored.apiUrl);
+  const workspaceId = url.searchParams.get("workspaceId")?.trim();
+  const deployments = workspaceId
+    ? ctx.repos.deployments
+        .listByWorkspaceId(workspaceId, userId)
+        .filter((item) => item.provider === "vibecloud")
+    : [];
+
+  return jsonResponse(
+    {
+      ...probe,
+      connected: Boolean(stored.record) || probe.reachable || session.user.isDemo,
+      hasToken: stored.hasToken,
+      accountLabel:
+        stored.record?.accountLabel ??
+        (probe.reachable ? "VibeCloud Local (:4326)" : "VibeCloud Sandbox"),
+      connection: stored.record ? toConnectionSummary(stored.record) : null,
+      estimatedMonthlyUsd: VIBECLOUD_DEFAULT_ESTIMATE,
+      deployments,
+    },
+    200,
+  );
+}
+
+async function handleVibeCloudConnect(
+  ctx: ResolvedCloudContext,
+  request: Request,
+  session: AuthenticatedSession,
+): Promise<Response> {
+  const raw = await readJsonBody(request);
+  const parsed = connectVibeCloudSchema.safeParse(raw ?? {});
+  if (!parsed.success) {
+    return jsonResponse({ error: "Invalid VibeCloud connection payload" }, 400);
+  }
+  const userId = session.user.id;
+  const apiUrl = resolveVibeCloudApiUrl(parsed.data.apiUrl);
+  const probe = await ctx.vibeCloudAdapter.probe(apiUrl);
+  const token = parsed.data.token?.trim() ?? "";
+  const encrypted = ctx.cipher.encrypt(
+    JSON.stringify({
+      accessToken: token,
+      apiUrl,
+    }),
+    cipherPurpose(userId, "vibecloud"),
+  );
+  const accountLabel = parsed.data.label
+    ? maskAccountLabel(parsed.data.label)
+    : probe.reachable
+      ? `VibeCloud (${new URL(apiUrl).host})`
+      : "VibeCloud Sandbox";
+  const saved = ctx.repos.cloudConnections.upsert({
+    userId,
+    provider: "vibecloud",
+    accountLabel,
+    credentialsEnc: encrypted,
+    metadata: {
+      mode: probe.mode,
+      apiUrl,
+      hasToken: token.length > 0,
+      cacheEnabled: probe.cacheEnabled,
+      cacheQuotaGb: probe.cacheQuotaGb,
+    },
+  });
+  return jsonResponse(
+    {
+      connection: toConnectionSummary(saved),
+      status: probe,
+      mode: probe.mode,
+      hasToken: token.length > 0,
+    },
+    200,
+  );
+}
+
+async function handleVibeCloudDeploy(
+  ctx: ResolvedCloudContext,
+  request: Request,
+  session: AuthenticatedSession,
+): Promise<Response> {
+  const raw = await readJsonBody(request);
+  const parsed = deployVibeCloudSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonResponse({ error: "Invalid VibeCloud deployment payload" }, 400);
+  }
+
+  const userId = session.user.id;
+  const workspace = ctx.repos.workspaces.findByIdForUser(parsed.data.workspaceId, userId);
+  if (!workspace) {
+    return jsonResponse({ error: "Workspace not found" }, 404);
+  }
+
+  const projectName = parsed.data.projectName ?? workspace.title;
+  let files: Readonly<Record<string, string>> | undefined = parsed.data.files;
+  if (!files || Object.keys(files).length === 0) {
+    const latestSnap = ctx.repos.snapshots.getLatest(workspace.id);
+    if (latestSnap) {
+      files = ctx.repos.snapshots.getFilesBySnapshotId(latestSnap.id);
+    }
+  }
+  if (!files || Object.keys(files).length === 0) {
+    const slug = sanitizeProjectName(projectName);
+    files = {
+      "package.json": JSON.stringify({ name: slug, private: true, devDependencies: { vite: "^8.0.0" } }),
+      "index.html": `<!doctype html><html lang="en"><head><title>${projectName}</title></head><body><div id="root"></div></body></html>`,
+    };
+  }
+
+  const entries = Object.entries(files);
+  if (entries.length > MAX_DEPLOY_FILES) {
+    return jsonResponse({ error: "Deployment exceeds 500 file limit" }, 413);
+  }
+  const encoder = new TextEncoder();
+  let totalBytes = 0;
+  for (const [, content] of entries) {
+    totalBytes += encoder.encode(content).byteLength;
+    if (totalBytes > MAX_DEPLOY_BYTES) {
+      return jsonResponse({ error: "Deployment exceeds 8 MB payload limit" }, 413);
+    }
+  }
+
+  let mergedEnv: Record<string, string> = { ...(parsed.data.env ?? {}) };
+  if (parsed.data.includeSupabaseEnv || parsed.data.supabaseProjectId) {
+    const supaConn = ctx.repos.cloudConnections.getByUserAndProvider(userId, "supabase");
+    const supaAdapter = shouldUseDemoAdapter(session, supaConn)
+      ? ctx.demoAdapter
+      : ctx.supabaseVercelAdapter;
+    const projectIdToBind = parsed.data.supabaseProjectId;
+    let binding: DatabaseBinding | null = null;
+    if (projectIdToBind) {
+      binding = await supaAdapter.bindDatabase(userId, projectIdToBind);
+    } else {
+      const databases = await supaAdapter.listDatabases(userId);
+      const firstDb = databases[0];
+      if (firstDb) {
+        binding = await supaAdapter.bindDatabase(userId, firstDb.id);
+      }
+    }
+    if (binding) {
+      mergedEnv = {
+        ...buildSupabasePublicEnv(
+          binding.publicEnv.SUPABASE_URL ?? "",
+          binding.publicEnv.SUPABASE_ANON_KEY ?? "",
+        ),
+        ...mergedEnv,
+      };
+    }
+  }
+
+  const stored = readStoredVibeCloudCredentials(ctx, userId);
+  const apiUrl = resolveVibeCloudApiUrl(parsed.data.apiUrl ?? stored.apiUrl);
+  const result = await ctx.vibeCloudAdapter.deploy({
+    workspaceId: workspace.id,
+    projectName,
+    files,
+    env: mergedEnv,
+    baseUrl: apiUrl,
+    token: stored.accessToken,
+  });
+
+  const deployment = ctx.repos.deployments.create({
+    workspaceId: workspace.id,
+    userId,
+    provider: "vibecloud",
+    externalProjectId: result.projectId,
+    externalDeployId: result.deployId,
+    status: result.status,
+    liveUrl: result.liveUrl,
+    envKeys: Object.keys(mergedEnv),
+    logsTail: result.logs.join("\n"),
+  });
+
+  return jsonResponse({ deployment, result }, 201);
+}
+
 function createDefaultTokenResolver(
   repos: DbRepositories,
   cipher: FieldCipher,
@@ -951,6 +1208,7 @@ export function createCloudRoutes(deps: CloudRouteDeps): CloudRoutesHandler {
       }),
     demoAdapter: deps.demoAdapter ?? createDemoCloudAdapter(),
     elizaAdapter: deps.elizaAdapter ?? createElizaCloudAdapterStub(),
+    vibeCloudAdapter: deps.vibeCloudAdapter ?? createVibeCloudBridgeAdapter(),
     resolveUserTier: deps.resolveUserTier ?? ((userId) => readUserTier(deps.db, userId)),
     isLocalZeroKeyMode: deps.isLocalZeroKeyMode ?? defaultIsLocalZeroKeyMode,
   };
@@ -966,6 +1224,26 @@ export function createCloudRoutes(deps: CloudRouteDeps): CloudRoutesHandler {
       try {
         if (url.pathname === "/api/cloud/status" && method === "GET") {
           return handleCloudStatus(ctx, url, session);
+        }
+
+        if (url.pathname === "/api/cloud/vibecloud/status" && method === "GET") {
+          return await handleVibeCloudStatus(ctx, url, session);
+        }
+
+        if (url.pathname === "/api/cloud/vibecloud/connect" && method === "POST") {
+          return await handleVibeCloudConnect(ctx, request, session);
+        }
+
+        if (url.pathname === "/api/cloud/vibecloud" && method === "DELETE") {
+          const deleted = ctx.repos.cloudConnections.deleteByUserAndProvider(
+            session.user.id,
+            "vibecloud",
+          );
+          return jsonResponse({ ok: true, provider: "vibecloud", disconnected: deleted }, 200);
+        }
+
+        if (url.pathname === "/api/cloud/vibecloud/deploy" && method === "POST") {
+          return await handleVibeCloudDeploy(ctx, request, session);
         }
 
         if (url.pathname === "/api/cloud/byok" && method === "GET") {

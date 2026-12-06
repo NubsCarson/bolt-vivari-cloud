@@ -1,20 +1,20 @@
-# Bolt + Vivari Cloud
+# vibecel
 
-A hosted, monetizable in-browser full-stack builder built on **Vibestack (`v0.3.4`)** and **Vivari (`@vivari/core@1.3.11`)**.
+**Instant browser apps powered by VibeCloud + Vivari (`@vivari/core@1.3.11`)**, built on **Vibestack (`v0.3.4`)**.
 
-Start from a calm, ChatGPT-simple home screen, sign in with Google SSO (or launch 1-click **Interactive Demo** mode), optionally connect read-only Gmail & Calendar context for personalized *"Best things to build for you"* suggestions, and transition seamlessly into a live in-browser **Vivari Builder Studio** with hot reload, bounded auto-error-repair, Stripe credit metering, and 1-click Supabase + Vercel cloud deployment.
+Start from a calm, ChatGPT-simple home screen (*"From your inbox to a live paid app in one tab — powered by VibeCloud"*), sign in with Google SSO (or launch 1-click **Interactive Demo** mode), optionally connect read-only Gmail & Calendar context for personalized *"Best things to build for you"* suggestions, and transition seamlessly into a live in-browser **Vivari Builder Studio** with hot reload, bounded auto-error-repair, Stripe credit metering, and **1-click VibeCloud deploy** (with Turborepo R2 Cache v8 and Dollars-Only transparent hosting) alongside Supabase and Vercel.
 
 ## Architecture
 
 - **`spec/`** — Formally verified Quint state machines & Dafny proofs (`billingQuota.md`, `contextConsent.md`, `studioSession.md`, `app/`).
-- **`apps/app` (`@repo/app`)** — React 19 + Vite 8 + Tailwind v4 SPA (`@repo/design-system`, `@repo/ui`, COOP/COEP + isolated Vivari preview bridge).
-- **`apps/api` (`@repo/api`)** — Fetch/Worker-compatible HTTP & SSE server (`127.0.0.1:4325` locally via `src/main.ts`; Cloudflare Worker + SQLite Durable Object `BoltCloudStateDO` in production via `src/worker.ts`), wiring Google SSO/Demo Auth, Fetch Metadata middleware, Context Intelligence, Frontier AI Gateway, Stripe Billing, Workspaces/Snapshots, and Supabase/Vercel Cloud routes.
+- **`apps/app` (`@repo/app`)** — React 19 + Vite 8 + Tailwind v4 SPA (`@repo/design-system`, `@repo/ui`, COOP/COEP + isolated Vivari preview bridge), featuring the `vibecel` chat-first UX and first-class **VibeCloud** deploy tab inside `CloudPanel`.
+- **`apps/api` (`@repo/api`)** — Fetch/Worker-compatible HTTP & SSE server (`127.0.0.1:4325` locally via `src/main.ts`; Cloudflare Worker + SQLite Durable Object `BoltCloudStateDO` in production via `src/worker.ts`), wiring Google SSO/Demo Auth, Fetch Metadata middleware, Context Intelligence, Frontier AI Gateway, Stripe Billing, Workspaces/Snapshots, and VibeCloud/Supabase/Vercel Cloud routes.
 - **`packages/contracts` (`@repo/contracts`)** — Shared DTOs plus Day-1 pluggable `AgentRuntimeAdapter` and `ManagedCloudAdapter` interfaces.
 - **`packages/db` (`@repo/db`)** — Node 26 `node:sqlite`, Cloudflare Durable Object `SqlStorage` (`createDurableObjectSqlDbStore`), and Cloudflare D1 stores, 16-table schema, AES-256-GCM + HKDF cipher, and typed repositories.
 - **`packages/ai-gateway` (`@repo/ai-gateway`)** — Hosted frontier cloud router (OpenRouter primary + direct Anthropic/OpenAI/Gemini + Scale BYOK + local Demo mock + `ElizaOSRuntimeAdapterStub`).
 - **`packages/context-engine` (`@repo/context-engine`)** — Ephemeral Gmail/Calendar metadata scrubber + *Maya Lin* Demo fixture.
 - **`packages/billing` (`@repo/billing`)** — Margin-safe atomic credit holds, monthly-before-topup settlement, Stripe Checkout/Portal/Webhooks, and Demo Billing Sandbox.
-- **`packages/cloud-integrations` (`@repo/cloud-integrations`)** — Supabase Management API v1, Vercel v13 deployment SSE, `DemoCloudAdapter`, and `ElizaCloudAdapterStub`.
+- **`packages/cloud-integrations` (`@repo/cloud-integrations`)** — First-class `VibeCloudBridgeAdapter` (live VibeCloud control plane + Turborepo R2 Cache v8 + sandbox fallback), Supabase Management API v1, Vercel v13 deployment SSE, `DemoCloudAdapter`, and `ElizaCloudAdapterStub`.
 - **`packages/vivari-studio` (`@repo/vivari-studio`)** — `@vivari/core@1.3.11` browser runtime controller, CodeMirror 6, xterm.js, Next.js App Router `Request` stream shim, and blank-iframe startup crash recovery.
 - **`emulators/`** — Stateful Vibestack network-boundary emulators for offline testing.
 - **`docs/ELIZA_ROADMAP.md`** — Phase 2A (`elizaOS/eliza`) & Phase 2B (`Eliza Cloud`) migration roadmap.
@@ -33,7 +33,7 @@ pnpm dev
 - **API Server**: `http://127.0.0.1:4325/api/health`
 - **Vibestack Studio**: `http://localhost:4321`
 
-Click **"Try Interactive Demo"** on the home screen to load *Maya Lin — Product Studio Founder* with seeded Gmail/Calendar workflow suggestions, simulated Stripe billing upgrades/top-ups, live Vivari preview builds, and sandbox Supabase + Vercel deployments without needing any API keys.
+Click **"Try Interactive Demo"** on the home screen to load *Maya Lin — Product Studio Founder* with seeded Gmail/Calendar workflow suggestions, simulated Stripe billing upgrades/top-ups, live Vivari preview builds, and 1-click **VibeCloud** (plus sandbox Supabase + Vercel) deployments without needing any API keys.
 
 ## Production Configuration
 

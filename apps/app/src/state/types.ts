@@ -17,6 +17,8 @@ import type {
   StudioViewState,
   SubscriptionTier,
   TopUpPackId,
+  VibeCloudDeployResult,
+  VibeCloudProbeStatus,
   VivariFileNode,
   VivariPreviewState,
   VivariTerminalChunk,
@@ -47,9 +49,18 @@ export interface AutoRepairState {
   readonly manualError: string | null;
 }
 
+export interface VibeCloudState {
+  readonly status: VibeCloudProbeStatus | null;
+  readonly connection: CloudConnectionSummary | null;
+  readonly lastDeploy: VibeCloudDeployResult | null;
+  readonly deployError: string | null;
+  readonly busy: boolean;
+}
+
 export interface CloudDeployState {
   readonly connections: readonly CloudConnectionSummary[];
   readonly demoMode: boolean;
+  readonly vibecloud: VibeCloudState;
   readonly supabaseProjects: readonly DatabaseSummary[];
   readonly activeDbBinding: DatabaseBinding | null;
   readonly migrationResult: { readonly applied: readonly string[]; readonly error?: string } | null;
@@ -161,6 +172,14 @@ export interface PlatformStore {
   readonly connectVercel: (token: string) => Promise<void>;
   readonly disconnectVercel: () => Promise<void>;
   readonly deployToVercel: (projectName: string) => Promise<void>;
+  readonly refreshVibeCloud: () => Promise<void>;
+  readonly connectVibeCloud: (input: {
+    readonly apiUrl?: string;
+    readonly token?: string;
+    readonly label?: string;
+  }) => Promise<void>;
+  readonly disconnectVibeCloud: () => Promise<void>;
+  readonly deployToVibeCloud: (projectName: string, includeSupabaseEnv?: boolean) => Promise<void>;
   readonly reportPreviewCrash: (message: string) => void;
 }
 
@@ -192,9 +211,18 @@ export const DEFAULT_BYOK: ByokState = {
   busy: false,
 };
 
+export const DEFAULT_VIBECLOUD: VibeCloudState = {
+  status: null,
+  connection: null,
+  lastDeploy: null,
+  deployError: null,
+  busy: false,
+};
+
 export const DEFAULT_CLOUD: CloudDeployState = {
   connections: [],
   demoMode: true,
+  vibecloud: DEFAULT_VIBECLOUD,
   supabaseProjects: [],
   activeDbBinding: null,
   migrationResult: null,
