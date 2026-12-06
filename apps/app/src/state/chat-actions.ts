@@ -44,18 +44,19 @@ async function ensureWorkspaceForPrompt(
   prompt: string,
   forceStudio: boolean,
 ): Promise<Workspace> {
-  const current = kernel.getState();
-  if (current.activeWorkspace &&
-    (current.route.kind === "studio" || (!forceStudio && current.activeWorkspace.mode === "chat"))) {
-    return current.activeWorkspace;
+  const { activeWorkspace, route, workspaces } = kernel.getState();
+  if (route.kind === "studio") {
+    if (activeWorkspace?.id === route.workspaceId) return activeWorkspace;
+    throw new Error("Wait for the selected workspace to open before sending a prompt.");
   }
+  if (!forceStudio && activeWorkspace?.mode === "chat") return activeWorkspace;
   const workspace = await api.createWorkspace({
     title: prompt.slice(0, 60),
     mode: forceStudio ? "studio" : "chat",
     seedPrompt: prompt,
   });
   kernel.setState({
-    workspaces: [workspace, ...current.workspaces.filter((w) => w.id !== workspace.id)],
+    workspaces: [workspace, ...workspaces.filter((w) => w.id !== workspace.id)],
     activeWorkspace: workspace,
     messages: [],
     snapshotHistory: DEFAULT_SNAPSHOT_HISTORY,

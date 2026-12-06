@@ -148,6 +148,8 @@ function StudioChatRail({
     autoRepair,
   } = snapshot;
   const tier = auth.billing?.tier ?? "free";
+  const workspaceOpening = snapshot.route.kind === "studio" &&
+    activeWorkspace?.id !== snapshot.route.workspaceId;
 
   return (
     <section
@@ -293,11 +295,12 @@ function StudioChatRail({
           lane={selectedLane}
           tier={tier}
           busy={busyChat}
+          disabled={workspaceOpening}
           busyEnhance={busyEnhance}
           compact
           selectedElement={snapshot.selectedElement}
           onClearSelectedElement={() => store.clearSelectedElement()}
-          placeholder="Ask for a change, fix, or new feature..."
+          placeholder={workspaceOpening ? "Opening workspace…" : "Ask for a change, fix, or new feature..."}
           onLaneChange={(lane) => store.setLane(lane)}
           onSubmit={(prompt, attachments) => void store.sendPrompt(prompt, true, attachments)}
           onEnhance={(prompt) => store.enhancePrompt(prompt)}
