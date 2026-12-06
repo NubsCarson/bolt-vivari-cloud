@@ -4,7 +4,16 @@ export const FETCH_METADATA_EXEMPT_PATHS: readonly string[] = [
 ];
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
-const ALLOWED_FETCH_SITES = new Set(["same-origin", "same-site", "none"]);
+const ALLOWED_FETCH_SITES = new Set(["same-origin", "none"]);
+
+function resolveEffectiveRequestOrigin(request: Request): string {
+  const url = new URL(request.url);
+  const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+  if ((forwardedProto === "https" || forwardedProto === "http") && `${forwardedProto}:` !== url.protocol) {
+    return `${forwardedProto}://${url.host}`;
+  }
+  return url.origin;
+}
 
 export function jsonResponse(
   body: unknown,
@@ -29,16 +38,49 @@ export function checkFetchMetadata(request: Request): Response | null {
     return null;
   }
   const fetchSite = request.headers.get("sec-fetch-site")?.trim().toLowerCase();
-  if (!fetchSite || ALLOWED_FETCH_SITES.has(fetchSite)) {
-    return null;
+  if (fetchSite && !ALLOWED_FETCH_SITES.has(fetchSite)) {
+    return jsonResponse(
+      {
+        code: "FORBIDDEN_CROSS_SITE",
+        error: "Cross-site mutation rejected by Fetch Metadata policy",
+      },
+      403,
+    );
   }
-  return jsonResponse(
-    {
-      code: "FORBIDDEN_CROSS_SITE",
-      error: "Cross-site mutation rejected by Fetch Metadata policy",
-    },
-    403,
-  );
+  const originHeader = request.headers.get("origin")?.trim();
+  if (originHeader) {
+    if (originHeader === "null") {
+      return jsonResponse(
+        {
+          code: "FORBIDDEN_CROSS_SITE",
+          error: "Cross-origin mutation rejected by Origin policy",
+        },
+        403,
+      );
+    }
+    try {
+      const parsedOrigin = new URL(originHeader).origin;
+      const expectedOrigin = resolveEffectiveRequestOrigin(request);
+      if (parsedOrigin !== expectedOrigin) {
+        return jsonResponse(
+          {
+            code: "FORBIDDEN_CROSS_SITE",
+            error: "Cross-origin mutation rejected by Origin policy",
+          },
+          403,
+        );
+      }
+    } catch {
+      return jsonResponse(
+        {
+          code: "FORBIDDEN_CROSS_SITE",
+          error: "Invalid Origin header rejected",
+        },
+        403,
+      );
+    }
+  }
+  return null;
 }
 
 export interface SecurityHeaderOptions {

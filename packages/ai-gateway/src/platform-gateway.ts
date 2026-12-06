@@ -1,4 +1,5 @@
 import {
+  FREE_OPENROUTER_MODEL,
   TIER_DEFINITIONS,
   type AgentByokCredentials,
   type AgentContextInput,
@@ -70,7 +71,7 @@ function resolveModelForProvider(
     const chain = overrides?.[lane] ?? OPENROUTER_LANE_FALLBACK_MODELS[lane];
     const [primary, ...rest] = chain;
     return {
-      model: primary ?? OPENROUTER_LANE_FALLBACK_MODELS[lane][0] ?? "anthropic/claude-sonnet-4",
+      model: primary ?? OPENROUTER_LANE_FALLBACK_MODELS[lane][0] ?? "anthropic/claude-sonnet-5.5",
       ...(rest.length > 0 ? { fallbackModels: rest } : {}),
     };
   }
@@ -100,6 +101,15 @@ function buildProviderCandidates(
   lane: ModelLane,
   byok?: AgentByokCredentials | null,
 ): readonly ResolvedProviderTarget[] {
+  if (byok?.freeOnly) {
+    if (byok.provider !== "openrouter" || !byok.apiKey.trim()) return [];
+    return [{
+      provider: "openrouter",
+      apiKey: byok.apiKey.trim(),
+      model: FREE_OPENROUTER_MODEL,
+      ...(config.openRouterBaseUrl ? { baseUrl: config.openRouterBaseUrl } : {}),
+    }];
+  }
   if (byok && byok.apiKey.trim().length > 0) {
     const resolved = resolveModelForProvider(byok.provider, lane, config.laneModels);
     const baseUrl = getBaseUrlForProvider(byok.provider, config);
@@ -185,7 +195,7 @@ export class PlatformGatewayAdapter implements AgentRuntimeAdapter {
   async *streamTurn(input: AgentContextInput): AsyncIterable<AgentStreamEvent> {
     const effectiveLane = resolveEffectiveLane(input.lane, input.tier);
     const allowByok = TIER_DEFINITIONS[input.tier].allowByok;
-    const activeByok = allowByok && input.byok ? input.byok : null;
+    const activeByok = allowByok || input.byok?.freeOnly ? input.byok : null;
     const candidates = buildProviderCandidates(this.config, effectiveLane, activeByok);
 
     if (candidates.length === 0) {
@@ -226,7 +236,7 @@ export class PlatformGatewayAdapter implements AgentRuntimeAdapter {
           ...(target.fallbackModels ? { fallbackModels: target.fallbackModels } : {}),
           systemPrompt,
           messages: input.messages,
-          maxOutputTokens: effectiveLane === "fast" ? 2048 : 8192,
+          maxOutputTokens: effectiveLane === "fast" ? 2048 : 16384,
           temperature: effectiveLane === "frontier_code" ? 0.2 : 0.4,
           ...(this.config.appReferer ? { appReferer: this.config.appReferer } : {}),
           ...(this.config.appTitle ? { appTitle: this.config.appTitle } : {}),
@@ -390,7 +400,7 @@ export class PlatformGatewayAdapter implements AgentRuntimeAdapter {
   }
 
   async *planRepair(input: PlanRepairInput): AsyncIterable<AgentStreamEvent> {
-    const candidates = buildProviderCandidates(this.config, "frontier_code", null);
+    const candidates = buildProviderCandidates(this.config, "frontier_code", input.byok ?? null);
     if (candidates.length === 0) {
       yield {
         type: "error",
@@ -428,7 +438,7 @@ export class PlatformGatewayAdapter implements AgentRuntimeAdapter {
               content: `Fix the error in workspace ${input.workspaceId} (attempt ${String(input.attempt)}).`,
             },
           ],
-          maxOutputTokens: 8192,
+          maxOutputTokens: 16384,
           temperature: 0.1,
           ...(this.config.appReferer ? { appReferer: this.config.appReferer } : {}),
           ...(this.config.appTitle ? { appTitle: this.config.appTitle } : {}),

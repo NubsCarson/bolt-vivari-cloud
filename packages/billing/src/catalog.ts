@@ -20,6 +20,8 @@ export const BILLING_PERIOD_MS = 30 * 24 * 60 * 60 * 1000;
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 
+export const DEMO_SANDBOX_FREE_CREDITS = 150;
+
 export const ORDERED_SUBSCRIPTION_TIERS: readonly SubscriptionTier[] = ["free", "pro", "scale"];
 
 export type PaidSubscriptionTier = Exclude<SubscriptionTier, "free">;

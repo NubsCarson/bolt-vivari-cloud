@@ -82,7 +82,7 @@ export function parseContextExtractionJson(rawText: string): ContextExtractionPa
 
 export function buildChatSystemPrompt(input: AgentContextInput): string {
   const parts: string[] = [
-    "You are Bolt Vivari Cloud, an AI application builder that runs live React + Vite web apps in a browser sandbox.",
+    "You are vibecel, an AI application builder that runs live React + Vite web apps in a browser sandbox.",
     "Always reply concisely and clearly. When the user wants to build or modify an application, emit structured XML action blocks:",
     '<bolt_intent mode="build_app" reason="short reason"/>',
     '<bolt_file op="write" path="relative/path.tsx">full file content</bolt_file>',

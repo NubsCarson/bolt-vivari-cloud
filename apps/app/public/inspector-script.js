@@ -3,6 +3,10 @@
   const doc = win.document;
   const previewErrors = [];
   let parentOrigin = "";
+  let inspectorEnabled = false;
+  let inspectorBox = null;
+  let inspectorLabel = null;
+  let prevCursor = "";
 
   function recordError(message) {
     const normalized = String(message || "").slice(0, 1600);
@@ -95,6 +99,141 @@
     }
   }
 
+  function isInspectorOverlay(node) {
+    return Boolean(node && (node === inspectorBox || node === inspectorLabel));
+  }
+
+  function ensureInspectorOverlay() {
+    if (!doc || !doc.documentElement) return;
+    if (!inspectorBox) {
+      inspectorBox = doc.createElement("div");
+      inspectorBox.setAttribute("data-vv-inspector", "box");
+      inspectorBox.style.cssText =
+        "position:fixed;pointer-events:none;z-index:2147483646;border:1.5px solid #e5e5e5;background:rgba(255,255,255,0.08);box-shadow:0 0 0 1px rgba(0,0,0,0.65);border-radius:3px;display:none;";
+      doc.documentElement.appendChild(inspectorBox);
+    }
+    if (!inspectorLabel) {
+      inspectorLabel = doc.createElement("div");
+      inspectorLabel.setAttribute("data-vv-inspector", "label");
+      inspectorLabel.style.cssText =
+        "position:fixed;pointer-events:none;z-index:2147483647;background:#0a0a0a;color:#fafafa;border:1px solid rgba(255,255,255,0.22);font:500 11px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;padding:2px 6px;border-radius:4px;white-space:nowrap;max-width:260px;overflow:hidden;text-overflow:ellipsis;display:none;";
+      doc.documentElement.appendChild(inspectorLabel);
+    }
+  }
+
+  function hideInspectorOverlay() {
+    if (inspectorBox) inspectorBox.style.display = "none";
+    if (inspectorLabel) inspectorLabel.style.display = "none";
+  }
+
+  function buildElementSelector(el) {
+    const parts = [];
+    let current = el;
+    let depth = 0;
+    while (current && current.nodeType === 1 && depth < 3) {
+      const tag = String(current.tagName || "div").toLowerCase();
+      if (current.id) {
+        parts.unshift(tag + "#" + String(current.id).slice(0, 48));
+        break;
+      }
+      const clsRaw = typeof current.className === "string" ? current.className.trim() : "";
+      const clsTokens = clsRaw
+        ? clsRaw
+            .split(/\s+/)
+            .filter((token) => /^[a-zA-Z0-9_-]{1,36}$/.test(token))
+            .slice(0, 2)
+        : [];
+      const segment = clsTokens.length > 0 ? tag + "." + clsTokens.join(".") : tag;
+      parts.unshift(segment);
+      current = current.parentElement;
+      depth += 1;
+    }
+    return parts.join(" > ") || "div";
+  }
+
+  function describeElement(el) {
+    const tagName = String(el.tagName || "div").toLowerCase();
+    const id = typeof el.id === "string" ? el.id.trim().slice(0, 80) : "";
+    const className = typeof el.className === "string" ? el.className.trim().slice(0, 160) : "";
+    const selector = buildElementSelector(el).slice(0, 200);
+    const textSnippet = String(el.innerText || el.textContent || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 160);
+    const outerHtmlSnippet = String(el.outerHTML || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 320);
+    return {
+      tagName,
+      id,
+      className,
+      selector,
+      textSnippet,
+      outerHtmlSnippet,
+    };
+  }
+
+  function onInspectorMove(event) {
+    if (!inspectorEnabled) return;
+    const target = event.target;
+    if (!target || target.nodeType !== 1 || isInspectorOverlay(target)) return;
+    ensureInspectorOverlay();
+    const rect = target.getBoundingClientRect();
+    if (!inspectorBox || !inspectorLabel) return;
+    inspectorBox.style.display = "block";
+    inspectorBox.style.left = rect.left + "px";
+    inspectorBox.style.top = rect.top + "px";
+    inspectorBox.style.width = Math.max(0, rect.width) + "px";
+    inspectorBox.style.height = Math.max(0, rect.height) + "px";
+    inspectorLabel.textContent = buildElementSelector(target);
+    inspectorLabel.style.display = "block";
+    inspectorLabel.style.left = Math.max(4, Math.min(rect.left, (win.innerWidth || 1024) - 220)) + "px";
+    inspectorLabel.style.top = Math.max(4, rect.top >= 26 ? rect.top - 24 : rect.bottom + 4) + "px";
+  }
+
+  function setInspectorEnabled(enabled) {
+    const next = Boolean(enabled);
+    if (next === inspectorEnabled) return;
+    inspectorEnabled = next;
+    if (!doc || !doc.documentElement) return;
+    if (next) {
+      prevCursor = doc.documentElement.style.cursor || "";
+      doc.documentElement.style.cursor = "crosshair";
+      ensureInspectorOverlay();
+      win.addEventListener("mousemove", onInspectorMove, true);
+      win.addEventListener("click", onInspectorClick, true);
+      win.addEventListener("keydown", onInspectorKeyDown, true);
+    } else {
+      doc.documentElement.style.cursor = prevCursor;
+      hideInspectorOverlay();
+      win.removeEventListener("mousemove", onInspectorMove, true);
+      win.removeEventListener("click", onInspectorClick, true);
+      win.removeEventListener("keydown", onInspectorKeyDown, true);
+    }
+  }
+
+  function onInspectorClick(event) {
+    if (!inspectorEnabled) return;
+    const target = event.target;
+    if (!target || target.nodeType !== 1 || isInspectorOverlay(target)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const element = describeElement(target);
+    setInspectorEnabled(false);
+    postToParent({ type: "BOLT_ELEMENT_SELECTED", element });
+  }
+
+  function onInspectorKeyDown(event) {
+    if (!inspectorEnabled) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      setInspectorEnabled(false);
+      postToParent({ type: "BOLT_INSPECTOR_CANCELLED" });
+    }
+  }
+
   win.addEventListener(
     "error",
     (event) => {
@@ -131,6 +270,11 @@
     const payload = event.data;
     if (payload.type === "BOLT_PREVIEW_THEME") {
       applyTheme(payload.theme);
+      return;
+    }
+
+    if (payload.type === "BOLT_INSPECTOR_MODE") {
+      setInspectorEnabled(Boolean(payload.enabled));
       return;
     }
 

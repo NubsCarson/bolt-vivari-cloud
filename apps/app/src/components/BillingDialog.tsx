@@ -23,6 +23,7 @@ import {
   TabsTrigger,
 } from "@repo/ui";
 import type { PlatformSnapshot, PlatformStore } from "../state/platform-store.ts";
+import { isFreeOpenRouterAccount } from "../state/types.ts";
 import { ModelsByokPanel } from "./ModelsByokPanel.tsx";
 
 export interface BillingDialogProps {
@@ -30,7 +31,16 @@ export interface BillingDialogProps {
   readonly store: PlatformStore;
 }
 
-const ORDERED_TIERS: readonly SubscriptionTier[] = ["free", "pro", "scale"];
+const PAID_TIERS: readonly Exclude<SubscriptionTier, "free">[] = ["pro", "scale"];
+
+function isPaidEntitlementActive(
+  summary: PlatformSnapshot["auth"]["billing"],
+): boolean {
+  if (!summary) return false;
+  const maybePaid = (summary as { readonly paidEntitlementActive?: boolean }).paidEntitlementActive;
+  if (typeof maybePaid === "boolean") return maybePaid;
+  return summary.tier !== "free" && summary.status === "active";
+}
 
 const SPEND_CAP_PRESETS_CENTS: readonly (number | null)[] = [null, 2000, 5000, 10000];
 
@@ -176,6 +186,8 @@ function SpendCapControl({
 
         <div className="flex items-center gap-1.5">
           <Input
+            id="billing-custom-spend-cap"
+            name="customSpendCapUsd"
             type="number"
             min="0"
             step="1"
@@ -268,8 +280,18 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
   const summary = billing?.summary ?? snapshot.auth.billing;
   const quotaBlocked = snapshot.quotaBlocked;
   const currentTier = summary?.tier ?? "free";
-  const includedAllowanceCents = summary?.includedUsageCents ?? summary?.monthlyAllowance ?? 150;
-  const includedRemainingCents = summary?.includedRemainingCents ?? summary?.monthlyRemaining ?? 150;
+  const byokEnabled = snapshot.health?.byokEnabled !== false;
+  const paidActive = isPaidEntitlementActive(summary);
+  const managedPaused = snapshot.health?.managedProvisioningEnabled === false;
+  const freeByok = isFreeOpenRouterAccount(snapshot);
+  const requiresPaidUpgrade =
+    snapshot.auth.authenticated && !snapshot.auth.isDemo && !paidActive;
+  const includedAllowanceCents = requiresPaidUpgrade
+    ? 0
+    : (summary?.includedUsageCents ?? summary?.monthlyAllowance ?? 0);
+  const includedRemainingCents = requiresPaidUpgrade
+    ? 0
+    : (summary?.includedRemainingCents ?? summary?.monthlyRemaining ?? 0);
   const walletBalanceCents = summary?.walletBalanceCents ?? summary?.topupRemaining ?? 0;
   const monthlySpendCents = summary?.monthlySpendCents ?? summary?.monthlyUsed ?? 0;
   const monthlySpendCapCents = summary?.monthlySpendCapCents ?? null;
@@ -292,6 +314,22 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
 
   return (
     <div className="flex flex-col gap-5">
+      {requiresPaidUpgrade && (
+        <Alert variant="info">
+          <div className="flex flex-col gap-1">
+            <p className="font-semibold">
+              {freeByok ? "Hosted AI requires a paid plan" : "A paid plan is required for hosted builds"}
+            </p>
+            <p className="text-xs">
+              {freeByok
+                ? "Use Models & BYOK to build in your browser with your own OpenRouter key. Upgrade for hosted AI."
+                : "Upgrade to Pro ($20/mo) or Scale ($60/mo) for hosted AI builds. Your workspace history stays available."}
+              {managedPaused && " Managed deployments are currently paused."}
+            </p>
+          </div>
+        </Alert>
+      )}
+
       {quotaBlocked && (
         <Alert variant="warn">
           <div className="flex flex-col gap-1">
@@ -309,7 +347,9 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
         <Card className="gap-3.5 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Badge variant="default">{currentTier.toUpperCase()}</Badge>
+              <Badge variant="default">
+                {requiresPaidUpgrade ? "NO PAID PLAN" : currentTier.toUpperCase()}
+              </Badge>
               <Badge variant={summary.billingMode === "demo_sandbox" ? "info" : "ok"}>
                 {summary.billingMode === "demo_sandbox" ? "Demo Sandbox Billing" : "Stripe Live"}
               </Badge>
@@ -331,7 +371,9 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
               <div className="flex justify-between text-xs">
-                <span className="text-muted-foreground">Included Monthly Usage</span>
+                <span className="text-muted-foreground">
+                  {requiresPaidUpgrade ? "Usable Plan Balance" : "Included Monthly Usage"}
+                </span>
                 <span className="font-mono font-medium tabular-nums">
                   {formatUsdCents(includedRemainingCents)} / {formatUsdCents(includedAllowanceCents)}
                 </span>
@@ -360,10 +402,10 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
         </Card>
       )}
 
-      <section className="grid gap-3 md:grid-cols-3">
-        {ORDERED_TIERS.map((tierId) => {
+      <section className="grid gap-3 md:grid-cols-2">
+        {PAID_TIERS.map((tierId) => {
           const def = TIER_DEFINITIONS[tierId];
-          const isCurrent = currentTier === tierId;
+          const isCurrent = currentTier === tierId && (paidActive || snapshot.auth.isDemo);
           const includedCents = def.includedUsageCents ?? def.monthlyCredits;
           return (
             <Card key={tierId} className="justify-between gap-4 p-4">
@@ -379,11 +421,7 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
                 <ul className="flex flex-col gap-1.5 text-xs text-muted-foreground">
                   <li className="flex items-center gap-1.5">
                     <Check className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
-                    <span>
-                      {tierId === "free"
-                        ? "Browser sandbox ($0) + $1.50 starter usage"
-                        : `Includes ${formatUsdCents(includedCents)} real AI & cloud usage`}
-                    </span>
+                    <span>Includes {formatUsdCents(includedCents)} {managedPaused ? "hosted AI usage" : "AI and cloud usage"}</span>
                   </li>
                   <li className="flex items-center gap-1.5">
                     <Check className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
@@ -399,13 +437,9 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
                   </li>
                   <li className="flex items-center gap-1.5">
                     <Check className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
-                    <span>
-                      {def.allowCloudDeploy
-                        ? "1-click VibeCloud, Supabase & Vercel deploy"
-                        : "In-browser vibecel live studio"}
-                    </span>
+                    <span>1-click runnable ZIP export &amp; live studio</span>
                   </li>
-                  {def.allowByok && (
+                  {def.allowByok && byokEnabled && (
                     <li className="flex items-center gap-1.5">
                       <Sparkles className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
                       <span>$0 BYOK inference &amp; Custom Domains</span>
@@ -414,25 +448,19 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
                 </ul>
               </div>
 
-              {tierId === "free" ? (
-                <Button variant="outline" size="sm" disabled>
-                  {isCurrent ? "Active Plan" : "Starter Tier"}
-                </Button>
-              ) : (
-                <Button
-                  variant={isCurrent ? "secondary" : "primary"}
-                  size="sm"
-                  disabled={isCurrent}
-                  loading={snapshot.busyBilling}
-                  onClick={() => void store.checkoutSubscription(tierId)}
-                >
-                  {isCurrent
-                    ? "Current Plan"
-                    : summary?.billingMode === "demo_sandbox"
-                      ? `Instant Upgrade (${def.displayName})`
-                      : `Upgrade to ${def.displayName}`}
-                </Button>
-              )}
+              <Button
+                variant={isCurrent ? "secondary" : "primary"}
+                size="sm"
+                disabled={isCurrent}
+                loading={snapshot.busyBilling}
+                onClick={() => void store.checkoutSubscription(tierId)}
+              >
+                {isCurrent
+                  ? "Current Plan"
+                  : summary?.billingMode === "demo_sandbox"
+                    ? `Instant Upgrade (${def.displayName})`
+                    : `Upgrade to ${def.displayName} (${formatWholeDollars(def.priceMonthlyUsdCents)}/mo)`}
+              </Button>
             </Card>
           );
         })}
@@ -485,35 +513,45 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
 
 export function BillingDialog({ snapshot, store }: BillingDialogProps) {
   const open = snapshot.openModal === "billing";
+  const freeByok = isFreeOpenRouterAccount(snapshot);
+  const byokEnabled = freeByok || snapshot.health?.byokEnabled !== false;
 
   return (
     <NativeDialog
       open={open}
       onOpenChange={(next) => store.openModal(next ? "billing" : null)}
-      title="vibecel Plans, Dollars-Only Billing & Models"
-      description="Transparent provider cost + 20% floor markup, prepaid rollover wallet, hard monthly spend caps, and $0 BYOK on Scale."
+      title={byokEnabled ? "vibecel Plans, Dollars-Only Billing & Models" : "vibecel Plans & Dollars-Only Billing"}
+      description={
+        byokEnabled
+          ? "Compare plans, manage usage, or connect your own provider key."
+          : "Paid Pro ($20/mo) and Scale ($60/mo) plans with transparent provider cost + 20% floor markup, prepaid rollover wallet, and hard monthly spend caps."
+      }
       className="w-[min(94vw,54rem)]"
     >
-      <Tabs defaultValue="plans" className="flex flex-col gap-4">
-        <TabsList className="w-fit">
-          <TabsTrigger value="plans">
-            <CreditCard className="size-3.5" aria-hidden="true" />
-            <span>Plans &amp; Billing</span>
-          </TabsTrigger>
-          <TabsTrigger value="models">
-            <Cpu className="size-3.5" aria-hidden="true" />
-            <span>Models &amp; BYOK</span>
-          </TabsTrigger>
-        </TabsList>
+      {byokEnabled ? (
+        <Tabs key={freeByok ? "free" : "paid"} defaultValue={freeByok ? "models" : "plans"} className="flex flex-col gap-4">
+          <TabsList className="w-fit">
+            <TabsTrigger value="plans">
+              <CreditCard className="size-3.5" aria-hidden="true" />
+              <span>Plans &amp; Billing</span>
+            </TabsTrigger>
+            <TabsTrigger value="models">
+              <Cpu className="size-3.5" aria-hidden="true" />
+              <span>Models &amp; BYOK</span>
+            </TabsTrigger>
+          </TabsList>
 
-        <TabsContent value="plans">
-          <PlansBillingPanel snapshot={snapshot} store={store} />
-        </TabsContent>
+          <TabsContent value="plans">
+            <PlansBillingPanel snapshot={snapshot} store={store} />
+          </TabsContent>
 
-        <TabsContent value="models">
-          <ModelsByokPanel snapshot={snapshot} store={store} />
-        </TabsContent>
-      </Tabs>
+          <TabsContent value="models">
+            <ModelsByokPanel snapshot={snapshot} store={store} />
+          </TabsContent>
+        </Tabs>
+      ) : (
+        <PlansBillingPanel snapshot={snapshot} store={store} />
+      )}
     </NativeDialog>
   );
 }

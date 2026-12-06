@@ -127,13 +127,18 @@ export function renderInitialsAvatarSvg(name: string): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><rect width="96" height="96" rx="48" fill="#18181b"/><text x="48" y="57" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="34" font-weight="600" fill="#fafafa">${escaped}</text></svg>`;
 }
 
+export const DEMO_SANDBOX_FREE_CREDITS = 150;
+
 export function ensureInitialUserBilling(
   db: DbStore,
   userId: string,
   tier: SubscriptionTier = "free",
   now = Date.now(),
+  options: { readonly isDemo?: boolean } = {},
 ): void {
   const plan = TIER_DEFINITIONS[tier];
+  const initialCredits =
+    options.isDemo && tier === "free" ? DEMO_SANDBOX_FREE_CREDITS : plan.monthlyCredits;
   db.transaction(() => {
     const existingSub = db.queryOne<{ readonly id: string }>(
       "SELECT id FROM subscriptions WHERE user_id = ?",
@@ -156,14 +161,16 @@ export function ensureInitialUserBilling(
         `INSERT INTO credit_balances (
           user_id, monthly_allowance, monthly_used, topup_remaining, reset_at, updated_at
         ) VALUES (?, ?, 0, 0, ?, ?)`,
-        [userId, plan.monthlyCredits, now + MONTH_MS, now],
+        [userId, initialCredits, now + MONTH_MS, now],
       );
-      db.execute(
-        `INSERT OR IGNORE INTO credit_ledger (
-          id, user_id, workspace_id, entry_type, credits_delta, bucket, provider, model_id, cost_microusd, idempotency_key, created_at
-        ) VALUES (?, ?, NULL, 'monthly_grant', ?, 'monthly', NULL, NULL, 0, ?, ?)`,
-        [`led_${randomUUID()}`, userId, plan.monthlyCredits, `initial_grant_${userId}`, now],
-      );
+      if (initialCredits > 0) {
+        db.execute(
+          `INSERT OR IGNORE INTO credit_ledger (
+            id, user_id, workspace_id, entry_type, credits_delta, bucket, provider, model_id, cost_microusd, idempotency_key, created_at
+          ) VALUES (?, ?, NULL, 'monthly_grant', ?, 'monthly', NULL, NULL, 0, ?, ?)`,
+          [`led_${randomUUID()}`, userId, initialCredits, `initial_grant_${userId}`, now],
+        );
+      }
     }
   });
 }
@@ -185,7 +192,7 @@ export function seedDemoAccount(
     name,
     avatarUrl: "/api/auth/avatar",
   });
-  ensureInitialUserBilling(db, user.id, tier, now);
+  ensureInitialUserBilling(db, user.id, tier, now, { isDemo: true });
   if (!repos.contextProfiles.getByUserId(user.id)) {
     const profile = repos.contextProfiles.upsert({
       userId: user.id,

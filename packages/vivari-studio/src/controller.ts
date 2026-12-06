@@ -4,6 +4,7 @@ import type {
   VivariPreviewCheckResult,
   VivariPreviewState,
   VivariRuntimeStatus,
+  VivariSelectedElement,
   VivariTerminalChunk,
   WorkspaceSnapshotPayload,
 } from "@repo/contracts";
@@ -34,6 +35,7 @@ import {
   parsePreviewBridgeMessage,
   probePreviewIframe,
   runFreshPreviewCheck,
+  sendInspectorMode,
   sendPreviewTheme,
   type PreviewOriginOptions,
 } from "./preview-bridge.ts";
@@ -62,6 +64,8 @@ export interface VivariStudioSnapshot {
   readonly runningCommand: string | null;
   readonly repairAttempt: number;
   readonly maxRepairAttempts: number;
+  readonly inspectorEnabled?: boolean;
+  readonly selectedElement?: VivariSelectedElement | null;
 }
 
 export interface RunShellOptions {
@@ -142,6 +146,8 @@ export interface VivariStudioController {
   selectPreviewPort(port: number): void;
   attachVisiblePreviewIframe(frame: HTMLIFrameElement | null): () => void;
   syncPreviewTheme(theme: "light" | "dark"): void;
+  setInspectorMode?(enabled: boolean): void;
+  onElementSelected?(listener: (element: VivariSelectedElement) => void): () => void;
   runShell(command: string, options?: RunShellOptions): Promise<ShellRunResult>;
   getEnvVars(): Readonly<Record<string, string>>;
   setEnvVars(vars: Readonly<Record<string, string>>, options?: SetEnvVarsOptions): Promise<void>;
@@ -173,6 +179,7 @@ interface ControllerCoreState {
   readonly maxRepairAttempts: number;
   readonly options: VivariStudioControllerOptions;
   readonly listeners: Set<() => void>;
+  readonly elementSelectedListeners: Set<(element: VivariSelectedElement) => void>;
   readonly processes: Map<string, TrackedProcess>;
   readonly serverReadyWaiters: Set<() => void>;
   readonly runtimeCleanups: (() => void)[];
@@ -181,6 +188,8 @@ interface ControllerCoreState {
   bootPromise: Promise<void> | null;
   visibleIframe: HTMLIFrameElement | null;
   detachRuntimeIframe: (() => void) | null;
+  previewReadyOrigin: string | null;
+  desiredTheme: "light" | "dark" | null;
   customEnvVars: Record<string, string>;
   disposed: boolean;
 }
@@ -276,6 +285,7 @@ function createCoreState(options: VivariStudioControllerOptions): ControllerCore
     maxRepairAttempts,
     options,
     listeners: new Set(),
+    elementSelectedListeners: new Set(),
     processes: new Map(),
     serverReadyWaiters: new Set(),
     runtimeCleanups: [],
@@ -283,6 +293,8 @@ function createCoreState(options: VivariStudioControllerOptions): ControllerCore
     bootPromise: null,
     visibleIframe: null,
     detachRuntimeIframe: null,
+    previewReadyOrigin: null,
+    desiredTheme: null,
     customEnvVars: initialEnvVars,
     disposed: false,
     snapshot: {
@@ -302,6 +314,8 @@ function createCoreState(options: VivariStudioControllerOptions): ControllerCore
       runningCommand: null,
       repairAttempt: 0,
       maxRepairAttempts,
+      inspectorEnabled: false,
+      selectedElement: null,
     },
   };
 }
@@ -643,6 +657,7 @@ function attachIframeToCore(core: ControllerCoreState, frame: HTMLIFrameElement 
   core.detachRuntimeIframe?.();
   core.detachRuntimeIframe = null;
   core.visibleIframe = frame;
+  core.previewReadyOrigin = null;
   if (!frame) return () => {};
 
   if (core.runtime) {
@@ -656,7 +671,34 @@ function attachIframeToCore(core: ControllerCoreState, frame: HTMLIFrameElement 
       return;
     }
     const parsed = parsePreviewBridgeMessage(event.data);
-    if (!parsed || !currentPreview) return;
+    if (!parsed) return;
+
+    if (parsed.type === "BOLT_PREVIEW_READY") {
+      core.previewReadyOrigin = expectedOrigin;
+      if (core.desiredTheme !== null) {
+        sendPreviewTheme(frame, expectedOrigin, core.desiredTheme);
+      }
+      if (core.snapshot.inspectorEnabled) {
+        sendInspectorMode(frame, expectedOrigin, true);
+      }
+      if (currentPreview && currentPreview.crashed && currentPreview.reloadNonce > 0) {
+        updatePreview(core, currentPreview.port, (entry) => ({ ...entry, crashed: false, lastError: null }));
+      }
+      return;
+    }
+
+    if (parsed.type === "BOLT_ELEMENT_SELECTED") {
+      emitSnapshot(core, { inspectorEnabled: false, selectedElement: parsed.element });
+      for (const listener of core.elementSelectedListeners) {
+        listener(parsed.element);
+      }
+      return;
+    }
+    if (parsed.type === "BOLT_INSPECTOR_CANCELLED") {
+      emitSnapshot(core, { inspectorEnabled: false });
+      return;
+    }
+    if (!currentPreview) return;
 
     if (parsed.type === "BOLT_PREVIEW_ERROR") {
       const formatted = parsed.stack ? `${parsed.message}\n${parsed.stack}` : parsed.message;
@@ -665,8 +707,6 @@ function attachIframeToCore(core: ControllerCoreState, frame: HTMLIFrameElement 
         crashed: true,
         lastError: formatted.slice(0, 1600),
       }));
-    } else if (parsed.type === "BOLT_PREVIEW_READY" && currentPreview.crashed && currentPreview.reloadNonce > 0) {
-      updatePreview(core, currentPreview.port, (entry) => ({ ...entry, crashed: false, lastError: null }));
     }
   };
 
@@ -681,6 +721,7 @@ function attachIframeToCore(core: ControllerCoreState, frame: HTMLIFrameElement 
     core.detachRuntimeIframe = null;
     if (core.visibleIframe === frame) {
       core.visibleIframe = null;
+      core.previewReadyOrigin = null;
     }
   };
 }
@@ -690,6 +731,7 @@ function reloadActivePreviewInCore(core: ControllerCoreState, port?: number): vo
   if (targetPort === null) {
     return;
   }
+  core.previewReadyOrigin = null;
   updatePreview(core, targetPort, (entry) => ({
     ...entry,
     crashed: false,
@@ -893,8 +935,22 @@ export function createVivariStudioController(options: VivariStudioControllerOpti
     },
     attachVisiblePreviewIframe: (frame) => attachIframeToCore(core, frame),
     syncPreviewTheme: (theme) => {
-      const origin = core.snapshot.activePreview ? new URL(core.snapshot.activePreview.baseUrl).origin : core.snapshot.previewOrigin;
-      if (origin && core.visibleIframe) sendPreviewTheme(core.visibleIframe, origin, theme);
+      core.desiredTheme = theme;
+      if (core.visibleIframe && core.previewReadyOrigin) {
+        sendPreviewTheme(core.visibleIframe, core.previewReadyOrigin, theme);
+      }
+    },
+    setInspectorMode: (enabled) => {
+      emitSnapshot(core, { inspectorEnabled: enabled });
+      if (core.visibleIframe && core.previewReadyOrigin) {
+        sendInspectorMode(core.visibleIframe, core.previewReadyOrigin, enabled);
+      }
+    },
+    onElementSelected: (listener) => {
+      core.elementSelectedListeners.add(listener);
+      return () => {
+        core.elementSelectedListeners.delete(listener);
+      };
     },
     runShell: (command, shellOpts) => runShellInCore(core, command, shellOpts),
     getEnvVars: () => ({ ...core.customEnvVars }),
@@ -945,6 +1001,7 @@ export function createVivariStudioController(options: VivariStudioControllerOpti
       core.processes.clear();
       core.runtime?.teardown();
       core.runtime = null;
+      core.elementSelectedListeners.clear();
       core.listeners.clear();
     },
   };

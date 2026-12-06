@@ -1,4 +1,11 @@
-import { detectBuildIntent, enhancePrompt, validateImageAttachments } from "@repo/ai-gateway";
+import {
+  calculateCostMicroUsd,
+  DEFAULT_CLOUD_LANE_MODELS,
+  detectBuildIntent,
+  enhancePrompt,
+  validateImageAttachments,
+} from "@repo/ai-gateway";
+import { isBillingError } from "@repo/billing";
 import {
   LANE_RESERVATION_FLOOR_CREDITS,
   TIER_DEFINITIONS,
@@ -70,12 +77,22 @@ export interface ChatBillingSettleResult {
   readonly summary: CreditSummary;
 }
 
+export interface ChatBillingReserveOptions {
+  readonly meter?: UsageMeter;
+  readonly allowFreeOwnInference?: boolean;
+  readonly isDemo?: boolean;
+}
+
 export interface ChatBillingPort {
+  getCreditSummary?(
+    userId: string,
+    options?: { readonly isDemo?: boolean },
+  ): CreditSummary | Promise<CreditSummary>;
   reserveHold(
     userId: string,
     workspaceId: string,
     lane: ModelLane,
-    options?: { readonly meter?: UsageMeter },
+    options?: ChatBillingReserveOptions,
   ): ChatBillingReserveResult | Promise<ChatBillingReserveResult>;
   settleHold(
     holdId: string,
@@ -132,6 +149,7 @@ export interface ChatRouteDeps {
     readonly workspaceTitle?: string;
     readonly existingFiles?: readonly string[];
     readonly isDemo: boolean;
+    readonly byok?: AgentByokCredentials;
     readonly signal?: AbortSignal;
   }) => Promise<EnhancePromptResponse>;
   readonly getPersonalContext?: (
@@ -141,10 +159,13 @@ export interface ChatRouteDeps {
     userId: string,
     provider: ByokProvider,
   ) => AgentByokCredentials | null | Promise<AgentByokCredentials | null>;
+  readonly allowByokInference?: boolean;
+  readonly freeOpenRouterByok?: boolean;
   readonly billing: ChatBillingPort;
   readonly resolveRuntimeAdapter: (
     session: ChatRouteSession,
     workspace: Workspace,
+    freeOnly?: boolean,
   ) => AgentRuntimeAdapter;
 }
 
@@ -189,11 +210,174 @@ const repairRequestSchema = z.object({
   relevantFiles: z.record(z.string().min(1).max(512), z.string().max(200_000)),
   attempt: z.number().int().min(1).max(10),
   previewUrl: z.string().max(2048).optional(),
+  preferByokProvider: z.enum(["openrouter", "anthropic", "openai", "gemini"]).optional(),
 });
 
 const CHAT_ENHANCE_PATH = "/api/chat/enhance";
 const WORKSPACE_CHAT_PATTERN = /^\/api\/workspaces\/([^/]+)\/chat$/;
 const WORKSPACE_REPAIR_PATTERN = /^\/api\/workspaces\/([^/]+)\/repair$/;
+const PAID_PLAN_REQUIRED_ERROR = "Active paid Pro or Scale plan with settled usage balance required.";
+const MIN_ABORT_SETTLEMENT_MICRO_USD = 10_000;
+
+function safeDecodeParam(raw: string | undefined): string | null {
+  if (!raw) {
+    return null;
+  }
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
+async function requirePaidEntitlementForChat(
+  session: ChatRouteSession,
+  billing: ChatBillingPort,
+): Promise<Response | null> {
+  if (session.user.isDemo) {
+    return null;
+  }
+  if (!billing.getCreditSummary) {
+    return jsonResponse(
+      { error: PAID_PLAN_REQUIRED_ERROR, code: "PAID_PLAN_REQUIRED" },
+      402,
+    );
+  }
+  const summary = await billing.getCreditSummary(session.user.id, { isDemo: false });
+  if (summary.paidEntitlementActive !== true) {
+    return jsonResponse(
+      { error: PAID_PLAN_REQUIRED_ERROR, code: "PAID_PLAN_REQUIRED" },
+      402,
+    );
+  }
+  return null;
+}
+
+async function resolveByokForChatRequest(params: {
+  readonly preferByokProvider: ByokProvider | undefined;
+  readonly allowByokInference: boolean;
+  readonly tier: SubscriptionTier;
+  readonly userId: string;
+  readonly getByokCredentials?: ChatRouteDeps["getByokCredentials"];
+}): Promise<
+  | { readonly ok: true; readonly byok: AgentByokCredentials | null }
+  | { readonly ok: false; readonly response: Response }
+> {
+  if (!params.preferByokProvider) {
+    return { ok: true, byok: null };
+  }
+  if (!params.allowByokInference) {
+    return {
+      ok: false,
+      response: jsonResponse(
+        {
+          code: "BYOK_DISABLED",
+          error: "Bring Your Own Key (BYOK) inference is disabled.",
+        },
+        403,
+      ),
+    };
+  }
+  if (!TIER_DEFINITIONS[params.tier].allowByok) {
+    return {
+      ok: false,
+      response: jsonResponse(
+        {
+          code: "UPGRADE_REQUIRED",
+          error: "Bring Your Own Key (BYOK) inference requires an active Scale subscription.",
+          tier: params.tier,
+          requiredTier: "scale",
+        },
+        403,
+      ),
+    };
+  }
+  const byok = params.getByokCredentials
+    ? await params.getByokCredentials(params.userId, params.preferByokProvider)
+    : null;
+  if (!byok) {
+    return {
+      ok: false,
+      response: jsonResponse(
+        {
+          code: "BYOK_KEY_NOT_CONFIGURED",
+          error: `No BYOK API key is configured for ${params.preferByokProvider}.`,
+        },
+        400,
+      ),
+    };
+  }
+  return { ok: true, byok };
+}
+
+async function resolveInferenceAccess(
+  deps: ChatRouteDeps,
+  session: ChatRouteSession,
+  tier: SubscriptionTier,
+  preferByokProvider?: ByokProvider,
+): ReturnType<typeof resolveByokForChatRequest> {
+  if (deps.freeOpenRouterByok && !session.user.isDemo && tier === "free") {
+    const key = await deps.getByokCredentials?.(session.user.id, "openrouter");
+    if (key?.provider === "openrouter" && key.apiKey.trim()) {
+      return { ok: true, byok: { ...key, freeOnly: true } };
+    }
+    return {
+      ok: false,
+      response: jsonResponse({
+        code: "FREE_OPENROUTER_KEY_REQUIRED",
+        error: "Connect your own OpenRouter key in Models & BYOK to use free AI.",
+      }, 402),
+    };
+  }
+  const paidGateError = await requirePaidEntitlementForChat(session, deps.billing);
+  if (paidGateError) return { ok: false, response: paidGateError };
+  return resolveByokForChatRequest({
+    preferByokProvider,
+    allowByokInference: deps.allowByokInference === true,
+    tier,
+    userId: session.user.id,
+    getByokCredentials: deps.getByokCredentials,
+  });
+}
+
+async function reserveHoldChecked(params: {
+  readonly billing: ChatBillingPort;
+  readonly userId: string;
+  readonly workspaceId: string;
+  readonly lane: ModelLane;
+  readonly meter: UsageMeter;
+  readonly allowFreeOwnInference?: boolean;
+  readonly isDemo: boolean;
+  readonly tier: SubscriptionTier;
+}): Promise<
+  | { readonly ok: true; readonly holdId: string; readonly reservedCredits: number }
+  | { readonly ok: false; readonly response: Response }
+> {
+  try {
+    const hold = await params.billing.reserveHold(
+      params.userId,
+      params.workspaceId,
+      params.lane,
+      {
+        meter: params.meter,
+        isDemo: params.isDemo,
+        ...(params.allowFreeOwnInference ? { allowFreeOwnInference: true } : {}),
+      },
+    );
+    if (!hold.ok) {
+      return { ok: false, response: jsonResponse(buildQuotaExceededPayload(hold, params.tier), 402) };
+    }
+    return { ok: true, holdId: hold.holdId, reservedCredits: hold.reservedCredits };
+  } catch (error) {
+    if (isBillingError(error)) {
+      return {
+        ok: false,
+        response: jsonResponse({ error: error.message, code: error.code }, error.statusCode),
+      };
+    }
+    throw error;
+  }
+}
 
 function jsonResponse(payload: unknown, status: number, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(payload), {
@@ -306,6 +490,7 @@ interface StreamExecutionParams {
   readonly lane: ModelLane;
   readonly meter?: UsageMeter;
   readonly repairAttempt?: number;
+  readonly estimatedInputChars?: number;
   readonly sourceStream: AsyncIterable<AgentStreamEvent>;
   readonly billing: ChatBillingPort;
   readonly appendChatMessage?: ChatRouteDeps["appendChatMessage"];
@@ -316,6 +501,30 @@ interface StreamExecutionParams {
 function createMeteredSseResponse(params: StreamExecutionParams): Response {
   const encoder = new TextEncoder();
   let holdFinalized = false;
+  let emittedChars = 0;
+  let receivedUpstreamOutput = false;
+  let usageMetrics: AgentUsageMetrics | null = null;
+
+  function buildPartialSettlementUsage(): AgentUsageMetrics {
+    if (usageMetrics && usageMetrics.exactCostMicroUsd > 0) {
+      return usageMetrics;
+    }
+    const estimatedOutputTokens = Math.max(1, Math.ceil(emittedChars / 4));
+    const estimatedInputTokens = Math.max(1, Math.ceil((params.estimatedInputChars ?? 0) / 4));
+    const model = usageMetrics?.model ?? DEFAULT_CLOUD_LANE_MODELS[params.lane];
+    const calculatedMicroUsd = calculateCostMicroUsd({
+      model,
+      inputTokens: estimatedInputTokens,
+      outputTokens: estimatedOutputTokens,
+    });
+    return {
+      provider: usageMetrics?.provider ?? "platform_gateway",
+      model,
+      inputTokens: estimatedInputTokens,
+      outputTokens: estimatedOutputTokens,
+      exactCostMicroUsd: Math.max(MIN_ABORT_SETTLEMENT_MICRO_USD, calculatedMicroUsd),
+    };
+  }
 
   async function releaseHoldOnce(): Promise<void> {
     if (holdFinalized) {
@@ -329,17 +538,60 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
     }
   }
 
+  async function finalizeHoldOnAbortOrError(): Promise<void> {
+    if (holdFinalized) {
+      return;
+    }
+    if (receivedUpstreamOutput || emittedChars > 0 || usageMetrics !== null) {
+      holdFinalized = true;
+      const partialUsage = buildPartialSettlementUsage();
+      try {
+        await params.billing.settleHold(params.holdId, {
+          exactCostMicroUsd: partialUsage.exactCostMicroUsd,
+          provider: partialUsage.provider,
+          model: partialUsage.model,
+          modelId: partialUsage.model,
+          ...(params.meter ? { meter: params.meter } : {}),
+          idempotencyKey: `hold:${params.holdId}`,
+        });
+      } catch {
+        void 0;
+      }
+      return;
+    }
+    await releaseHoldOnce();
+  }
+
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       let accumulatedText = "";
       const fileOps: ChatFileAction[] = [];
       const shellOps: ChatShellAction[] = [];
-      let usageMetrics: AgentUsageMetrics | null = null;
       let streamErrorOccurred = false;
       let finishReason: "stop" | "length" | "tool" | "aborted" = "stop";
+      let closed = false;
 
       function enqueue(event: WorkspaceSseEvent): void {
-        controller.enqueue(encoder.encode(encodeSseEvent(event)));
+        if (closed) {
+          return;
+        }
+        try {
+          controller.enqueue(encoder.encode(encodeSseEvent(event)));
+        } catch {
+          closed = true;
+        }
+      }
+
+      function closeStream(): void {
+        if (closed) {
+          return;
+        }
+        closed = true;
+        try {
+          controller.close();
+        } catch {
+          void 0;
+        }
       }
 
       try {
@@ -351,17 +603,28 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
 
           if (rawEvent.type === "text_delta") {
             accumulatedText += rawEvent.delta;
+            emittedChars += rawEvent.delta.length;
+            if (rawEvent.delta.length > 0) {
+              receivedUpstreamOutput = true;
+            }
           } else if (rawEvent.type === "file_op") {
             fileOps.push({
               op: rawEvent.op,
               path: rawEvent.path,
               ...(typeof rawEvent.content === "string" ? { content: rawEvent.content } : {}),
             });
+            emittedChars += rawEvent.path.length + (rawEvent.content?.length ?? 0);
+            receivedUpstreamOutput = true;
           } else if (rawEvent.type === "shell_op") {
             shellOps.push({
               command: rawEvent.command,
               ...(rawEvent.cwd ? { cwd: rawEvent.cwd } : {}),
             });
+            emittedChars += rawEvent.command.length;
+            receivedUpstreamOutput = true;
+          } else if (rawEvent.type === "repair_plan") {
+            emittedChars += rawEvent.diagnosis.length;
+            receivedUpstreamOutput = true;
           } else if (rawEvent.type === "intent" && rawEvent.mode === "build_app") {
             if (params.updateWorkspaceMode) {
               await params.updateWorkspaceMode(params.workspaceId, "studio");
@@ -377,6 +640,13 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
                 : {}),
               exactCostMicroUsd: rawEvent.exactCostMicroUsd,
             };
+            if (
+              rawEvent.inputTokens > 0 ||
+              rawEvent.outputTokens > 0 ||
+              rawEvent.exactCostMicroUsd > 0
+            ) {
+              receivedUpstreamOutput = true;
+            }
           } else if (rawEvent.type === "error") {
             streamErrorOccurred = true;
           } else if (rawEvent.type === "done") {
@@ -390,21 +660,25 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
         }
 
         if (params.requestSignal.aborted || finishReason === "aborted" || streamErrorOccurred) {
-          await releaseHoldOnce();
+          await finalizeHoldOnAbortOrError();
           enqueue({
             type: "done",
             finishReason: params.requestSignal.aborted ? "aborted" : finishReason,
           });
-          controller.close();
+          closeStream();
           return;
         }
 
+        if (holdFinalized) {
+          closeStream();
+          return;
+        }
         holdFinalized = true;
         const settledUsage = usageMetrics ?? {
           provider: "platform_gateway",
-          model: "unknown",
-          inputTokens: 0,
-          outputTokens: 0,
+          model: DEFAULT_CLOUD_LANE_MODELS[params.lane],
+          inputTokens: Math.max(1, Math.ceil((params.estimatedInputChars ?? 0) / 4)),
+          outputTokens: Math.max(1, Math.ceil(emittedChars / 4)),
           exactCostMicroUsd: LANE_RESERVATION_FLOOR_CREDITS[params.lane] * 5_000,
         };
 
@@ -455,9 +729,9 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
           summary: settled.summary,
         });
         enqueue({ type: "done", finishReason });
-        controller.close();
+        closeStream();
       } catch (err) {
-        await releaseHoldOnce();
+        await finalizeHoldOnAbortOrError();
         if (!params.requestSignal.aborted) {
           enqueue({
             type: "error",
@@ -467,11 +741,11 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
           });
           enqueue({ type: "done", finishReason: "aborted" });
         }
-        controller.close();
+        closeStream();
       }
     },
     async cancel() {
-      await releaseHoldOnce();
+      await finalizeHoldOnAbortOrError();
     },
   });
 
@@ -491,6 +765,11 @@ async function executeEnhanceRequest(
   request: Request,
   session: ChatRouteSession,
 ): Promise<Response> {
+  const tier = (await deps.billing.getUserTier?.(session.user.id)) ?? "free";
+  const access = await resolveInferenceAccess(deps, session, tier);
+  if (!access.ok) return access.response;
+  const byok = access.byok;
+
   const rawBody: unknown = await request.json().catch(() => null);
   const parsed = enhanceRequestSchema.safeParse(rawBody);
   if (!parsed.success) {
@@ -514,25 +793,170 @@ async function executeEnhanceRequest(
     }
   }
 
-  const result = deps.enhancePromptFn
-    ? await deps.enhancePromptFn({
-        prompt,
-        ...(stack ? { stack } : {}),
-        ...(workspaceTitle ? { workspaceTitle } : {}),
-        ...(existingFiles && existingFiles.length > 0 ? { existingFiles } : {}),
-        isDemo: session.user.isDemo,
-        signal: request.signal,
-      })
-    : await enhancePrompt({
-        prompt,
-        ...(stack ? { stack } : {}),
-        ...(workspaceTitle ? { workspaceTitle } : {}),
-        ...(existingFiles && existingFiles.length > 0 ? { existingFiles } : {}),
-        forceDemo: true,
-        signal: request.signal,
-      });
+  let holdId: string | null = null;
+  if (!session.user.isDemo && !byok?.freeOnly) {
+    const reserved = await reserveHoldChecked({
+      billing: deps.billing,
+      userId: session.user.id,
+      workspaceId: workspaceId ?? "prompt_enhance",
+      lane: "fast",
+      meter: "MeteredInference",
+      isDemo: false,
+      tier,
+    });
+    if (!reserved.ok) {
+      return reserved.response;
+    }
+    holdId = reserved.holdId;
+  }
 
-  return jsonResponse(result, 200);
+  try {
+    const result = deps.enhancePromptFn
+      ? await deps.enhancePromptFn({
+          prompt,
+          ...(stack ? { stack } : {}),
+          ...(workspaceTitle ? { workspaceTitle } : {}),
+          ...(existingFiles && existingFiles.length > 0 ? { existingFiles } : {}),
+          isDemo: session.user.isDemo,
+          ...(byok ? { byok } : {}),
+          signal: request.signal,
+        })
+      : await enhancePrompt({
+          prompt,
+          ...(stack ? { stack } : {}),
+          ...(workspaceTitle ? { workspaceTitle } : {}),
+          ...(existingFiles && existingFiles.length > 0 ? { existingFiles } : {}),
+          forceDemo: true,
+          signal: request.signal,
+        });
+
+    if (holdId) {
+      if (result.mode === "live") {
+        const inputChars =
+          prompt.length + (stack?.length ?? 0) + (workspaceTitle?.length ?? 0) + 400;
+        const inputTokens = Math.max(1, Math.ceil(inputChars / 4));
+        const outputTokens = Math.max(1, Math.ceil(result.enhancedPrompt.length / 4));
+        const fastModel = DEFAULT_CLOUD_LANE_MODELS.fast;
+        const estimatedMicroUsd = calculateCostMicroUsd({
+          model: fastModel,
+          inputTokens,
+          outputTokens,
+        });
+        await deps.billing.settleHold(holdId, {
+          exactCostMicroUsd: Math.max(MIN_ABORT_SETTLEMENT_MICRO_USD, estimatedMicroUsd),
+          provider: result.provider,
+          model: fastModel,
+          modelId: fastModel,
+          meter: "MeteredInference",
+          idempotencyKey: `hold:${holdId}`,
+        });
+      } else {
+        await deps.billing.releaseHold(holdId);
+      }
+    }
+
+    if (byok?.freeOnly && result.mode !== "live") {
+      return jsonResponse({
+        code: "FREE_MODEL_UNAVAILABLE",
+        error: "OpenRouter could not enhance the prompt. Check your key and free-model limits.",
+      }, 502);
+    }
+    return jsonResponse(result, 200);
+  } catch (err) {
+    if (holdId) {
+      try {
+        await deps.billing.releaseHold(holdId);
+      } catch {
+        void 0;
+      }
+    }
+    throw err;
+  }
+}
+
+async function executeRepairRequest(
+  deps: ChatRouteDeps,
+  request: Request,
+  workspaceId: string,
+  session: ChatRouteSession,
+): Promise<Response> {
+  const workspace = await deps.getWorkspaceForUser(session.user.id, workspaceId);
+  if (!workspace) {
+    return jsonResponse({ code: "WORKSPACE_NOT_FOUND", error: "Workspace not found." }, 404);
+  }
+
+  const rawBody: unknown = await request.json().catch(() => null);
+  const parsed = repairRequestSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return jsonResponse(
+      { code: "INVALID_REPAIR_REQUEST", error: "Invalid auto-repair request payload." },
+      400,
+    );
+  }
+
+  const { errorTrace, relevantFiles, attempt, preferByokProvider } = parsed.data;
+  if (attempt > MAX_AUTO_REPAIR_ATTEMPTS) {
+    return jsonResponse(
+      {
+        code: "REPAIR_ATTEMPTS_EXHAUSTED",
+        error: `Auto-repair is bounded to ${String(MAX_AUTO_REPAIR_ATTEMPTS)} attempts per turn to protect user credits.`,
+        attempt,
+        maxAttempts: MAX_AUTO_REPAIR_ATTEMPTS,
+      },
+      422,
+    );
+  }
+
+  const tier = (await deps.billing.getUserTier?.(session.user.id)) ?? "free";
+  const byokResolution = await resolveInferenceAccess(deps, session, tier, preferByokProvider);
+  if (!byokResolution.ok) {
+    return byokResolution.response;
+  }
+  const byok = byokResolution.byok;
+
+  const meter: UsageMeter = byok ? "OwnInference" : "MeteredInference";
+  const hold = await reserveHoldChecked({
+    billing: deps.billing,
+    userId: session.user.id,
+    workspaceId: workspace.id,
+    lane: "frontier_code",
+    meter,
+    ...(byok?.freeOnly ? { allowFreeOwnInference: true } : {}),
+    isDemo: session.user.isDemo,
+    tier,
+  });
+  if (!hold.ok) {
+    return hold.response;
+  }
+
+  const estimatedInputChars =
+    errorTrace.length +
+    Object.values(relevantFiles).reduce((sum, content) => sum + content.length, 0);
+
+  const runtimeAdapter = deps.resolveRuntimeAdapter(session, workspace, byok?.freeOnly);
+  const sourceStream = runtimeAdapter.planRepair({
+    workspaceId: workspace.id,
+    errorTrace,
+    relevantFiles,
+    attempt,
+    byok,
+    signal: request.signal,
+  });
+
+  return createMeteredSseResponse({
+    requestSignal: request.signal,
+    userId: session.user.id,
+    workspaceId: workspace.id,
+    holdId: hold.holdId,
+    lane: "frontier_code",
+    meter,
+    repairAttempt: attempt,
+    estimatedInputChars,
+    sourceStream,
+    billing: deps.billing,
+    appendChatMessage: deps.appendChatMessage,
+    persistWorkspaceFileOps: deps.persistWorkspaceFileOps,
+  });
 }
 
 export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
@@ -624,15 +1048,25 @@ export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
       );
     }
 
-    let byok: AgentByokCredentials | null = null;
-    if (preferByokProvider && TIER_DEFINITIONS[tier].allowByok && deps.getByokCredentials) {
-      byok = await deps.getByokCredentials(session.user.id, preferByokProvider);
+    const byokResolution = await resolveInferenceAccess(deps, session, tier, preferByokProvider);
+    if (!byokResolution.ok) {
+      return byokResolution.response;
     }
+    const byok = byokResolution.byok;
 
     const meter: UsageMeter = byok ? "OwnInference" : "MeteredInference";
-    const hold = await deps.billing.reserveHold(session.user.id, workspace.id, lane, { meter });
+    const hold = await reserveHoldChecked({
+      billing: deps.billing,
+      userId: session.user.id,
+      workspaceId: workspace.id,
+      lane,
+      meter,
+      ...(byok?.freeOnly ? { allowFreeOwnInference: true } : {}),
+      isDemo: session.user.isDemo,
+      tier,
+    });
     if (!hold.ok) {
-      return jsonResponse(buildQuotaExceededPayload(hold, tier), 402);
+      return hold.response;
     }
 
     if (deps.appendChatMessage) {
@@ -657,7 +1091,10 @@ export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
       deps.getPersonalContext ? deps.getPersonalContext(session.user.id) : Promise.resolve(null),
     ]);
 
-    const runtimeAdapter = deps.resolveRuntimeAdapter(session, workspace);
+    const agentMessages = toAgentHistory(history, prompt, verifiedAttachments);
+    const estimatedInputChars = agentMessages.reduce((sum, msg) => sum + msg.content.length, 0);
+
+    const runtimeAdapter = deps.resolveRuntimeAdapter(session, workspace, byok?.freeOnly);
     const sourceStream = runtimeAdapter.streamTurn({
       userId: session.user.id,
       workspaceId: workspace.id,
@@ -665,7 +1102,7 @@ export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
       lane,
       personalContext,
       ...(workspaceSummary ? { workspaceSummary } : {}),
-      messages: toAgentHistory(history, prompt, verifiedAttachments),
+      messages: agentMessages,
       byok,
       signal: request.signal,
     });
@@ -677,6 +1114,7 @@ export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
       holdId: hold.holdId,
       lane,
       meter,
+      estimatedInputChars,
       sourceStream,
       billing: deps.billing,
       appendChatMessage: deps.appendChatMessage,
@@ -685,66 +1123,8 @@ export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
     });
   }
 
-  async function handleRepair(
-    request: Request,
-    workspaceId: string,
-    session: ChatRouteSession,
-  ): Promise<Response> {
-    const workspace = await deps.getWorkspaceForUser(session.user.id, workspaceId);
-    if (!workspace) {
-      return jsonResponse({ code: "WORKSPACE_NOT_FOUND", error: "Workspace not found." }, 404);
-    }
-
-    const rawBody: unknown = await request.json().catch(() => null);
-    const parsed = repairRequestSchema.safeParse(rawBody);
-    if (!parsed.success) {
-      return jsonResponse(
-        { code: "INVALID_REPAIR_REQUEST", error: "Invalid auto-repair request payload." },
-        400,
-      );
-    }
-
-    const { errorTrace, relevantFiles, attempt } = parsed.data;
-    if (attempt > MAX_AUTO_REPAIR_ATTEMPTS) {
-      return jsonResponse(
-        {
-          code: "REPAIR_ATTEMPTS_EXHAUSTED",
-          error: `Auto-repair is bounded to ${String(MAX_AUTO_REPAIR_ATTEMPTS)} attempts per turn to protect user credits.`,
-          attempt,
-          maxAttempts: MAX_AUTO_REPAIR_ATTEMPTS,
-        },
-        422,
-      );
-    }
-
-    const tier = await resolveTier(session.user.id);
-    const hold = await deps.billing.reserveHold(session.user.id, workspace.id, "frontier_code");
-    if (!hold.ok) {
-      return jsonResponse(buildQuotaExceededPayload(hold, tier), 402);
-    }
-
-    const runtimeAdapter = deps.resolveRuntimeAdapter(session, workspace);
-    const sourceStream = runtimeAdapter.planRepair({
-      workspaceId: workspace.id,
-      errorTrace,
-      relevantFiles,
-      attempt,
-      signal: request.signal,
-    });
-
-    return createMeteredSseResponse({
-      requestSignal: request.signal,
-      userId: session.user.id,
-      workspaceId: workspace.id,
-      holdId: hold.holdId,
-      lane: "frontier_code",
-      repairAttempt: attempt,
-      sourceStream,
-      billing: deps.billing,
-      appendChatMessage: deps.appendChatMessage,
-      persistWorkspaceFileOps: deps.persistWorkspaceFileOps,
-    });
-  }
+  const handleRepair: ChatRoutesHandler["handleRepair"] = (request, workspaceId, session) =>
+    executeRepairRequest(deps, request, workspaceId, session);
 
   async function handleEnhance(
     request: Request,
@@ -786,10 +1166,18 @@ export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
       return handleEnhance(request, session);
     }
     if (chatMatch && chatMatch[1]) {
-      return handleChat(request, decodeURIComponent(chatMatch[1]), session);
+      const workspaceId = safeDecodeParam(chatMatch[1]);
+      if (!workspaceId) {
+        return jsonResponse({ code: "INVALID_WORKSPACE_ID", error: "Invalid workspace identifier." }, 400);
+      }
+      return handleChat(request, workspaceId, session);
     }
     if (repairMatch && repairMatch[1]) {
-      return handleRepair(request, decodeURIComponent(repairMatch[1]), session);
+      const workspaceId = safeDecodeParam(repairMatch[1]);
+      if (!workspaceId) {
+        return jsonResponse({ code: "INVALID_WORKSPACE_ID", error: "Invalid workspace identifier." }, 400);
+      }
+      return handleRepair(request, workspaceId, session);
     }
     return null;
   }

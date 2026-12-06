@@ -28,11 +28,13 @@ import {
   DAY_MS,
   DEFAULT_HOLD_TTL_MS,
   DEFAULT_MARGIN_MULTIPLIER,
+  DEMO_SANDBOX_FREE_CREDITS,
   formatUsdCents,
   getLaneReservationFloor,
   getTierDefinition,
   getUpgradeOptions,
   isLaneAllowedForTier,
+  isPaidSubscriptionTier,
   listTierDefinitions,
   listTopUpPacks,
   MARKUP_PERCENT,
@@ -125,6 +127,8 @@ export interface ReserveHoldOptions {
   readonly ttlMs?: number;
   readonly skipDailyCap?: boolean;
   readonly meter?: UsageMeter;
+  readonly isDemo?: boolean;
+  readonly allowFreeOwnInference?: boolean;
 }
 
 export interface ReserveHoldGranted {
@@ -163,6 +167,7 @@ export interface SettleHoldUsage {
   readonly model?: string | null;
   readonly marginMultiplier?: number;
   readonly meter?: UsageMeter;
+  readonly strictCapacity?: boolean;
   readonly idempotencyKey?: string;
 }
 
@@ -239,6 +244,7 @@ export interface CreditMeteringEngine {
     options?: EnsureAccountOptions,
   ): { readonly subscription: SubscriptionRecord; readonly balance: CreditBalanceRecord };
   getSubscription(userId: string): SubscriptionRecord | null;
+  isPaidEntitlementActive(userId: string, options?: { readonly isDemo?: boolean }): boolean;
   getCreditSummary(userId: string, options?: { readonly isDemo?: boolean }): CreditSummary;
   getBillingSummary(userId: string, options?: BillingSummaryOptions): BillingSummaryView;
   reserveHold(
@@ -343,14 +349,60 @@ function mapLedgerRow(row: unknown): CreditLedgerEntry {
   };
 }
 
-function advanceBillingWindow(resetAt: number, now: number): { periodStart: number; periodEnd: number } {
-  let periodStart = resetAt;
-  let periodEnd = resetAt + BILLING_PERIOD_MS;
-  while (periodEnd <= now) {
-    periodStart = periodEnd;
-    periodEnd = periodStart + BILLING_PERIOD_MS;
+function isUserDemoInDb(db: DbStore, userId: string): boolean {
+  const row = db.get<{ readonly is_demo: number }>(
+    `SELECT is_demo FROM users WHERE id = ?`,
+    [userId],
+  );
+  return row?.is_demo === 1;
+}
+
+const PERIOD_GRANT_CLOCK_SKEW_MS = 5_000;
+
+function hasConfirmedPeriodGrantInTx(
+  db: DbStore,
+  userId: string,
+  periodStart: number,
+): boolean {
+  const minCreatedAt = Math.max(0, periodStart - PERIOD_GRANT_CLOCK_SKEW_MS);
+  const row = db.get<{ readonly id: string }>(
+    `SELECT id FROM credit_ledger
+     WHERE user_id = ?
+       AND entry_type = 'monthly_grant'
+       AND credits_delta > 0
+       AND idempotency_key LIKE 'stripe:%'
+       AND created_at >= ?
+     LIMIT 1`,
+    [userId, minCreatedAt],
+  );
+  return Boolean(row);
+}
+
+export function hasConfirmedPaidEntitlement(
+  db: DbStore,
+  subscription: SubscriptionRecord | null,
+  options: { readonly isDemo?: boolean } = {},
+): boolean {
+  if (!subscription) {
+    return false;
   }
-  return { periodStart, periodEnd };
+  const userIsDemo = options.isDemo ?? isUserDemoInDb(db, subscription.userId);
+  if (userIsDemo) {
+    return subscription.status === "active";
+  }
+  if (!isPaidSubscriptionTier(subscription.tier) || subscription.status !== "active") {
+    return false;
+  }
+  return hasConfirmedPeriodGrantInTx(db, subscription.userId, subscription.periodStart);
+}
+
+export function isPaidEntitlementActive(
+  db: DbStore,
+  userId: string,
+  options: { readonly isDemo?: boolean } = {},
+): boolean {
+  const subscription = selectSubscription(db, userId);
+  return hasConfirmedPaidEntitlement(db, subscription, options);
 }
 
 function buildDeniedResult(input: {
@@ -429,6 +481,21 @@ function getActiveHoldsTotal(db: DbStore, userId: string, now: number): number {
      FROM credit_holds
      WHERE user_id = ? AND settled_at IS NULL AND expires_at > ?`,
     [userId, now],
+  );
+  return Number(row?.total ?? 0);
+}
+
+function getOtherActiveHoldsTotal(
+  db: DbStore,
+  userId: string,
+  excludeHoldId: string,
+  now: number,
+): number {
+  const row = db.get<{ readonly total: number | null }>(
+    `SELECT COALESCE(SUM(reserved_credits), 0) AS total
+     FROM credit_holds
+     WHERE user_id = ? AND id != ? AND settled_at IS NULL AND expires_at > ?`,
+    [userId, excludeHoldId, now],
   );
   return Number(row?.total ?? 0);
 }
@@ -582,12 +649,24 @@ function buildCreditSummary(
   now: number,
   isDemo?: boolean,
 ): CreditSummary {
-  const monthlyRemaining = Math.max(0, balance.monthlyAllowance - balance.monthlyUsed);
+  const userIsDemo = isDemo ?? isUserDemoInDb(ctx.db, subscription.userId);
+  const paidEntitlementActive = hasConfirmedPaidEntitlement(ctx.db, subscription, {
+    isDemo: userIsDemo,
+  });
+  const effectiveMonthlyAllowance =
+    !userIsDemo && subscription.tier === "free" ? 0 : balance.monthlyAllowance;
+  const effectiveMonthlyUsed =
+    !userIsDemo && subscription.tier === "free"
+      ? 0
+      : Math.min(balance.monthlyUsed, effectiveMonthlyAllowance);
+  const monthlyRemaining = Math.max(0, effectiveMonthlyAllowance - effectiveMonthlyUsed);
   const topupRemaining = Math.max(0, balance.topupRemaining);
   const totalRemaining = monthlyRemaining + topupRemaining;
   const activeHoldsCredits = getActiveHoldsTotal(ctx.db, subscription.userId, now);
-  const availableCredits = Math.max(0, totalRemaining - activeHoldsCredits);
-  const demoActive = isDemo ?? ctx.defaultDemoMode;
+  const availableCredits = paidEntitlementActive
+    ? Math.max(0, totalRemaining - activeHoldsCredits)
+    : 0;
+  const demoActive = userIsDemo || ctx.defaultDemoMode;
   const billingMode: BillingMode = demoActive ? "demo_sandbox" : "stripe_live";
   const monthlySpendCents = getPeriodSpendCents(ctx.db, subscription.userId, subscription.periodStart);
   const monthlySpendCapCents = getMonthlySpendCapInTx(ctx.db, subscription.userId);
@@ -595,8 +674,8 @@ function buildCreditSummary(
   return {
     tier: subscription.tier,
     status: subscription.status,
-    monthlyAllowance: balance.monthlyAllowance,
-    monthlyUsed: balance.monthlyUsed,
+    monthlyAllowance: effectiveMonthlyAllowance,
+    monthlyUsed: effectiveMonthlyUsed,
     monthlyRemaining,
     topupRemaining,
     totalRemaining,
@@ -605,8 +684,9 @@ function buildCreditSummary(
     resetAt: balance.resetAt,
     billingMode,
     cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
-    includedUsageCents: balance.monthlyAllowance,
-    includedUsedCents: balance.monthlyUsed,
+    paidEntitlementActive,
+    includedUsageCents: effectiveMonthlyAllowance,
+    includedUsedCents: effectiveMonthlyUsed,
     includedRemainingCents: monthlyRemaining,
     walletBalanceCents: topupRemaining,
     availableBalanceCents: availableCredits,
@@ -670,70 +750,41 @@ function ensureAccountInTx(
 
   let balance = selectBalance(ctx.db, userId);
   if (!balance) {
-    const allowance = getTierDefinition(subscription.tier).monthlyCredits;
+    const userIsDemo = isUserDemoInDb(ctx.db, userId);
+    const allowance =
+      subscription.tier === "free"
+        ? userIsDemo
+          ? DEMO_SANDBOX_FREE_CREDITS
+          : 0
+        : userIsDemo
+          ? getTierDefinition(subscription.tier).monthlyCredits
+          : 0;
     ctx.db.run(
       `INSERT INTO credit_balances (
         user_id, monthly_allowance, monthly_used, topup_remaining, reset_at, updated_at
       ) VALUES (?, ?, 0, 0, ?, ?)`,
       [userId, allowance, subscription.periodEnd, now],
     );
-    insertLedgerRow(ctx.db, {
-      userId,
-      workspaceId: null,
-      entryType: "monthly_grant",
-      creditsDelta: allowance,
-      bucket: "monthly",
-      provider: null,
-      modelId: null,
-      costMicroUsd: 0,
-      idempotencyKey: `grant:initial:${userId}:${String(subscription.periodStart)}`,
-      createdAt: now,
-    });
+    if (allowance > 0) {
+      insertLedgerRow(ctx.db, {
+        userId,
+        workspaceId: null,
+        entryType: "monthly_grant",
+        creditsDelta: allowance,
+        bucket: "monthly",
+        provider: null,
+        modelId: null,
+        costMicroUsd: 0,
+        idempotencyKey: `grant:initial:${userId}:${String(subscription.periodStart)}`,
+        createdAt: now,
+      });
+    }
     balance = {
       userId,
       monthlyAllowance: allowance,
       monthlyUsed: 0,
       topupRemaining: 0,
       resetAt: subscription.periodEnd,
-      updatedAt: now,
-    };
-  }
-
-  if (subscription.tier === "free" && subscription.status === "active" && now >= balance.resetAt) {
-    const nextWindow = advanceBillingWindow(balance.resetAt, now);
-    const allowance = getTierDefinition("free").monthlyCredits;
-    ctx.db.run(
-      `UPDATE subscriptions SET period_start = ?, period_end = ? WHERE user_id = ?`,
-      [nextWindow.periodStart, nextWindow.periodEnd, userId],
-    );
-    ctx.db.run(
-      `UPDATE credit_balances
-       SET monthly_allowance = ?, monthly_used = 0, reset_at = ?, updated_at = ?
-       WHERE user_id = ?`,
-      [allowance, nextWindow.periodEnd, now, userId],
-    );
-    insertLedgerRow(ctx.db, {
-      userId,
-      workspaceId: null,
-      entryType: "monthly_grant",
-      creditsDelta: allowance,
-      bucket: "monthly",
-      provider: null,
-      modelId: null,
-      costMicroUsd: 0,
-      idempotencyKey: `grant:free_cycle:${userId}:${String(nextWindow.periodStart)}`,
-      createdAt: now,
-    });
-    subscription = {
-      ...subscription,
-      periodStart: nextWindow.periodStart,
-      periodEnd: nextWindow.periodEnd,
-    };
-    balance = {
-      ...balance,
-      monthlyAllowance: allowance,
-      monthlyUsed: 0,
-      resetAt: nextWindow.periodEnd,
       updatedAt: now,
     };
   }
@@ -764,34 +815,35 @@ function reserveHoldInTx(
 ): ReserveHoldResult {
   const now = ctx.clock();
   const { subscription, balance } = ensureAccountInTx(ctx, userId);
-  const summary = buildCreditSummary(ctx, subscription, balance, now);
   const meter: UsageMeter = holdOptions.meter ?? "MeteredInference";
   const isOwnInference = meter === "OwnInference";
+  if (
+    !isOwnInference &&
+    holdOptions.reservedCredits !== undefined &&
+    (!Number.isFinite(holdOptions.reservedCredits) || holdOptions.reservedCredits <= 0)
+  ) {
+    throw new RangeError("Reserved credits must be a positive finite number.");
+  }
+  const userIsDemo = holdOptions.isDemo ?? isUserDemoInDb(ctx.db, userId);
+  const paidEntitlementActive = hasConfirmedPaidEntitlement(ctx.db, subscription, {
+    isDemo: userIsDemo,
+  });
+  const freeOwnInferenceAllowed =
+    holdOptions.allowFreeOwnInference === true &&
+    isOwnInference &&
+    subscription.tier === "free" &&
+    (subscription.status === "active" || subscription.status === "canceled");
+  if (!paidEntitlementActive && !freeOwnInferenceAllowed) {
+    throw new BillingError(
+      "PAID_PLAN_REQUIRED",
+      "An active paid Pro or Scale subscription with confirmed payment is required.",
+      402,
+    );
+  }
+  const summary = buildCreditSummary(ctx, subscription, balance, now, userIsDemo);
   const requiredCredits = isOwnInference
     ? 0
     : Math.max(1, Math.ceil(holdOptions.reservedCredits ?? getLaneReservationFloor(lane)));
-
-  if (subscription.status === "past_due") {
-    return buildDeniedResult({
-      reason: "SUBSCRIPTION_INACTIVE",
-      message: "Your subscription payment is past due. Update your payment method to continue.",
-      tier: subscription.tier,
-      requiredCredits,
-      availableCredits: summary.availableCredits,
-      requiredLane: lane,
-    });
-  }
-
-  if (subscription.status === "canceled" && subscription.tier !== "free") {
-    return buildDeniedResult({
-      reason: "SUBSCRIPTION_INACTIVE",
-      message: "Your subscription is canceled. Reactivate or upgrade to continue.",
-      tier: subscription.tier,
-      requiredCredits,
-      availableCredits: summary.availableCredits,
-      requiredLane: lane,
-    });
-  }
 
   if (!isLaneAllowedForTier(subscription.tier, lane)) {
     return buildDeniedResult({
@@ -852,7 +904,8 @@ function reserveHoldInTx(
     }
   }
 
-  const ttlMs = Math.max(1_000, holdOptions.ttlMs ?? ctx.defaultHoldTtlMs);
+  const rawTtl = holdOptions.ttlMs ?? ctx.defaultHoldTtlMs;
+  const ttlMs = Number.isFinite(rawTtl) ? Math.max(1_000, Math.floor(rawTtl)) : ctx.defaultHoldTtlMs;
   const holdId = `hold_${randomUUID()}`;
   const expiresAt = now + ttlMs;
   ctx.db.run(
@@ -1085,18 +1138,43 @@ function settleHoldInTx(
 
   const marginMultiplier = usage.marginMultiplier ?? ctx.defaultMarginMultiplier;
   const requestedCredits = calculateSettledCredits(usage.exactCostMicroUsd, marginMultiplier, meter);
-  const monthlyRemaining = Math.max(0, balance.monthlyAllowance - balance.monthlyUsed);
+  const userIsDemo = isUserDemoInDb(ctx.db, hold.userId);
+  const effectiveMonthlyAllowance =
+    !userIsDemo && subscription.tier === "free" ? 0 : balance.monthlyAllowance;
+  const monthlyRemaining = Math.max(0, effectiveMonthlyAllowance - balance.monthlyUsed);
   const topupRemaining = Math.max(0, balance.topupRemaining);
-  const walletCapacity = monthlyRemaining + topupRemaining;
+  const otherActiveHolds = getOtherActiveHoldsTotal(ctx.db, hold.userId, hold.id, now);
+  const walletCapacity = Math.max(0, monthlyRemaining + topupRemaining - otherActiveHolds);
   const monthlySpendCapCents = getMonthlySpendCapInTx(ctx.db, hold.userId);
   const periodSpendCents =
     monthlySpendCapCents !== null
       ? getPeriodSpendCents(ctx.db, hold.userId, subscription.periodStart)
       : 0;
-  const effectiveCapacity =
+  const capCapacity =
     monthlySpendCapCents !== null
-      ? Math.min(walletCapacity, Math.max(0, monthlySpendCapCents - periodSpendCents))
+      ? Math.max(0, monthlySpendCapCents - periodSpendCents - otherActiveHolds)
       : walletCapacity;
+  const effectiveCapacity = Math.min(walletCapacity, capCapacity);
+
+  if (usage.strictCapacity && requestedCredits > effectiveCapacity) {
+    return {
+      settled: false,
+      alreadyReleased: false,
+      idempotentReplay: false,
+      holdId: hold.id,
+      creditsCharged: 0,
+      requestedCredits,
+      monthlyDebited: 0,
+      topupDebited: 0,
+      uncollectedCredits: requestedCredits,
+      providerCents: 0,
+      markupCents: 0,
+      totalCents: 0,
+      meter,
+      ledgerEntries: [],
+      summary: buildCreditSummary(ctx, subscription, balance, now),
+    };
+  }
 
   const rawProviderCents =
     usage.exactCostMicroUsd > 0 ? convertMicroUsdToProviderCents(usage.exactCostMicroUsd, meter) : 1;
@@ -1177,11 +1255,25 @@ function releaseHoldInTx(ctx: MeteringContext, holdId: string): ReleaseHoldResul
   }
   const hold = mapHoldRow(holdRow);
   if (hold.settledAt !== null) {
+    if (hold.reservedCredits === 0) {
+      const settledLedger = ctx.db.get<{ readonly id: string }>(
+        `SELECT id FROM credit_ledger
+         WHERE user_id = ? AND workspace_id = ? AND entry_type = 'usage_debit' AND created_at = ?
+         LIMIT 1`,
+        [hold.userId, hold.workspaceId, hold.settledAt],
+      );
+      return {
+        released: false,
+        holdId: hold.id,
+        releasedCredits: 0,
+        reason: settledLedger ? "already_settled" : "already_released",
+      };
+    }
     return {
       released: false,
       holdId: hold.id,
       releasedCredits: 0,
-      reason: hold.reservedCredits === 0 ? "already_released" : "already_settled",
+      reason: "already_settled",
     };
   }
   ctx.db.run(
@@ -1194,8 +1286,11 @@ function releaseHoldInTx(ctx: MeteringContext, holdId: string): ReleaseHoldResul
 }
 
 function grantTopUpInTx(ctx: MeteringContext, input: GrantTopUpInput): GrantTopUpResult {
+  if (!Number.isFinite(input.credits) || input.credits < 0) {
+    throw new RangeError("Top-up credits must be a non-negative finite number.");
+  }
   const now = ctx.clock();
-  const creditsToAdd = Math.max(0, Math.floor(input.credits));
+  const creditsToAdd = Math.floor(input.credits);
   const { subscription, balance } = ensureAccountInTx(ctx, input.userId);
   if (creditsToAdd === 0) {
     return {
@@ -1282,41 +1377,35 @@ function applySubscriptionChangeInTx(
     ],
   );
 
-  const nextMonthlyAllowance = tierDef.monthlyCredits;
+  const userIsDemo = isUserDemoInDb(ctx.db, input.userId);
+  const baseMonthlyAllowance =
+    !userIsDemo && currentSub.tier === "free" ? 0 : currentBalance.monthlyAllowance;
+  let nextMonthlyAllowance = baseMonthlyAllowance;
   let nextMonthlyUsed = Math.min(currentBalance.monthlyUsed, nextMonthlyAllowance);
   let monthlyCreditsGranted = false;
 
   if (input.grantMonthlyCredits) {
+    const targetAllowance = tierDef.monthlyCredits;
     const ledgerRow = insertLedgerRow(ctx.db, {
       userId: input.userId,
       workspaceId: null,
       entryType: "monthly_grant",
-      creditsDelta: nextMonthlyAllowance,
+      creditsDelta: targetAllowance,
       bucket: "monthly",
       provider: null,
       modelId: null,
       costMicroUsd: 0,
       idempotencyKey: input.idempotencyKey,
-      createdAt: now,
+      createdAt: Math.max(now, nextPeriodStart),
     });
     if (ledgerRow) {
+      nextMonthlyAllowance = targetAllowance;
       nextMonthlyUsed = 0;
       monthlyCreditsGranted = true;
     }
-  } else if (nextMonthlyAllowance > currentBalance.monthlyAllowance) {
-    const delta = nextMonthlyAllowance - currentBalance.monthlyAllowance;
-    insertLedgerRow(ctx.db, {
-      userId: input.userId,
-      workspaceId: null,
-      entryType: "adjustment",
-      creditsDelta: delta,
-      bucket: "monthly",
-      provider: null,
-      modelId: null,
-      costMicroUsd: 0,
-      idempotencyKey: input.idempotencyKey,
-      createdAt: now,
-    });
+  } else if (tierDef.monthlyCredits < baseMonthlyAllowance) {
+    nextMonthlyAllowance = tierDef.monthlyCredits;
+    nextMonthlyUsed = Math.min(currentBalance.monthlyUsed, nextMonthlyAllowance);
   }
 
   ctx.db.run(
@@ -1406,6 +1495,9 @@ export function createCreditMeteringEngine(
     getSubscription(userId) {
       return selectSubscription(db, userId);
     },
+    isPaidEntitlementActive(userId, entitlementOptions) {
+      return isPaidEntitlementActive(db, userId, entitlementOptions);
+    },
     getCreditSummary(userId, summaryOptions) {
       return db.transaction(() => {
         const { subscription, balance } = ensureAccountInTx(ctx, userId);
@@ -1419,11 +1511,16 @@ export function createCreditMeteringEngine(
       return getMonthlySpendCapInTx(db, userId);
     },
     setMonthlySpendCap(userId, monthlyCapCents, summaryOptions = {}) {
+      if (
+        monthlyCapCents !== null &&
+        (!Number.isFinite(monthlyCapCents) || monthlyCapCents < 0)
+      ) {
+        throw new RangeError("Monthly spend cap must be a non-negative finite number or null.");
+      }
       return db.transaction(() => {
         ensureAccountInTx(ctx, userId);
         const now = ctx.clock();
-        const normalized =
-          monthlyCapCents === null ? null : Math.max(0, Math.floor(monthlyCapCents));
+        const normalized = monthlyCapCents === null ? null : Math.floor(monthlyCapCents);
         db.run(
           `INSERT INTO billing_spend_caps (user_id, monthly_cap_cents, updated_at)
            VALUES (?, ?, ?)

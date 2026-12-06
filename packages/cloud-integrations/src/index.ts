@@ -93,12 +93,23 @@ export {
   provisionVibeCloudBackend,
   resolveVibeCloudApiUrl,
   resolveVibeCloudAppUrl,
+  validateVibeCloudApiUrl,
   VIBECLOUD_DEFAULT_CACHE_QUOTA_GB,
   VIBECLOUD_DEFAULT_ESTIMATE,
   VibeCloudBridgeAdapter,
   type DeployToVibeCloudInput,
+  type VibeCloudApiUrlValidationOptions,
   type VibeCloudBridgeAdapterOptions,
 } from "./vibecloud-bridge.ts";
+
+export {
+  GITHUB_REST_API_ORIGIN,
+  pushWorkspaceToGitHub,
+  validateGitHubToken,
+  type GitHubRequestOptions,
+  type GitHubTokenVerification,
+  type PushWorkspaceToGitHubInput,
+} from "./github.ts";
 
 export {
   DEFAULT_VIBECLOUD_BACKEND_CAPABILITIES,

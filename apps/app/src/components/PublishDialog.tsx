@@ -7,7 +7,10 @@ import {
   Database,
   Download,
   ExternalLink,
+  GitBranch,
+  Globe,
   Layers,
+  Lock,
   Play,
   RefreshCw,
   Rocket,
@@ -273,6 +276,8 @@ function VibeCloudSelfHostSection({
         >
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <Input
+              id="vibecloud-selfhost-url"
+              name="vibeCloudApiUrl"
               aria-label="VibeCloud API URL"
               placeholder="https://vibecloud.yourdomain.com"
               value={apiUrl}
@@ -280,6 +285,8 @@ function VibeCloudSelfHostSection({
               className="h-8 font-mono text-xs"
             />
             <Input
+              id="vibecloud-selfhost-token"
+              name="vibeCloudToken"
               type="password"
               aria-label="VibeCloud API Token"
               placeholder="Optional token (encrypted server-side)"
@@ -364,6 +371,7 @@ function VibeCloudPrimaryTab({ snapshot, store }: PublishDialogProps) {
         <div className="flex flex-col gap-2 sm:flex-row">
           <Input
             id="publish-slug-input"
+            name="vibeCloudSlug"
             value={projectName}
             onChange={(event) => setProjectName(event.target.value)}
             placeholder="my-vibecel-app"
@@ -491,6 +499,8 @@ function VibeCloudPrimaryTab({ snapshot, store }: PublishDialogProps) {
         >
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <Input
+              id="vibecloud-custom-url"
+              name="vibeCloudCustomApiUrl"
               aria-label="VibeCloud API URL"
               placeholder="http://127.0.0.1:4326"
               value={apiUrl}
@@ -498,6 +508,8 @@ function VibeCloudPrimaryTab({ snapshot, store }: PublishDialogProps) {
               className="h-8 font-mono text-xs"
             />
             <Input
+              id="vibecloud-custom-token"
+              name="vibeCloudCustomToken"
               type="password"
               aria-label="VibeCloud API Token"
               placeholder="Optional token (encrypted server-side)"
@@ -560,6 +572,8 @@ function VercelDeploySection({ snapshot, store }: PublishDialogProps) {
           }}
         >
           <Input
+            id="vercel-api-token"
+            name="vercelToken"
             type="password"
             aria-label="Vercel API Token"
             placeholder="Vercel token (encrypted server-side)"
@@ -581,6 +595,8 @@ function VercelDeploySection({ snapshot, store }: PublishDialogProps) {
 
       <div className="flex flex-col gap-2 sm:flex-row">
         <Input
+          id="vercel-project-name"
+          name="vercelProjectName"
           aria-label="Vercel project name"
           value={vercelProjectName}
           onChange={(event) => setVercelProjectName(event.target.value)}
@@ -621,6 +637,148 @@ function VercelDeploySection({ snapshot, store }: PublishDialogProps) {
   );
 }
 
+function GitHubPushSection({ snapshot, store }: PublishDialogProps) {
+  const { cloud, activeWorkspace } = snapshot;
+  const github = cloud.github;
+  const [githubToken, setGithubToken] = useState("");
+  const [repoName, setRepoName] = useState(() => defaultProjectSlug(activeWorkspace?.title));
+  const [isPrivate, setIsPrivate] = useState(true);
+
+  return (
+    <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+          <GitBranch className="size-4 text-muted-foreground" aria-hidden="true" />
+          <span>GitHub</span>
+        </div>
+        <span className="text-xs text-muted-foreground">
+          {github.connected ? (github.accountLabel ?? "Connected") : "Not connected"}
+        </span>
+      </div>
+
+      {!github.connected ? (
+        <form
+          className="flex flex-col gap-2 sm:flex-row"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const trimmed = githubToken.trim();
+            if (!trimmed) return;
+            void store.connectGitHub(trimmed);
+            setGithubToken("");
+          }}
+        >
+          <Input
+            id="publish-github-token"
+            name="githubToken"
+            type="password"
+            aria-label="GitHub Personal Access Token"
+            placeholder="ghp_... (repo scope PAT, encrypted server-side)"
+            value={githubToken}
+            onChange={(event) => setGithubToken(event.target.value)}
+            className="h-8 text-xs"
+          />
+          <Button
+            type="submit"
+            variant="outline"
+            size="sm"
+            loading={github.busy}
+            disabled={!githubToken.trim()}
+            className="h-8 shrink-0 text-xs"
+          >
+            Connect GitHub
+          </Button>
+        </form>
+      ) : (
+        <div className="flex flex-col gap-2.5">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-mono text-muted-foreground">
+              {github.accountLabel ?? "Connected account"}
+            </span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={github.busy}
+              onClick={() => void store.disconnectGitHub()}
+              className="h-7 text-xs"
+            >
+              Disconnect
+            </Button>
+          </div>
+          <form
+            className="flex flex-col gap-2 sm:flex-row"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void store.pushToGitHub({
+                repoName: repoName.trim() || defaultProjectSlug(activeWorkspace?.title),
+                isPrivate,
+              });
+            }}
+          >
+            <Input
+              id="publish-github-repo"
+              name="githubRepo"
+              aria-label="GitHub repository name"
+              placeholder="my-vibecel-app"
+              value={repoName}
+              onChange={(event) => setRepoName(event.target.value)}
+              className="h-8 font-mono text-xs"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-pressed={isPrivate}
+              onClick={() => setIsPrivate((prev) => !prev)}
+              className="h-8 shrink-0 gap-1.5 text-xs"
+            >
+              {isPrivate ? (
+                <>
+                  <Lock className="size-3" aria-hidden="true" />
+                  <span>Private</span>
+                </>
+              ) : (
+                <>
+                  <Globe className="size-3" aria-hidden="true" />
+                  <span>Public</span>
+                </>
+              )}
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              loading={github.busy}
+              className="h-8 shrink-0 text-xs"
+            >
+              Push to GitHub
+            </Button>
+          </form>
+        </div>
+      )}
+
+      {github.error && <Alert variant="destructive">{github.error}</Alert>}
+
+      {github.lastPush && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs">
+          <span className="font-mono text-foreground">
+            {String(github.lastPush.filesPushed)} files pushed · {github.lastPush.branch}
+          </span>
+          <a
+            href={github.lastPush.repoUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 font-mono text-foreground underline underline-offset-4"
+          >
+            <span>{github.lastPush.repoFullName}</span>
+            <ExternalLink className="size-3" aria-hidden="true" />
+          </a>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function IntegrationsSecondaryTab({ snapshot, store }: PublishDialogProps) {
   const { cloud, activeWorkspace } = snapshot;
   const supabaseConn = cloud.connections.find((c) => c.provider === "supabase" && c.connected);
@@ -634,6 +792,7 @@ function IntegrationsSecondaryTab({ snapshot, store }: PublishDialogProps) {
   return (
     <div className="flex flex-col gap-4">
       <VercelDeploySection snapshot={snapshot} store={store} />
+      <GitHubPushSection snapshot={snapshot} store={store} />
 
       <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
         <div className="flex items-center justify-between gap-2">
@@ -657,6 +816,8 @@ function IntegrationsSecondaryTab({ snapshot, store }: PublishDialogProps) {
             }}
           >
             <Input
+              id="supabase-api-token"
+              name="supabaseToken"
               type="password"
               aria-label="Supabase Personal Access Token"
               placeholder="sbp_... (encrypted server-side)"
@@ -715,6 +876,8 @@ function IntegrationsSecondaryTab({ snapshot, store }: PublishDialogProps) {
           }}
         >
           <Input
+            id="supabase-new-db-name"
+            name="supabaseProjectName"
             aria-label="New Supabase project name"
             placeholder="new-project-name"
             value={newDbName}
@@ -722,6 +885,8 @@ function IntegrationsSecondaryTab({ snapshot, store }: PublishDialogProps) {
             className="h-8 text-xs"
           />
           <Select
+            id="supabase-new-db-region"
+            name="supabaseRegion"
             aria-label="Database region"
             value={newDbRegion}
             onChange={(event) => setNewDbRegion(event.target.value)}
@@ -743,6 +908,7 @@ function IntegrationsSecondaryTab({ snapshot, store }: PublishDialogProps) {
             </Label>
             <Textarea
               id="sql-migration-editor"
+              name="sqlMigration"
               rows={4}
               value={migrationSql}
               onChange={(event) => {
@@ -820,8 +986,78 @@ function IntegrationsSecondaryTab({ snapshot, store }: PublishDialogProps) {
   );
 }
 
+function PausedManagedDeployView({ store }: { readonly store: PlatformStore }) {
+  return (
+    <div className="flex flex-col gap-4">
+      <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4">
+        <div className="flex flex-col gap-0.5">
+          <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+            <Download className="size-4 text-muted-foreground" aria-hidden="true" />
+            <span>Export Runnable ZIP</span>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Download the complete workspace archive to run locally or push to GitHub.
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="primary"
+          size="sm"
+          onClick={() => void store.exportWorkspaceZip()}
+          className="h-8 shrink-0 text-xs"
+        >
+          <Download className="size-3.5" aria-hidden="true" />
+          <span>Export ZIP</span>
+        </Button>
+      </section>
+
+      <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
+        <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+          <CloudUpload className="size-4 text-muted-foreground" aria-hidden="true" />
+          <span>Managed Cloud Deploy &amp; Provisioning</span>
+        </div>
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          Managed cloud deploy &amp; provisioning is paused pending launch approval. Export a
+          runnable ZIP above to host on Vercel, Cloudflare, GitHub, or self-hosted VibeCloud.
+        </p>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div className="flex items-center justify-between rounded-lg border border-border/80 bg-background px-3 py-2 text-xs">
+            <span className="inline-flex items-center gap-2 font-medium text-foreground">
+              <Rocket className="size-3.5 text-muted-foreground" aria-hidden="true" />
+              <span>Vercel</span>
+            </span>
+            <span className="font-mono text-muted-foreground">Paused</span>
+          </div>
+          <div className="flex items-center justify-between rounded-lg border border-border/80 bg-background px-3 py-2 text-xs">
+            <span className="inline-flex items-center gap-2 font-medium text-foreground">
+              <GitBranch className="size-3.5 text-muted-foreground" aria-hidden="true" />
+              <span>GitHub</span>
+            </span>
+            <span className="font-mono text-muted-foreground">Paused</span>
+          </div>
+          <div className="flex items-center justify-between rounded-lg border border-border/80 bg-background px-3 py-2 text-xs">
+            <span className="inline-flex items-center gap-2 font-medium text-foreground">
+              <Database className="size-3.5 text-muted-foreground" aria-hidden="true" />
+              <span>Supabase</span>
+            </span>
+            <span className="font-mono text-muted-foreground">Paused</span>
+          </div>
+          <div className="flex items-center justify-between rounded-lg border border-border/80 bg-background px-3 py-2 text-xs">
+            <span className="inline-flex items-center gap-2 font-medium text-foreground">
+              <Layers className="size-3.5 text-muted-foreground" aria-hidden="true" />
+              <span>VibeCloud</span>
+            </span>
+            <span className="font-mono text-muted-foreground">Paused</span>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
 export function PublishDialog({ snapshot, store }: PublishDialogProps) {
   const open = snapshot.openModal === "publish";
+  const managedProvisioningPaused = snapshot.health?.managedProvisioningEnabled === false;
   const probe = snapshot.cloud.vibecloud.status;
   const isVibeCloudLive = Boolean(probe?.reachable && probe.mode === "live");
   const showVibeCloudFirst = isVibeCloudLive || snapshot.auth.isDemo;
@@ -832,47 +1068,53 @@ export function PublishDialog({ snapshot, store }: PublishDialogProps) {
       onOpenChange={(next) => store.openModal(next ? "publish" : null)}
       title="Publish"
       description={
-        showVibeCloudFirst
-          ? "Ship your live workspace to VibeCloud, deploy to Vercel & Supabase, or export a runnable ZIP."
-          : "Deploy directly to Vercel, bind Supabase Postgres, export a runnable ZIP, or connect self-hosted VibeCloud."
+        managedProvisioningPaused
+          ? "Export your workspace as a runnable ZIP archive. Managed cloud deploy & provisioning is paused pending launch approval."
+          : showVibeCloudFirst
+            ? "Ship your live workspace to VibeCloud, deploy to Vercel & Supabase, or export a runnable ZIP."
+            : "Deploy directly to Vercel, bind Supabase Postgres, export a runnable ZIP, or connect self-hosted VibeCloud."
       }
       className="w-[min(94vw,44rem)]"
     >
-      <Tabs
-        key={showVibeCloudFirst ? "vc-first" : "deploy-first"}
-        defaultValue={showVibeCloudFirst ? "vibecloud" : "integrations"}
-        className="flex flex-col gap-4"
-      >
-        <TabsList className="w-fit">
-          {showVibeCloudFirst ? (
-            <>
-              <TabsTrigger value="vibecloud" className="text-xs">
-                VibeCloud
-              </TabsTrigger>
-              <TabsTrigger value="integrations" className="text-xs">
-                Vercel · Supabase · ZIP
-              </TabsTrigger>
-            </>
-          ) : (
-            <>
-              <TabsTrigger value="integrations" className="text-xs">
-                Vercel · Supabase · ZIP
-              </TabsTrigger>
-              <TabsTrigger value="vibecloud" className="text-xs">
-                VibeCloud (Self-Host)
-              </TabsTrigger>
-            </>
-          )}
-        </TabsList>
+      {managedProvisioningPaused ? (
+        <PausedManagedDeployView store={store} />
+      ) : (
+        <Tabs
+          key={showVibeCloudFirst ? "vc-first" : "deploy-first"}
+          defaultValue={showVibeCloudFirst ? "vibecloud" : "integrations"}
+          className="flex flex-col gap-4"
+        >
+          <TabsList className="w-fit">
+            {showVibeCloudFirst ? (
+              <>
+                <TabsTrigger value="vibecloud" className="text-xs">
+                  VibeCloud
+                </TabsTrigger>
+                <TabsTrigger value="integrations" className="text-xs">
+                  Vercel · Supabase · ZIP
+                </TabsTrigger>
+              </>
+            ) : (
+              <>
+                <TabsTrigger value="integrations" className="text-xs">
+                  Vercel · Supabase · ZIP
+                </TabsTrigger>
+                <TabsTrigger value="vibecloud" className="text-xs">
+                  VibeCloud (Self-Host)
+                </TabsTrigger>
+              </>
+            )}
+          </TabsList>
 
-        <TabsContent value="vibecloud">
-          <VibeCloudPrimaryTab snapshot={snapshot} store={store} />
-        </TabsContent>
+          <TabsContent value="vibecloud">
+            <VibeCloudPrimaryTab snapshot={snapshot} store={store} />
+          </TabsContent>
 
-        <TabsContent value="integrations">
-          <IntegrationsSecondaryTab snapshot={snapshot} store={store} />
-        </TabsContent>
-      </Tabs>
+          <TabsContent value="integrations">
+            <IntegrationsSecondaryTab snapshot={snapshot} store={store} />
+          </TabsContent>
+        </Tabs>
+      )}
     </NativeDialog>
   );
 }

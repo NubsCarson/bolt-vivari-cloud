@@ -311,19 +311,59 @@ export function computeSnapshotFileDiffs(
   return diffs;
 }
 
-function normalizeRelativeFilePath(rawPath: string): string | null {
-  const trimmed = rawPath.trim().replaceAll("\\", "/").replace(/^\.\//, "").replace(/^\/+/, "");
-  if (!trimmed || trimmed.includes("..") || trimmed.includes("\0")) {
+const FORBIDDEN_PATH_SEGMENTS = new Set(["", ".", "..", "__proto__", "constructor", "prototype"]);
+const WINDOWS_DRIVE_PREFIX_PATTERN = /^[A-Za-z]:/;
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function validateRelativeWorkspacePath(rawPath: string): string | null {
+  if (!rawPath || rawPath.length > 512) {
     return null;
   }
-  return trimmed;
+  if (hasControlChar(rawPath) || rawPath.includes("\\") || rawPath.startsWith("/")) {
+    return null;
+  }
+  if (WINDOWS_DRIVE_PREFIX_PATTERN.test(rawPath)) {
+    return null;
+  }
+  const segments = rawPath.split("/");
+  if (segments.some((segment) => FORBIDDEN_PATH_SEGMENTS.has(segment))) {
+    return null;
+  }
+  return segments.join("/");
+}
+
+function normalizeRelativeFilePath(rawPath: string): string | null {
+  const trimmed = rawPath.trim();
+  if (!trimmed || hasControlChar(trimmed) || trimmed.includes("\\")) {
+    return null;
+  }
+  if (WINDOWS_DRIVE_PREFIX_PATTERN.test(trimmed)) {
+    return null;
+  }
+  const normalized = trimmed.replace(/^\.\//, "").replace(/^\/+/, "");
+  return validateRelativeWorkspacePath(normalized);
 }
 
 export function applyFileOpsToFiles(
   baseFiles: Readonly<Record<string, string>>,
   fileOps: readonly ChatFileAction[],
 ): Readonly<Record<string, string>> {
-  const next: Record<string, string> = { ...baseFiles };
+  const next = Object.create(null) as Record<string, string>;
+  for (const [key, value] of Object.entries(baseFiles)) {
+    const cleanExisting = validateRelativeWorkspacePath(key);
+    if (cleanExisting) {
+      next[cleanExisting] = value;
+    }
+  }
   for (const op of fileOps) {
     const cleanPath = normalizeRelativeFilePath(op.path);
     if (!cleanPath) {
@@ -335,5 +375,5 @@ export function applyFileOpsToFiles(
       next[cleanPath] = op.content ?? "";
     }
   }
-  return next;
+  return { ...next };
 }

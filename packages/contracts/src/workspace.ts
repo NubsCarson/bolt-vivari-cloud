@@ -168,4 +168,5 @@ export interface RepairTurnRequest {
   readonly relevantFiles: Readonly<Record<string, string>>;
   readonly attempt: number;
   readonly previewUrl?: string;
+  readonly preferByokProvider?: ByokProvider;
 }

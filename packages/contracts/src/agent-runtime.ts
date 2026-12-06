@@ -23,6 +23,8 @@ export interface ImageAttachment {
 
 export type ModelLane = "fast" | "frontier_code" | "reasoning";
 
+export const FREE_OPENROUTER_MODEL = "openrouter/free";
+
 export type ByokProvider = "openrouter" | "anthropic" | "openai" | "gemini";
 
 export type RuntimeAdapterId = "platform_gateway" | "eliza_os" | "mock_demo";
@@ -43,6 +45,7 @@ export interface AgentMessage {
 export interface AgentByokCredentials {
   readonly provider: ByokProvider;
   readonly apiKey: string;
+  readonly freeOnly?: true;
 }
 
 export interface AgentContextInput {
@@ -130,6 +133,7 @@ export interface PlanRepairInput {
   readonly errorTrace: string;
   readonly relevantFiles: Readonly<Record<string, string>>;
   readonly attempt: number;
+  readonly byok?: AgentByokCredentials | null;
   readonly signal?: AbortSignal;
 }
 

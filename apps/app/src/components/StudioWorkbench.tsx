@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   ChevronRight,
   Code2,
+  Crosshair,
   ExternalLink,
   Eye,
   FileCode2,
@@ -129,9 +130,11 @@ function StudioChatRail({
   store,
   splitPercent,
   detectedError,
+  open,
 }: StudioWorkbenchProps & {
   readonly splitPercent: number;
   readonly detectedError: string | null;
+  readonly open: boolean;
 }) {
   const {
     activeWorkspace,
@@ -148,19 +151,17 @@ function StudioChatRail({
 
   return (
     <section
+      id="studio-chat"
       data-pane="studio"
-      aria-labelledby="studio-heading"
+      aria-label="Studio chat"
+      hidden={!open}
       style={{ flexBasis: `${splitPercent}%` }}
-      className="flex h-full max-h-[45%] min-h-0 shrink-0 flex-col overflow-hidden border-b border-border bg-background lg:max-h-none lg:border-r lg:border-b-0"
+      className={`${open ? "flex" : "hidden"} h-full max-h-[45%] min-h-0 shrink-0 flex-col overflow-hidden border-b border-border bg-background lg:max-h-none lg:border-r lg:border-b-0`}
     >
       <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-3.5">
-        <h1
-          id="studio-heading"
-          tabIndex={-1}
-          className="truncate text-xs font-medium text-foreground outline-none"
-        >
+        <p aria-hidden="true" className="truncate text-xs font-medium text-foreground">
           {activeWorkspace?.title ?? "Builder Studio"}
-        </h1>
+        </p>
         <div className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
           {autoRepair.active ? (
             <span className="inline-flex items-center gap-1.5 text-warn">
@@ -294,6 +295,8 @@ function StudioChatRail({
           busy={busyChat}
           busyEnhance={busyEnhance}
           compact
+          selectedElement={snapshot.selectedElement}
+          onClearSelectedElement={() => store.clearSelectedElement()}
           placeholder="Ask for a change, fix, or new feature..."
           onLaneChange={(lane) => store.setLane(lane)}
           onSubmit={(prompt, attachments) => void store.sendPrompt(prompt, true, attachments)}
@@ -320,27 +323,50 @@ function StudioPreviewStage({
     : autoRepair.manualError;
 
   return (
-    <div className="relative flex min-h-0 flex-1 justify-center overflow-hidden rounded-xl border border-border bg-background">
-      {previewSrc ? (
-        <iframe
-          ref={store.attachPreviewIframe}
-          src={previewSrc}
-          title="Live application preview"
-          className={`block h-full border-none bg-background transition-all ${viewportWidthClass(previewViewport)} ${
-            isDragging ? "pointer-events-none select-none" : ""
-          }`}
-        />
-      ) : (
-        <div className="flex flex-col items-center justify-center gap-3 p-8 text-center">
-          <Spinner size="md" aria-hidden />
-          <div className="flex flex-col gap-1">
-            <p className="text-sm font-medium text-foreground">Starting live preview</p>
-            <p className="max-w-xs text-xs text-muted-foreground">
-              Mounting your app inside an isolated browser runtime.
-            </p>
-          </div>
+    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-background">
+      {snapshot.inspectorEnabled && (
+        <div
+          role="status"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-3 py-1.5 text-xs text-muted-foreground"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <Crosshair className="size-3.5 text-foreground" aria-hidden="true" />
+            <span>Click any element in the preview to target it with AI · Esc to cancel</span>
+          </span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => store.toggleInspectorMode(false)}
+            className="h-6 px-2 text-xs"
+          >
+            Cancel
+          </Button>
         </div>
       )}
+
+      <div className="relative flex min-h-0 flex-1 justify-center overflow-hidden">
+        {previewSrc ? (
+          <iframe
+            ref={store.attachPreviewIframe}
+            src={previewSrc}
+            title="Live application preview"
+            className={`block h-full border-none bg-background transition-all ${viewportWidthClass(previewViewport)} ${
+              isDragging ? "pointer-events-none select-none" : ""
+            }`}
+          />
+        ) : (
+          <div className="flex flex-col items-center justify-center gap-3 p-8 text-center">
+            <Spinner size="md" aria-hidden />
+            <div className="flex flex-col gap-1">
+              <p className="text-sm font-medium text-foreground">Starting live preview</p>
+              <p className="max-w-xs text-xs text-muted-foreground">
+                Mounting your app inside an isolated browser runtime.
+              </p>
+            </div>
+          </div>
+        )}
+      </div>
 
       {overlayError && !autoRepair.active && (
         <div
@@ -418,6 +444,8 @@ function StudioWorkbenchToolbar({
           variant="outline"
           size="icon"
           aria-label={chatOpen ? "Collapse chat sidebar" : "Expand chat sidebar"}
+          aria-controls="studio-chat"
+          aria-expanded={chatOpen}
           title={chatOpen ? "Collapse chat sidebar" : "Expand chat sidebar"}
           onClick={onToggleChat}
           className="size-8 rounded-lg"
@@ -472,6 +500,8 @@ function StudioWorkbenchToolbar({
               }}
             >
               <Input
+                id="studio-preview-path"
+                name="previewPath"
                 aria-label="Preview route path"
                 value={previewPathDraft}
                 onChange={(event) => onPreviewPathDraftChange(event.target.value)}
@@ -510,6 +540,19 @@ function StudioWorkbenchToolbar({
                 <Smartphone className="size-3.5" aria-hidden="true" />
               </Button>
             </div>
+
+            <Button
+              type="button"
+              variant={snapshot.inspectorEnabled ? "secondary" : "outline"}
+              size="icon"
+              aria-label="Inspect element in preview"
+              aria-pressed={snapshot.inspectorEnabled}
+              title="Inspect element in preview"
+              onClick={() => store.toggleInspectorMode()}
+              className="size-8 rounded-lg"
+            >
+              <Crosshair className="size-3.5" aria-hidden="true" />
+            </Button>
 
             <Button
               variant="outline"
@@ -560,6 +603,25 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
 
   const detectedError = extractStudioError(snapshot);
   const previewSrc = resolvePreviewSrc(activePreviewUrl, previewPath);
+  const baselineFiles = snapshot.snapshotHistory.selectedDetail?.files;
+
+  const attachStudioShortcuts = (node: HTMLElement | null) => {
+    if (!node || typeof window === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (key === "b") {
+        event.preventDefault();
+        setChatOpen((prev) => !prev);
+      } else if (key === "s") {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  };
 
   const commitPreviewPath = () => {
     const cleaned = previewPathDraft.trim();
@@ -590,15 +652,20 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
   };
 
   return (
-    <main className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
-      {chatOpen && (
-        <StudioChatRail
-          snapshot={snapshot}
-          store={store}
-          splitPercent={splitPercent}
-          detectedError={detectedError}
-        />
-      )}
+    <main
+      ref={attachStudioShortcuts}
+      className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row"
+    >
+      <h1 id="studio-heading" tabIndex={-1} className="sr-only">
+        {snapshot.activeWorkspace?.title ?? "Builder Studio"}
+      </h1>
+      <StudioChatRail
+        snapshot={snapshot}
+        store={store}
+        splitPercent={splitPercent}
+        detectedError={detectedError}
+        open={chatOpen}
+      />
 
       {chatOpen && (
         <div
@@ -652,6 +719,7 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
             <StudioCodeView
               fileTree={fileTree}
               files={files}
+              baselineFiles={baselineFiles}
               selectedFilePath={selectedFilePath}
               theme={resolvedTheme}
               onSelectFile={(path) => store.selectFile(path)}

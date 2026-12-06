@@ -1,19 +1,25 @@
+import { useState } from "react";
 import {
+  Check,
   ChevronDown,
+  Copy,
   CreditCard,
   Download,
   KeyRound,
   LogOut,
   Monitor,
   Moon,
+  Pencil,
   Plus,
   Search,
   ShieldCheck,
   Sun,
+  Trash2,
   Upload,
   User,
+  X,
 } from "lucide-react";
-import { Button, Kbd, Popover, Separator } from "@repo/ui";
+import { Button, Input, Kbd, Popover, Separator } from "@repo/ui";
 import type { PlatformSnapshot, PlatformStore, ThemePreference } from "../state/platform-store.ts";
 import { VersionHistoryPopover } from "./VersionHistoryPopover.tsx";
 
@@ -172,20 +178,6 @@ function AccountMenu({ snapshot, store }: TopBarProps) {
             <span>Publish &amp; Cloud</span>
           </button>
           <Separator className="my-1" />
-          {showDemoBadge && (
-            <button
-              type="button"
-              data-auth-url="/api/auth/google/start?mode=signin"
-              onClick={() => {
-                close();
-                void store.startGoogleAuth("signin");
-              }}
-              className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-foreground hover:bg-accent"
-            >
-              <User className="size-3.5 text-muted-foreground" aria-hidden="true" />
-              <span>Sign in with Google</span>
-            </button>
-          )}
           <button
             type="button"
             onClick={() => {
@@ -200,6 +192,174 @@ function AccountMenu({ snapshot, store }: TopBarProps) {
         </div>
       )}
     </Popover>
+  );
+}
+
+function WorkspaceSwitcherList({
+  workspaces,
+  activeWorkspaceId,
+  idPrefix,
+  onOpen,
+  onRename,
+  onDuplicate,
+  onDelete,
+}: {
+  readonly workspaces: PlatformSnapshot["workspaces"];
+  readonly activeWorkspaceId: string | null;
+  readonly idPrefix: string;
+  readonly onOpen: (id: string) => void;
+  readonly onRename: (id: string, title: string) => void;
+  readonly onDuplicate: (id: string) => void;
+  readonly onDelete: (id: string) => void;
+}) {
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  if (workspaces.length === 0) {
+    return <p className="px-2.5 py-2 text-xs text-muted-foreground">No saved workspaces yet.</p>;
+  }
+
+  return (
+    <ul className="flex max-h-64 flex-col gap-0.5 overflow-y-auto">
+      {workspaces.slice(0, 12).map((ws) => {
+        const isActive = ws.id === activeWorkspaceId;
+        const isRenaming = renamingId === ws.id;
+        const isConfirmingDelete = confirmDeleteId === ws.id;
+
+        if (isRenaming) {
+          return (
+            <li key={ws.id} className="px-1 py-0.5">
+              <form
+                className="flex items-center gap-1"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const trimmed = renameDraft.trim();
+                  if (!trimmed) return;
+                  onRename(ws.id, trimmed);
+                  setRenamingId(null);
+                  setRenameDraft("");
+                }}
+              >
+                <Input
+                  id={`${idPrefix}-rename-ws-${ws.id}`}
+                  name="workspaceTitle"
+                  aria-label={`Rename ${ws.title}`}
+                  value={renameDraft}
+                  onChange={(event) => setRenameDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") {
+                      setRenamingId(null);
+                      setRenameDraft("");
+                    }
+                  }}
+                  className="h-7 flex-1 text-xs"
+                />
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="icon"
+                  aria-label="Save workspace name"
+                  disabled={renameDraft.trim().length === 0}
+                  className="size-7 shrink-0"
+                >
+                  <Check className="size-3" aria-hidden="true" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Cancel rename"
+                  onClick={() => {
+                    setRenamingId(null);
+                    setRenameDraft("");
+                  }}
+                  className="size-7 shrink-0"
+                >
+                  <X className="size-3" aria-hidden="true" />
+                </Button>
+              </form>
+            </li>
+          );
+        }
+
+        return (
+          <li
+            key={ws.id}
+            className={`group flex items-center gap-1 rounded-md pr-1 transition-colors ${
+              isActive ? "bg-accent/70" : "hover:bg-accent"
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => onOpen(ws.id)}
+              className="min-w-0 flex-1 truncate px-2.5 py-1.5 text-left text-xs text-foreground"
+            >
+              {ws.title}
+            </button>
+            {isConfirmingDelete ? (
+              <div className="flex shrink-0 items-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmDeleteId(null);
+                    onDelete(ws.id);
+                  }}
+                  className="rounded px-1.5 py-0.5 text-xs font-medium text-destructive hover:bg-destructive/15"
+                >
+                  Delete?
+                </button>
+                <button
+                  type="button"
+                  aria-label="Cancel delete"
+                  onClick={() => setConfirmDeleteId(null)}
+                  className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:text-foreground"
+                >
+                  <X className="size-3" aria-hidden="true" />
+                </button>
+              </div>
+            ) : (
+              <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+                <button
+                  type="button"
+                  aria-label={`Rename ${ws.title}`}
+                  title="Rename"
+                  onClick={() => {
+                    setConfirmDeleteId(null);
+                    setRenamingId(ws.id);
+                    setRenameDraft(ws.title);
+                  }}
+                  className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-background/80 hover:text-foreground"
+                >
+                  <Pencil className="size-3" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Duplicate ${ws.title}`}
+                  title="Duplicate"
+                  onClick={() => onDuplicate(ws.id)}
+                  className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-background/80 hover:text-foreground"
+                >
+                  <Copy className="size-3" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Delete ${ws.title}`}
+                  title="Delete"
+                  onClick={() => {
+                    setRenamingId(null);
+                    setConfirmDeleteId(ws.id);
+                  }}
+                  className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-background/80 hover:text-destructive"
+                >
+                  <Trash2 className="size-3" aria-hidden="true" />
+                </button>
+              </div>
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -242,26 +402,21 @@ export function TopBar({ snapshot, store }: TopBarProps) {
                   <span>New app</span>
                 </button>
                 <Separator className="my-1" />
-                {workspaces.length === 0 ? (
-                  <p className="px-2.5 py-2 text-xs text-muted-foreground">No saved workspaces yet.</p>
-                ) : (
-                  <ul className="flex max-h-56 flex-col gap-0.5 overflow-y-auto">
-                    {workspaces.slice(0, 12).map((ws) => (
-                      <li key={ws.id}>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            close();
-                            void store.openWorkspace(ws.id);
-                          }}
-                          className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-accent"
-                        >
-                          <span className="truncate">{ws.title}</span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
+                <WorkspaceSwitcherList
+                  workspaces={workspaces}
+                  activeWorkspaceId={activeWorkspace?.id ?? null}
+                  idPrefix="studio-topbar"
+                  onOpen={(id) => {
+                    close();
+                    void store.openWorkspace(id);
+                  }}
+                  onRename={(id, title) => void store.renameWorkspace(id, title)}
+                  onDuplicate={(id) => {
+                    close();
+                    void store.duplicateWorkspace(id);
+                  }}
+                  onDelete={(id) => void store.deleteWorkspace(id)}
+                />
               </div>
             )}
           </Popover>
@@ -312,7 +467,20 @@ export function TopBar({ snapshot, store }: TopBarProps) {
             </span>
           )}
 
-          {auth.authenticated && <AccountMenu snapshot={snapshot} store={store} />}
+          {auth.authenticated ? (
+            <AccountMenu snapshot={snapshot} store={store} />
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label="Sign in with Google"
+              data-auth-url="/api/auth/google/start?mode=signin"
+              onClick={() => void store.startGoogleAuth("signin")}
+              className="h-8 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+            >
+              Sign in
+            </Button>
+          )}
         </nav>
       </header>
     );
@@ -335,22 +503,21 @@ export function TopBar({ snapshot, store }: TopBarProps) {
               }
             >
               {(close) => (
-                <ul className="flex max-h-56 flex-col gap-0.5 overflow-y-auto">
-                  {workspaces.slice(0, 12).map((ws) => (
-                    <li key={ws.id}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          close();
-                          void store.openWorkspace(ws.id);
-                        }}
-                        className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-accent"
-                      >
-                        <span className="truncate">{ws.title}</span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+                <WorkspaceSwitcherList
+                  workspaces={workspaces}
+                  activeWorkspaceId={activeWorkspace?.id ?? null}
+                  idPrefix="home-topbar"
+                  onOpen={(id) => {
+                    close();
+                    void store.openWorkspace(id);
+                  }}
+                  onRename={(id, title) => void store.renameWorkspace(id, title)}
+                  onDuplicate={(id) => {
+                    close();
+                    void store.duplicateWorkspace(id);
+                  }}
+                  onDelete={(id) => void store.deleteWorkspace(id)}
+                />
               )}
             </Popover>
           )}
@@ -392,6 +559,7 @@ export function TopBar({ snapshot, store }: TopBarProps) {
             <Button
               variant="ghost"
               size="sm"
+              aria-label="Sign in with Google"
               data-auth-url="/api/auth/google/start?mode=signin"
               onClick={() => void store.startGoogleAuth("signin")}
               className="h-8 px-2.5 text-xs text-muted-foreground hover:text-foreground"

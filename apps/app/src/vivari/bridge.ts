@@ -4,6 +4,7 @@ import type {
   VivariPreviewCheckResult,
   VivariPreviewState,
   VivariRuntimeStatus,
+  VivariSelectedElement,
   VivariTerminalChunk,
   WorkspaceSnapshotPayload,
 } from "@repo/contracts";
@@ -116,6 +117,7 @@ export function createTestStudioController(
   initialFiles: Readonly<Record<string, string>> = {},
 ): VivariStudioController {
   const listeners = new Set<() => void>();
+  const elementSelectedListeners = new Set<(element: VivariSelectedElement) => void>();
   let files: Record<string, string> = { ...initialFiles };
   let envVars: Record<string, string> = {};
   let terminalChunks: VivariTerminalChunk[] = [];
@@ -125,6 +127,8 @@ export function createTestStudioController(
   let crashed = false;
   let lastError: string | null = null;
   let repairAttempt = 0;
+  let inspectorEnabled = false;
+  const selectedElement: VivariSelectedElement | null = null;
 
   const parseDotEnv = (raw: string): Record<string, string> => {
     const out: Record<string, string> = {};
@@ -176,6 +180,8 @@ export function createTestStudioController(
       runningCommand: null,
       repairAttempt,
       maxRepairAttempts: 3,
+      inspectorEnabled,
+      selectedElement,
     };
   };
 
@@ -273,6 +279,16 @@ export function createTestStudioController(
     selectPreviewPort: () => emit(),
     attachVisiblePreviewIframe: () => () => undefined,
     syncPreviewTheme: () => undefined,
+    setInspectorMode: (enabled) => {
+      inspectorEnabled = enabled;
+      emit();
+    },
+    onElementSelected: (listener) => {
+      elementSelectedListeners.add(listener);
+      return () => {
+        elementSelectedListeners.delete(listener);
+      };
+    },
     runShell: (command: string, _options?: RunShellOptions): Promise<ShellRunResult> => {
       terminalChunks = [
         ...terminalChunks,
@@ -330,6 +346,7 @@ export function createTestStudioController(
     executeProjectTool: (name) => Promise.resolve({ ok: true, tool: name, data: {} }),
     dispose: () => {
       listeners.clear();
+      elementSelectedListeners.clear();
     },
   };
 }

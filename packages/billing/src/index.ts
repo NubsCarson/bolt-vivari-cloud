@@ -11,6 +11,7 @@ export {
   DAY_MS,
   DEFAULT_HOLD_TTL_MS,
   DEFAULT_MARGIN_MULTIPLIER,
+  DEMO_SANDBOX_FREE_CREDITS,
   formatUsdCents,
   getLaneReservationFloor,
   getTierDefinition,
@@ -35,6 +36,8 @@ export {
 export { BillingError, isBillingError, type BillingErrorCode } from "./errors.ts";
 export {
   createCreditMeteringEngine,
+  hasConfirmedPaidEntitlement,
+  isPaidEntitlementActive,
   type ApplySubscriptionChangeInput,
   type ApplySubscriptionChangeResult,
   type BillingSummaryOptions,

@@ -53,8 +53,8 @@ export const TIER_DEFINITIONS: Readonly<Record<SubscriptionTier, TierDefinition>
     tier: "free",
     displayName: "Free",
     priceMonthlyUsdCents: 0,
-    monthlyCredits: 150,
-    includedUsageCents: 150,
+    monthlyCredits: 0,
+    includedUsageCents: 0,
     maxWorkspaces: 3,
     dailyFrontierBuildCap: 3,
     allowedLanes: ["fast", "frontier_code"],
@@ -124,9 +124,9 @@ export const TOP_UP_PACKS: readonly TopUpPack[] = [
 ];
 
 export const LANE_RESERVATION_FLOOR_CREDITS: Readonly<Record<ModelLane, number>> = {
-  fast: 2,
-  frontier_code: 15,
-  reasoning: 30,
+  fast: 5,
+  frontier_code: 40,
+  reasoning: 75,
 };
 
 export const CREDIT_MICRO_USD_UNIT = 10_000;
@@ -218,6 +218,7 @@ export interface CreditSummary {
   readonly resetAt: number;
   readonly billingMode: BillingMode;
   readonly cancelAtPeriodEnd: boolean;
+  readonly paidEntitlementActive?: boolean;
   readonly includedUsageCents?: number;
   readonly includedUsedCents?: number;
   readonly includedRemainingCents?: number;

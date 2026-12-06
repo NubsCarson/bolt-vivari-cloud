@@ -827,7 +827,15 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
     expect(container.textContent).toContain("Try sandbox demo");
     expect(container.querySelector('a[href="/privacy"]')).not.toBeNull();
     expect(container.querySelector('a[href="/terms"]')).not.toBeNull();
-    expect(container.querySelector('button[data-auth-url="/api/auth/google/start?mode=signin"]')).not.toBeNull();
+    const signIn = 'button[data-auth-url="/api/auth/google/start?mode=signin"]';
+    expect(container.querySelectorAll(signIn)).toHaveLength(1);
+    expect(container.querySelector(signIn)?.getAttribute("aria-label")).toBe("Sign in with Google");
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Select model lane"]')?.click();
+    });
+    expect(container.textContent).toContain("Build and revise apps");
+    expect(container.textContent).not.toContain("GPT-4.1");
     expect(container.querySelector("iframe")).toBeNull();
 
     await act(async () => {
@@ -841,6 +849,7 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
 
     expect(container.textContent).toContain("Sandbox Demo");
     expect(container.textContent).toContain("Sign in with Google for real AI");
+    expect(container.querySelectorAll(signIn)).toHaveLength(1);
     expect(container.textContent).toContain("Best things to build for you");
     expect(container.textContent).toContain("Client Retainer & Friday Invoice Tracker");
     expect(container.textContent).toContain("Product Studio Founder");
@@ -861,6 +870,15 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
     expect(container.textContent).toContain("Code");
     expect(container.textContent).toContain("Console");
     expect(store.getSnapshot().auth.billing?.availableCredits).toBe(132);
+
+    const chat = container.querySelector<HTMLElement>("#studio-chat");
+    const composer = chat?.querySelector("textarea");
+    act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Collapse chat sidebar"]')?.click());
+    expect(chat?.hidden).toBe(true);
+    expect(container.querySelector("#studio-heading")?.textContent).toBeTruthy();
+    act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Expand chat sidebar"]')?.click());
+    expect(chat?.hidden).toBe(false);
+    expect(chat?.querySelector("textarea")).toBe(composer);
   });
 
   // spec/billingQuota.md, "Story: Meter credits safely without overspend"
@@ -1099,6 +1117,72 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
     expect(links).toHaveLength(1);
     expect(links[0]?.getAttribute("href")).toBe("https://example.com/");
     expect(container.querySelector('button[aria-label="Copy tsx code block"]')).not.toBeNull();
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("renders chat replies on the home screen and continues the same workspace", async () => {
+    const base = makeMockApi({ initialAuthenticatedRealUser: true });
+    const requestedWorkspaces: string[] = [];
+    const api: PlatformApiClient = {
+      ...base,
+      streamChat: async function* (workspaceId) {
+        requestedWorkspaces.push(workspaceId);
+        await Promise.resolve();
+        yield { type: "token", delta: "Here is your answer." };
+        yield { type: "done", finishReason: "stop" };
+      },
+    };
+    const { store, container, root } = mountApp(api);
+    await act(async () => {
+      await store.hydrate();
+      root.render(<PlatformApp store={store} />);
+      await store.sendPrompt("Hello");
+      await store.sendPrompt("A follow-up");
+    });
+    expect(requestedWorkspaces).toHaveLength(2);
+    expect(requestedWorkspaces[0]).toBe(requestedWorkspaces[1]);
+    expect(store.getSnapshot().route.kind).toBe("home");
+    expect(container.querySelector('[aria-label="Current conversation"]')?.textContent).toContain("Here is your answer.");
+  });
+
+  // spec/billingQuota.md, "Story: Meter credits safely without overspend"
+  it("opens the Free key setup before creating a workspace and resumes after a key is saved", async () => {
+    const turns: ChatTurnRequest[] = [];
+    const base = makeMockApi({
+      initialAuthenticatedRealUser: true,
+      onChatRequest: (turn) => turns.push(turn),
+    });
+    const api: PlatformApiClient = {
+      ...base,
+      getHealth: async () => ({
+        ...await base.getHealth(),
+        ok: true,
+        allowDemoMode: false,
+        freeOpenRouterByok: true,
+        byokEnabled: false,
+      }),
+    };
+    const { store, container, root } = mountApp(api);
+    await act(async () => {
+      await store.hydrate();
+      root.render(<PlatformApp store={store} />);
+    });
+    expect(container.textContent).toContain("Connect an OpenRouter key for free AI");
+    expect(container.textContent).not.toContain("$1.50 starter usage");
+
+    await act(async () => {
+      await store.sendPrompt("Make a checklist");
+    });
+    expect(turns).toHaveLength(0);
+    expect(store.getSnapshot().workspaces).toHaveLength(0);
+    expect(container.querySelector('input[aria-label="OpenRouter API key"]')).not.toBeNull();
+    expect(container.querySelector('input[aria-label="OpenAI API key"]')).toBeNull();
+
+    await act(async () => {
+      await store.saveByokKey("openrouter", "sk-or-v1-fixture-user-key");
+    });
+    expect(turns).toMatchObject([{ prompt: "Make a checklist", preferByokProvider: "openrouter" }]);
+    expect(store.getSnapshot().workspaces).toHaveLength(1);
   });
 
   // spec/billingQuota.md, "Story: Meter credits safely without overspend"
@@ -1380,5 +1464,80 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
     expect(container.querySelector('a[href="https://github.com/lalalune/vibecloud"]')).not.toBeNull();
     expect(container.textContent).not.toContain("Publish to VibeCloud");
     expect(container.textContent).not.toContain("preview.vibecloud.example");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("hides authenticated actions in anonymous CommandPalette and prevents OAuth pending prompt loops", async () => {
+    const api = makeMockApi();
+    const { store, container, root } = mountApp(api);
+    window.sessionStorage.setItem(
+      "vibecel_pending_prompt",
+      JSON.stringify({ prompt: "Build a CRM", forceStudio: false, savedAt: Date.now() }),
+    );
+    window.history.replaceState({}, "", "/?error=access_denied");
+
+    await act(async () => {
+      await store.hydrate();
+      root.render(<PlatformApp store={store} />);
+    });
+
+    expect(window.sessionStorage.getItem("vibecel_pending_prompt")).toBeNull();
+    expect(window.location.search).toBe("");
+    expect(store.getSnapshot().urgentAlert).toContain("access_denied");
+
+    await act(() => {
+      store.openModal("command");
+      return Promise.resolve();
+    });
+    expect(container.textContent).toContain("Invoice Tracker");
+    expect(container.textContent).not.toContain("Publish app");
+    expect(container.textContent).not.toContain("Push to GitHub");
+    expect(container.textContent).not.toContain("Environment variables");
+    expect(container.textContent).not.toContain("Plans & Billing");
+    expect(container.textContent).not.toContain("Context & Privacy");
+    expect(container.querySelector('button[aria-label="Enhance prompt"]')).toBeNull();
+
+    window.sessionStorage.setItem(
+      "vibecel_pending_prompt",
+      JSON.stringify({ prompt: "Stale prompt", forceStudio: false, savedAt: Date.now() - 10 * 60 * 1000 }),
+    );
+    const expiredStore = createPlatformStore(makeMockApi({ initialAuthenticatedRealUser: true }), {
+      autoHydrate: false,
+      controllerFactory: () => createTestStudioController(),
+    });
+    await expiredStore.hydrate();
+    expect(window.sessionStorage.getItem("vibecel_pending_prompt")).toBeNull();
+    expect(expiredStore.getSnapshot().route.kind).toBe("home");
+
+    window.sessionStorage.setItem(
+      "vibecel_pending_prompt",
+      JSON.stringify({ prompt: "Build unpaid app", forceStudio: false, savedAt: Date.now() }),
+    );
+    const baseUnpaidApi = makeMockApi({ initialAuthenticatedRealUser: true });
+    const unpaidApi: PlatformApiClient = {
+      ...baseUnpaidApi,
+      getAuthMe: async () => {
+        const res = await baseUnpaidApi.getAuthMe();
+        return {
+          ...res,
+          billing: res.billing ? { ...res.billing, paidEntitlementActive: false } : null,
+        };
+      },
+      getBillingSummary: async () => {
+        const res = await baseUnpaidApi.getBillingSummary();
+        return {
+          ...res,
+          summary: { ...res.summary, paidEntitlementActive: false },
+        };
+      },
+    };
+    const unpaidStore = createPlatformStore(unpaidApi, {
+      autoHydrate: false,
+      controllerFactory: () => createTestStudioController(),
+    });
+    await unpaidStore.hydrate();
+    expect(window.sessionStorage.getItem("vibecel_pending_prompt")).toBeNull();
+    expect(unpaidStore.getSnapshot().route.kind).toBe("home");
+    expect(unpaidStore.getSnapshot().openModal).toBe("billing");
   });
 });

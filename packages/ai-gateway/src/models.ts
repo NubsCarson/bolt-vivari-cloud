@@ -7,26 +7,26 @@ import {
 } from "@repo/contracts";
 
 export const DEFAULT_CLOUD_LANE_MODELS: Readonly<Record<ModelLane, string>> = {
-  fast: "google/gemini-2.5-flash",
-  frontier_code: "anthropic/claude-sonnet-4",
-  reasoning: "anthropic/claude-opus-4",
+  fast: "google/gemini-3.1-flash-lite",
+  frontier_code: "anthropic/claude-sonnet-5.5",
+  reasoning: "anthropic/claude-opus-5.5",
 };
 
 export const OPENROUTER_LANE_FALLBACK_MODELS: Readonly<Record<ModelLane, readonly string[]>> = {
   fast: [
-    "google/gemini-2.5-flash",
-    "openai/gpt-4.1-mini",
-    "anthropic/claude-3.5-haiku",
+    "google/gemini-3.1-flash-lite",
+    "openai/gpt-5-mini",
+    "anthropic/claude-haiku-5.5",
   ],
   frontier_code: [
-    "anthropic/claude-sonnet-4",
-    "openai/gpt-4.1",
-    "google/gemini-2.5-pro",
+    "anthropic/claude-sonnet-5.5",
+    "openai/gpt-5.4",
+    "google/gemini-3.1-pro-preview",
   ],
   reasoning: [
-    "anthropic/claude-opus-4",
+    "anthropic/claude-opus-5.5",
     "openai/o3",
-    "google/gemini-2.5-pro",
+    "openai/gpt-5.4",
   ],
 };
 
@@ -34,19 +34,19 @@ export const DIRECT_PROVIDER_LANE_MODELS: Readonly<
   Record<Exclude<ByokProvider, "openrouter">, Readonly<Record<ModelLane, string>>>
 > = {
   anthropic: {
-    fast: "claude-3-5-haiku-latest",
-    frontier_code: "claude-sonnet-4-20250514",
-    reasoning: "claude-opus-4-20250514",
+    fast: "claude-haiku-5.5",
+    frontier_code: "claude-sonnet-5.5",
+    reasoning: "claude-opus-5.5",
   },
   openai: {
-    fast: "gpt-4.1-mini",
-    frontier_code: "gpt-4.1",
+    fast: "gpt-5-mini",
+    frontier_code: "gpt-5.4",
     reasoning: "o3",
   },
   gemini: {
-    fast: "gemini-2.5-flash",
-    frontier_code: "gemini-2.5-pro",
-    reasoning: "gemini-2.5-pro",
+    fast: "gemini-3.1-flash-lite",
+    frontier_code: "gemini-3.1-pro-preview",
+    reasoning: "gemini-3.1-pro-preview",
   },
 };
 
@@ -62,7 +62,120 @@ const DEFAULT_FALLBACK_PRICING: ModelPricingRates = {
   cachedInputMicroUsdPerMillion: 300_000,
 };
 
-export const MODEL_PRICING_TABLE: Readonly<Record<string, ModelPricingRates>> = {
+export const ACTIVE_MODEL_PRICING_TABLE: Readonly<Record<string, ModelPricingRates>> = {
+  "google/gemini-3.1-flash-lite": {
+    inputMicroUsdPerMillion: 250_000,
+    outputMicroUsdPerMillion: 1_500_000,
+    cachedInputMicroUsdPerMillion: 25_000,
+  },
+  "gemini-3.1-flash-lite": {
+    inputMicroUsdPerMillion: 250_000,
+    outputMicroUsdPerMillion: 1_500_000,
+    cachedInputMicroUsdPerMillion: 25_000,
+  },
+  "google/gemini-3.1-pro-preview": {
+    inputMicroUsdPerMillion: 2_000_000,
+    outputMicroUsdPerMillion: 12_000_000,
+    cachedInputMicroUsdPerMillion: 200_000,
+  },
+  "gemini-3.1-pro-preview": {
+    inputMicroUsdPerMillion: 2_000_000,
+    outputMicroUsdPerMillion: 12_000_000,
+    cachedInputMicroUsdPerMillion: 200_000,
+  },
+  "anthropic/claude-haiku-5.5": {
+    inputMicroUsdPerMillion: 100_000,
+    outputMicroUsdPerMillion: 500_000,
+    cachedInputMicroUsdPerMillion: 10_000,
+  },
+  "claude-haiku-5.5": {
+    inputMicroUsdPerMillion: 100_000,
+    outputMicroUsdPerMillion: 500_000,
+    cachedInputMicroUsdPerMillion: 10_000,
+  },
+  "anthropic/claude-sonnet-5.5": {
+    inputMicroUsdPerMillion: 2_000_000,
+    outputMicroUsdPerMillion: 10_000_000,
+    cachedInputMicroUsdPerMillion: 100_000,
+  },
+  "claude-sonnet-5.5": {
+    inputMicroUsdPerMillion: 2_000_000,
+    outputMicroUsdPerMillion: 10_000_000,
+    cachedInputMicroUsdPerMillion: 100_000,
+  },
+  "anthropic/claude-sonnet-4.6": {
+    inputMicroUsdPerMillion: 3_000_000,
+    outputMicroUsdPerMillion: 15_000_000,
+    cachedInputMicroUsdPerMillion: 300_000,
+  },
+  "anthropic/claude-opus-5.5": {
+    inputMicroUsdPerMillion: 4_000_000,
+    outputMicroUsdPerMillion: 20_000_000,
+    cachedInputMicroUsdPerMillion: 200_000,
+  },
+  "claude-opus-5.5": {
+    inputMicroUsdPerMillion: 4_000_000,
+    outputMicroUsdPerMillion: 20_000_000,
+    cachedInputMicroUsdPerMillion: 200_000,
+  },
+  "anthropic/claude-opus-4.6": {
+    inputMicroUsdPerMillion: 5_000_000,
+    outputMicroUsdPerMillion: 25_000_000,
+    cachedInputMicroUsdPerMillion: 500_000,
+  },
+  "openai/gpt-5-mini": {
+    inputMicroUsdPerMillion: 250_000,
+    outputMicroUsdPerMillion: 2_000_000,
+    cachedInputMicroUsdPerMillion: 25_000,
+  },
+  "gpt-5-mini": {
+    inputMicroUsdPerMillion: 250_000,
+    outputMicroUsdPerMillion: 2_000_000,
+    cachedInputMicroUsdPerMillion: 25_000,
+  },
+  "openai/gpt-5.4-mini": {
+    inputMicroUsdPerMillion: 750_000,
+    outputMicroUsdPerMillion: 4_500_000,
+    cachedInputMicroUsdPerMillion: 75_000,
+  },
+  "gpt-5.4-mini": {
+    inputMicroUsdPerMillion: 750_000,
+    outputMicroUsdPerMillion: 4_500_000,
+    cachedInputMicroUsdPerMillion: 75_000,
+  },
+  "openai/gpt-5.4": {
+    inputMicroUsdPerMillion: 2_500_000,
+    outputMicroUsdPerMillion: 15_000_000,
+    cachedInputMicroUsdPerMillion: 250_000,
+  },
+  "gpt-5.4": {
+    inputMicroUsdPerMillion: 2_500_000,
+    outputMicroUsdPerMillion: 15_000_000,
+    cachedInputMicroUsdPerMillion: 250_000,
+  },
+  "openai/gpt-5.3-codex": {
+    inputMicroUsdPerMillion: 1_750_000,
+    outputMicroUsdPerMillion: 14_000_000,
+    cachedInputMicroUsdPerMillion: 175_000,
+  },
+  "gpt-5.3-codex": {
+    inputMicroUsdPerMillion: 1_750_000,
+    outputMicroUsdPerMillion: 14_000_000,
+    cachedInputMicroUsdPerMillion: 175_000,
+  },
+  "openai/o3": {
+    inputMicroUsdPerMillion: 2_000_000,
+    outputMicroUsdPerMillion: 8_000_000,
+    cachedInputMicroUsdPerMillion: 500_000,
+  },
+  o3: {
+    inputMicroUsdPerMillion: 2_000_000,
+    outputMicroUsdPerMillion: 8_000_000,
+    cachedInputMicroUsdPerMillion: 500_000,
+  },
+};
+
+export const LEGACY_MODEL_PRICING_TABLE: Readonly<Record<string, ModelPricingRates>> = {
   "google/gemini-2.5-flash": {
     inputMicroUsdPerMillion: 150_000,
     outputMicroUsdPerMillion: 600_000,
@@ -103,6 +216,11 @@ export const MODEL_PRICING_TABLE: Readonly<Record<string, ModelPricingRates>> = 
     outputMicroUsdPerMillion: 75_000_000,
     cachedInputMicroUsdPerMillion: 1_500_000,
   },
+  "anthropic/claude-haiku-4.5": {
+    inputMicroUsdPerMillion: 1_000_000,
+    outputMicroUsdPerMillion: 5_000_000,
+    cachedInputMicroUsdPerMillion: 100_000,
+  },
   "anthropic/claude-3.5-haiku": {
     inputMicroUsdPerMillion: 800_000,
     outputMicroUsdPerMillion: 4_000_000,
@@ -133,30 +251,37 @@ export const MODEL_PRICING_TABLE: Readonly<Record<string, ModelPricingRates>> = 
     outputMicroUsdPerMillion: 1_600_000,
     cachedInputMicroUsdPerMillion: 100_000,
   },
-  "openai/o3": {
-    inputMicroUsdPerMillion: 10_000_000,
-    outputMicroUsdPerMillion: 40_000_000,
-    cachedInputMicroUsdPerMillion: 2_500_000,
-  },
-  o3: {
-    inputMicroUsdPerMillion: 10_000_000,
-    outputMicroUsdPerMillion: 40_000_000,
-    cachedInputMicroUsdPerMillion: 2_500_000,
-  },
 };
 
-export function lookupModelPricing(model: string): ModelPricingRates {
-  const exact = MODEL_PRICING_TABLE[model];
+export const MODEL_PRICING_TABLE: Readonly<Record<string, ModelPricingRates>> = {
+  ...LEGACY_MODEL_PRICING_TABLE,
+  ...ACTIVE_MODEL_PRICING_TABLE,
+};
+
+function findModelPricingInTable(
+  table: Readonly<Record<string, ModelPricingRates>>,
+  model: string,
+  normalized: string,
+): ModelPricingRates | null {
+  const exact = table[model];
   if (exact) {
     return exact;
   }
-  const normalized = model.toLowerCase();
-  for (const [key, rates] of Object.entries(MODEL_PRICING_TABLE)) {
+  for (const [key, rates] of Object.entries(table)) {
     if (normalized.includes(key.toLowerCase())) {
       return rates;
     }
   }
-  return DEFAULT_FALLBACK_PRICING;
+  return null;
+}
+
+export function lookupModelPricing(model: string): ModelPricingRates {
+  const normalized = model.toLowerCase();
+  return (
+    findModelPricingInTable(ACTIVE_MODEL_PRICING_TABLE, model, normalized) ??
+    findModelPricingInTable(LEGACY_MODEL_PRICING_TABLE, model, normalized) ??
+    DEFAULT_FALLBACK_PRICING
+  );
 }
 
 export function calculateCostMicroUsd(input: {
@@ -171,6 +296,9 @@ export function calculateCostMicroUsd(input: {
     Number.isFinite(input.reportedUsdCost) &&
     input.reportedUsdCost >= 0
   ) {
+    if (input.reportedUsdCost === 0) {
+      return 0;
+    }
     return Math.max(1, Math.round(input.reportedUsdCost * 1_000_000));
   }
   const rates = lookupModelPricing(input.model);

@@ -35,8 +35,8 @@ function buildOpenRouterHeaders(req: ProviderCallRequest): Record<string, string
   return {
     authorization: `Bearer ${req.apiKey}`,
     "content-type": "application/json",
-    "http-referer": req.appReferer ?? "https://bolt-vivari.cloud",
-    "x-title": req.appTitle ?? "Bolt Vivari Cloud",
+    "http-referer": req.appReferer ?? "https://vibecel.dev",
+    "x-title": req.appTitle ?? "vibecel",
   };
 }
 

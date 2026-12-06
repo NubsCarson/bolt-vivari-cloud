@@ -65,7 +65,7 @@ function resolveFastCandidates(config?: PlatformGatewayConfig): readonly FastEnh
       out.push({
         provider: "openrouter",
         apiKey,
-        model: primary ?? "google/gemini-2.5-flash",
+        model: primary ?? "google/gemini-3.1-flash-lite",
         ...(rest.length > 0 ? { fallbackModels: rest } : {}),
         ...(baseUrl ? { baseUrl } : {}),
       });

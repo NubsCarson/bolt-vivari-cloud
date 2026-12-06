@@ -12,7 +12,7 @@ import type {
 import { ApiHttpError, type PlatformApiClient, isQuotaExceededPayload } from "../api/client.ts";
 import { buildLocalFileTree } from "../vivari/bridge.ts";
 import { formatRecentTerminalTail } from "./studio-errors.ts";
-import { DEFAULT_REPAIR, DEFAULT_SNAPSHOT_HISTORY, type StoreKernel } from "./types.ts";
+import { DEFAULT_REPAIR, DEFAULT_SNAPSHOT_HISTORY, hasOpenRouterKey, isFreeOpenRouterAccount, type StoreKernel } from "./types.ts";
 
 function recordSnapshotSummary(kernel: StoreKernel, summary: WorkspaceSnapshotSummary): void {
   const cur = kernel.getState();
@@ -45,7 +45,8 @@ async function ensureWorkspaceForPrompt(
   forceStudio: boolean,
 ): Promise<Workspace> {
   const current = kernel.getState();
-  if (current.activeWorkspace && current.route.kind === "studio") {
+  if (current.activeWorkspace &&
+    (current.route.kind === "studio" || (!forceStudio && current.activeWorkspace.mode === "chat"))) {
     return current.activeWorkspace;
   }
   const workspace = await api.createWorkspace({
@@ -113,6 +114,7 @@ async function runAutoRepair(
       relevantFiles: snapshotPayload.files,
       attempt,
       previewUrl: kernel.getState().activePreviewUrl ?? undefined,
+      preferByokProvider: kernel.getState().byok.preferredProvider ?? undefined,
     })) {
       if (event.type === "repair_plan") {
         diagnosis = event.diagnosis;
@@ -184,7 +186,7 @@ function savePendingPrompt(prompt: string, forceStudio: boolean): void {
   try {
     window.sessionStorage.setItem(
       PENDING_PROMPT_STORAGE_KEY,
-      JSON.stringify({ prompt, forceStudio }),
+      JSON.stringify({ prompt, forceStudio, savedAt: Date.now() }),
     );
   } catch {
     return;
@@ -213,6 +215,13 @@ async function runPromptTurn(
       await kernel.startDemoMode();
     }
     if (!kernel.getState().auth.authenticated) {
+      return;
+    }
+
+    const current = kernel.getState();
+    if (isFreeOpenRouterAccount(current) && !hasOpenRouterKey(current)) {
+      savePendingPrompt(prompt, forceStudio);
+      kernel.setState({ openModal: "billing" });
       return;
     }
 
@@ -385,13 +394,23 @@ async function runPromptTurn(
       }
     }
   } catch (err) {
-    if (err instanceof ApiHttpError && err.status === 402 && isQuotaExceededPayload(err.payload)) {
+    if (err instanceof ApiHttpError && err.status === 402) {
+      if (isQuotaExceededPayload(err.payload)) {
+        kernel.setState({
+          busyChat: false,
+          streamingDraft: null,
+          quotaBlocked: err.payload,
+          openModal: "billing",
+          urgentAlert: err.payload.message,
+          viewState: kernel.getState().route.kind === "studio" ? "STUDIO_READY" : kernel.getState().viewState,
+        });
+        return;
+      }
       kernel.setState({
         busyChat: false,
         streamingDraft: null,
-        quotaBlocked: err.payload,
         openModal: "billing",
-        urgentAlert: err.payload.message,
+        urgentAlert: err.message,
         viewState: kernel.getState().route.kind === "studio" ? "STUDIO_READY" : kernel.getState().viewState,
       });
       return;
@@ -439,6 +458,12 @@ export function createChatAndRepairActions(api: PlatformApiClient, kernel: Store
         kernel.setState({ busyEnhance: false });
         return null;
       }
+      const current = kernel.getState();
+      if (isFreeOpenRouterAccount(current) && !hasOpenRouterKey(current)) {
+        kernel.setState({ busyEnhance: false, openModal: "billing" });
+        return null;
+      }
+
       const result = await api.enhancePrompt({
         prompt: clean,
         workspaceId: kernel.getState().activeWorkspace?.id,

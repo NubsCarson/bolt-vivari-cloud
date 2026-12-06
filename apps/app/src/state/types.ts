@@ -12,6 +12,7 @@ import type {
   DatabaseSummary,
   DeploymentStatus,
   EnhancePromptResponse,
+  GitHubPushWorkspaceResult,
   ImageAttachment,
   ModelLane,
   QuotaExceededPayload,
@@ -26,6 +27,7 @@ import type {
   VibeCloudProbeStatus,
   VivariFileNode,
   VivariPreviewState,
+  VivariSelectedElement,
   VivariTerminalChunk,
   Workspace,
   WorkspaceSnapshotDetailResponse,
@@ -78,9 +80,18 @@ export interface VibeCloudState {
   readonly backendError: string | null;
 }
 
+export interface GitHubDeployState {
+  readonly connected: boolean;
+  readonly accountLabel: string | null;
+  readonly busy: boolean;
+  readonly error: string | null;
+  readonly lastPush: GitHubPushWorkspaceResult | null;
+}
+
 export interface CloudDeployState {
   readonly connections: readonly CloudConnectionSummary[];
   readonly demoMode: boolean;
+  readonly github: GitHubDeployState;
   readonly vibecloud: VibeCloudState;
   readonly supabaseProjects: readonly DatabaseSummary[];
   readonly activeDbBinding: DatabaseBinding | null;
@@ -98,6 +109,15 @@ export interface ByokState {
   readonly byokAllowed: boolean;
   readonly preferredProvider: ByokProvider | null;
   readonly busy: boolean;
+}
+
+export function isFreeOpenRouterAccount({ auth, health }: Pick<PlatformSnapshot, "auth" | "health">): boolean {
+  return health?.freeOpenRouterByok === true && auth.authenticated && !auth.isDemo &&
+    (auth.billing?.tier ?? "free") === "free";
+}
+
+export function hasOpenRouterKey({ byok }: Pick<PlatformSnapshot, "byok">): boolean {
+  return byok.providers.some((entry) => entry.provider === "openrouter" && entry.connected);
 }
 
 export interface PlatformSnapshot {
@@ -125,6 +145,8 @@ export interface PlatformSnapshot {
   readonly terminal: readonly VivariTerminalChunk[];
   readonly previewState: VivariPreviewState | null;
   readonly activePreviewUrl: string | null;
+  readonly inspectorEnabled: boolean;
+  readonly selectedElement: VivariSelectedElement | null;
   readonly runtimeStatus: "idle" | "booting" | "ready" | "error";
   readonly snapshotHistory: SnapshotHistoryState;
   readonly autoRepair: AutoRepairState;
@@ -147,6 +169,7 @@ export interface StoreKernel {
   getStudioController(): VivariStudioController | null;
   startDemoMode(): Promise<void>;
   startGoogleAuth(mode: "signin" | "connect_context"): Promise<void>;
+  returnHome(): void;
   transitionToStudio(workspaceId: string, nextViewState: StudioViewState): void;
   applyEnvToWorkspace(env: Readonly<Record<string, string>>): Promise<void>;
 }
@@ -177,6 +200,9 @@ export interface PlatformStore {
   readonly clearAlert: () => void;
   readonly returnHome: () => void;
   readonly openWorkspace: (workspaceId: string) => Promise<void>;
+  readonly renameWorkspace: (workspaceId: string, title: string) => Promise<void>;
+  readonly duplicateWorkspace: (workspaceId: string) => Promise<void>;
+  readonly deleteWorkspace: (workspaceId: string) => Promise<void>;
   readonly launchSuggestion: (suggestion: BuildSuggestion) => Promise<void>;
   readonly sendPrompt: (
     prompt: string,
@@ -192,6 +218,8 @@ export interface PlatformStore {
   readonly saveEnvVars: (vars: Readonly<Record<string, string>>) => Promise<void>;
   readonly attachPreviewIframe: (frame: HTMLIFrameElement | null) => () => void;
   readonly reloadPreview: () => void;
+  readonly toggleInspectorMode: (enabled?: boolean) => void;
+  readonly clearSelectedElement: () => void;
   readonly exportWorkspaceZip: () => Promise<void>;
   readonly refreshBilling: () => Promise<void>;
   readonly checkoutSubscription: (tier: Exclude<SubscriptionTier, "free">) => Promise<void>;
@@ -211,6 +239,14 @@ export interface PlatformStore {
   readonly connectVercel: (token: string) => Promise<void>;
   readonly disconnectVercel: () => Promise<void>;
   readonly deployToVercel: (projectName: string) => Promise<void>;
+  readonly connectGitHub: (token: string) => Promise<void>;
+  readonly disconnectGitHub: () => Promise<void>;
+  readonly pushToGitHub: (input: {
+    readonly repoName: string;
+    readonly isPrivate?: boolean;
+    readonly description?: string;
+    readonly commitMessage?: string;
+  }) => Promise<void>;
   readonly refreshVibeCloud: () => Promise<void>;
   readonly connectVibeCloud: (input: {
     readonly apiUrl?: string;
@@ -275,9 +311,18 @@ export const DEFAULT_VIBECLOUD: VibeCloudState = {
   backendError: null,
 };
 
+export const DEFAULT_GITHUB: GitHubDeployState = {
+  connected: false,
+  accountLabel: null,
+  busy: false,
+  error: null,
+  lastPush: null,
+};
+
 export const DEFAULT_CLOUD: CloudDeployState = {
   connections: [],
   demoMode: true,
+  github: DEFAULT_GITHUB,
   vibecloud: DEFAULT_VIBECLOUD,
   supabaseProjects: [],
   activeDbBinding: null,

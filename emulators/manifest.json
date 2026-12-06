@@ -8,12 +8,11 @@
       "baseUrlEnv": "ANTHROPIC_BASE_URL",
       "docsUrl": "https://docs.anthropic.com/en/api/messages",
       "files": [
-        "emulators/http-helper.ts",
         "emulators/openrouter.ts"
       ],
       "status": "unverified",
-      "contractHash": "1c04170e9bf641b850ddb873e67a179a51228d64f074df199c71d26196dbd6b2",
-      "notes": "Stateful loopback Anthropic Messages API boundary emulator for direct BYOK and fallback routing."
+      "contractHash": "15ea52e82d0cea6825880310cc80440ff254414ce99708f8df6be914590ad7e",
+      "notes": "Vibestack createEmulatorServer Anthropic Messages API boundary emulator with namespace isolation, FaultArmory, and /__control/*."
     },
     {
       "service": "eliza",
@@ -22,12 +21,11 @@
       "baseUrlEnv": "ELIZA_CLOUD_BASE_URL",
       "docsUrl": "https://docs.elizaos.ai",
       "files": [
-        "emulators/eliza.ts",
-        "emulators/http-helper.ts"
+        "emulators/eliza.ts"
       ],
       "status": "unverified",
-      "contractHash": "57b26e0af178a73eda04672a6b96cbd01baa7e902df3f6e8fa169f3e9a37cf70",
-      "notes": "Phase 2B Eliza Cloud managed hosting & hosted autonomous agent boundary stub."
+      "contractHash": "69de025fc6235b5016dcc1a9d482a7e47c236bf123d68d5d5c10540023f05599",
+      "notes": "Vibestack createEmulatorServer Phase 2B Eliza Cloud boundary emulator with namespace isolation, FaultArmory, and /__control/*."
     },
     {
       "service": "gemini",
@@ -36,12 +34,24 @@
       "baseUrlEnv": "GEMINI_BASE_URL",
       "docsUrl": "https://ai.google.dev/api",
       "files": [
-        "emulators/http-helper.ts",
         "emulators/openrouter.ts"
       ],
       "status": "unverified",
-      "contractHash": "1c04170e9bf641b850ddb873e67a179a51228d64f074df199c71d26196dbd6b2",
-      "notes": "Stateful loopback Gemini LLM boundary emulator for direct BYOK and fallback routing."
+      "contractHash": "15ea52e82d0cea6825880310cc80440ff254414ce99708f8df6be914590ad7e",
+      "notes": "Vibestack createEmulatorServer Gemini generateContent boundary emulator with namespace isolation, FaultArmory, and /__control/*."
+    },
+    {
+      "service": "github",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "GITHUB_BASE_URL",
+      "docsUrl": "https://docs.github.com/en/rest",
+      "files": [
+        "emulators/github.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "c83aad049d5ca5960d6edf04ed245e7e8876d2232ef9e0a3f418b250191216b5",
+      "notes": "Vibestack createEmulatorServer GitHub REST API emulator (GET /user, POST /user/repos, GET /repos/:owner/:repo, GET/PUT /repos/:owner/:repo/contents/:path) with SHA conflict detection, namespace isolation, FaultArmory, and /__control/*."
     },
     {
       "service": "google",
@@ -63,12 +73,11 @@
       "baseUrlEnv": "OPENAI_BASE_URL",
       "docsUrl": "https://platform.openai.com/docs/api-reference/chat",
       "files": [
-        "emulators/http-helper.ts",
         "emulators/openrouter.ts"
       ],
       "status": "unverified",
-      "contractHash": "1c04170e9bf641b850ddb873e67a179a51228d64f074df199c71d26196dbd6b2",
-      "notes": "Stateful loopback OpenAI Chat Completions API boundary emulator for direct BYOK and fallback routing."
+      "contractHash": "15ea52e82d0cea6825880310cc80440ff254414ce99708f8df6be914590ad7e",
+      "notes": "Vibestack createEmulatorServer OpenAI Chat Completions (JSON + SSE) boundary emulator with namespace isolation, FaultArmory, and /__control/*."
     },
     {
       "service": "openrouter",
@@ -77,12 +86,11 @@
       "baseUrlEnv": "OPENROUTER_BASE_URL",
       "docsUrl": "https://openrouter.ai/docs/api-reference/overview",
       "files": [
-        "emulators/http-helper.ts",
         "emulators/openrouter.ts"
       ],
       "status": "unverified",
-      "contractHash": "1c04170e9bf641b850ddb873e67a179a51228d64f074df199c71d26196dbd6b2",
-      "notes": "Stateful loopback OpenRouter chat completions and models boundary emulator returning exact USD usage cost."
+      "contractHash": "15ea52e82d0cea6825880310cc80440ff254414ce99708f8df6be914590ad7e",
+      "notes": "Vibestack createEmulatorServer OpenRouter models and chat completions (JSON + SSE with exact USD usage cost) boundary emulator with namespace isolation, FaultArmory, and /__control/*."
     },
     {
       "service": "stripe",
@@ -91,12 +99,11 @@
       "baseUrlEnv": "STRIPE_BASE_URL",
       "docsUrl": "https://docs.stripe.com/api",
       "files": [
-        "emulators/http-helper.ts",
         "emulators/stripe.ts"
       ],
       "status": "unverified",
-      "contractHash": "44e6c8cac79fc2b6f9188bddedd3dd468ac39d1f5a0bbf62083ff6e940f776b6",
-      "notes": "Stateful loopback Stripe Checkout, Customer, and Billing Portal boundary emulator."
+      "contractHash": "b2ea40874ee5c9d2e1d4c44576e018a3eaed402cd5a0e8a5072c6fc881228876",
+      "notes": "Vibestack createEmulatorServer Stripe Customers, Checkout Sessions, Billing Portal, and Subscriptions boundary emulator with namespace isolation, FaultArmory, and /__control/*."
     },
     {
       "service": "supabase",
@@ -105,12 +112,11 @@
       "baseUrlEnv": "SUPABASE_BASE_URL",
       "docsUrl": "https://supabase.com/docs/reference/api/introduction",
       "files": [
-        "emulators/http-helper.ts",
         "emulators/supabase.ts"
       ],
       "status": "unverified",
-      "contractHash": "30d2bfd0de968f6db23c59ab722bcb654747ff9541057f4bd2a74c0c08191ddb",
-      "notes": "Stateful loopback Supabase Management API v1 emulator (organizations, projects, api-keys, SQL query + _vivari_migrations hash tracking)."
+      "contractHash": "0ca342c9e61782ca8cf20d52298a32bfa4296a2883144d6b35a4561b1f760b90",
+      "notes": "Vibestack createEmulatorServer Supabase Management API v1 emulator (organizations, projects, api-keys, SQL query + _vivari_migrations hash tracking) with namespace isolation, FaultArmory, and /__control/*."
     },
     {
       "service": "vercel",
@@ -119,18 +125,21 @@
       "baseUrlEnv": "VERCEL_BASE_URL",
       "docsUrl": "https://vercel.com/docs/rest-api/endpoints/deployments",
       "files": [
-        "emulators/http-helper.ts",
         "emulators/vercel.ts"
       ],
       "status": "unverified",
-      "contractHash": "5ff9ab3a8a3be6948833c94c037b2c0d214131fb82a1e667c12459354cd4051b",
-      "notes": "Stateful loopback Vercel REST API v13 emulator (user token check, deployment creation, QUEUED -> BUILDING -> READY polling, v3 build events)."
+      "contractHash": "5ca45f1a68ea5479eefd5bad16542df7a077fe9453b6f96796201d51c9a4e190",
+      "notes": "Vibestack createEmulatorServer Vercel REST API v13 emulator (user token check, deployment creation, QUEUED -> BUILDING -> READY polling, v3 build events) with namespace isolation, FaultArmory, and /__control/*."
     }
   ],
   "ignoreHosts": [
+    "*.vibecel.dev",
+    "*.yourdomain.com",
     "bolt-vivari.cloud",
     "github.com",
-    "raw.githubusercontent.com"
+    "raw.githubusercontent.com",
+    "vibecel.dev",
+    "yourdomain.com"
   ],
   "ignoreDirs": [
     "emulators"

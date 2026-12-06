@@ -1,4 +1,9 @@
-import type { VivariPreviewBridgeMessage, VivariPreviewCheckResult, VivariPreviewState } from "@repo/contracts";
+import type {
+  VivariPreviewBridgeMessage,
+  VivariPreviewCheckResult,
+  VivariPreviewState,
+  VivariSelectedElement,
+} from "@repo/contracts";
 import { VIVARI_PREVIEW_BRIDGE_HOST, VIVARI_PREVIEW_CHECK_TIMEOUT_MS } from "./constants.ts";
 
 export interface PreviewOriginOptions {
@@ -120,12 +125,45 @@ export function parsePreviewBridgeMessage(data: unknown): VivariPreviewBridgeMes
   if (type === "BOLT_PREVIEW_THEME" && (record.theme === "light" || record.theme === "dark")) {
     return { type, theme: record.theme };
   }
+  if (type === "BOLT_INSPECTOR_MODE" && typeof record.enabled === "boolean") {
+    return { type, enabled: record.enabled };
+  }
+  if (type === "BOLT_INSPECTOR_CANCELLED") {
+    return { type };
+  }
+  if (type === "BOLT_ELEMENT_SELECTED") {
+    const element = parseSelectedElement(record.element);
+    if (!element) return null;
+    return { type, element };
+  }
   if (type === "BOLT_PREVIEW_CHECK_RESULT" && typeof record.requestId === "string") {
     const result = parsePreviewCheckResult(record.result);
     if (!result) return null;
     return { type, requestId: record.requestId, result };
   }
   return null;
+}
+
+function parseSelectedElement(raw: unknown): VivariSelectedElement | null {
+  if (typeof raw !== "object" || raw === null) {
+    return null;
+  }
+  const candidate = raw as Record<string, unknown>;
+  if (
+    typeof candidate.tagName !== "string" ||
+    typeof candidate.selector !== "string"
+  ) {
+    return null;
+  }
+  return {
+    tagName: candidate.tagName.slice(0, 48),
+    id: typeof candidate.id === "string" ? candidate.id.slice(0, 80) : "",
+    className: typeof candidate.className === "string" ? candidate.className.slice(0, 160) : "",
+    selector: candidate.selector.slice(0, 200),
+    textSnippet: typeof candidate.textSnippet === "string" ? candidate.textSnippet.slice(0, 160) : "",
+    outerHtmlSnippet:
+      typeof candidate.outerHtmlSnippet === "string" ? candidate.outerHtmlSnippet.slice(0, 320) : "",
+  };
 }
 
 function parsePreviewCheckResult(raw: unknown): VivariPreviewCheckResult | null {
@@ -175,6 +213,17 @@ export function sendPreviewTheme(
   if (!targetWindow) return;
   const origin = normalizeOrigin(expectedPreviewOrigin);
   targetWindow.postMessage({ type: "BOLT_PREVIEW_THEME", theme }, origin);
+}
+
+export function sendInspectorMode(
+  frame: HTMLIFrameElement | null,
+  expectedPreviewOrigin: string,
+  enabled: boolean,
+): void {
+  const targetWindow = frame?.contentWindow;
+  if (!targetWindow) return;
+  const origin = normalizeOrigin(expectedPreviewOrigin);
+  targetWindow.postMessage({ type: "BOLT_INSPECTOR_MODE", enabled }, origin);
 }
 
 export function probePreviewIframe(options: ProbeIframeOptions): Promise<VivariPreviewCheckResult> {

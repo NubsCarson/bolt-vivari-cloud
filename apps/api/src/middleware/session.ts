@@ -33,8 +33,12 @@ export function parseCookies(cookieHeader: string | null): Readonly<Record<strin
     }
     const key = part.slice(0, idx).trim();
     const val = part.slice(idx + 1).trim();
-    if (key.length > 0) {
-      out[key] = decodeURIComponent(val);
+    if (key.length > 0 && key !== "__proto__" && key !== "constructor" && key !== "prototype") {
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
     }
   }
   return out;

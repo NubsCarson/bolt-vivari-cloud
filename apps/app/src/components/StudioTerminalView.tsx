@@ -172,6 +172,8 @@ export function StudioTerminalView({
             $
           </span>
           <Input
+            id="studio-terminal-command"
+            name="terminalCommand"
             aria-label="Run terminal command"
             placeholder="Run command (e.g. npm run build, npm install)..."
             value={command}

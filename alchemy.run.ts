@@ -38,6 +38,9 @@ const workerEntry = path.resolve(import.meta.dirname, "apps/api/src/worker.ts");
 const FORWARDED_ENV_KEYS = [
   "APP_BASE_URL",
   "ALLOW_DEMO_MODE",
+  "ALLOW_BYOK_INFERENCE",
+  "FREE_OPENROUTER_BYOK",
+  "MANAGED_PROVISIONING_ENABLED",
   "MASTER_ENCRYPTION_KEY",
   "GOOGLE_CLIENT_ID",
   "GOOGLE_CLIENT_SECRET",
@@ -65,8 +68,16 @@ function forwardedWorkerEnv(isProduction = false): Record<string, string> {
       out[key] = value;
     }
   }
-  if (isProduction && out.ALLOW_DEMO_MODE?.trim().toLowerCase() !== "true") {
-    out.ALLOW_DEMO_MODE = "false";
+  if (isProduction) {
+    if (out.ALLOW_DEMO_MODE?.trim().toLowerCase() !== "true") {
+      out.ALLOW_DEMO_MODE = "false";
+    }
+    if (out.ALLOW_BYOK_INFERENCE?.trim().toLowerCase() !== "true") {
+      out.ALLOW_BYOK_INFERENCE = "false";
+    }
+    if (out.MANAGED_PROVISIONING_ENABLED?.trim().toLowerCase() !== "true") {
+      out.MANAGED_PROVISIONING_ENABLED = "false";
+    }
   }
   return out;
 }

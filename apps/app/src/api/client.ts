@@ -16,6 +16,7 @@ import type {
   DeploymentEvent,
   EnhancePromptRequest,
   EnhancePromptResponse,
+  GitHubPushWorkspaceResult,
   ProvisionDatabaseOptions,
   QuotaExceededPayload,
   RepairTurnRequest,
@@ -37,9 +38,30 @@ import type {
   WorkspaceSseEvent,
 } from "@repo/contracts";
 
+export interface GitHubProviderStatusSummary {
+  readonly connected: boolean;
+  readonly mode?: "live" | "disconnected";
+  readonly accountLabel: string | null;
+  readonly login?: string | null;
+  readonly htmlUrl?: string | null;
+}
+
 export interface CloudStatusResponse {
   readonly connections: readonly CloudConnectionSummary[];
   readonly demoMode: boolean;
+  readonly providers?: {
+    readonly github?: GitHubProviderStatusSummary;
+  };
+}
+
+export interface GitHubPushInput {
+  readonly workspaceId: string;
+  readonly repoName: string;
+  readonly isPrivate?: boolean;
+  readonly description?: string;
+  readonly commitMessage?: string;
+  readonly branch?: string;
+  readonly files?: Readonly<Record<string, string>>;
 }
 
 export interface VibeCloudStatusResponse {
@@ -108,6 +130,10 @@ export interface ApiHealthResponse {
   readonly ok: boolean;
   readonly demoMode?: boolean;
   readonly allowDemoMode?: boolean;
+  readonly paidOnlyLaunch?: boolean;
+  readonly byokEnabled?: boolean;
+  readonly freeOpenRouterByok?: boolean;
+  readonly managedProvisioningEnabled?: boolean;
   readonly providers?: {
     readonly openrouter?: boolean;
     readonly anthropic?: boolean;
@@ -160,6 +186,8 @@ export interface PlatformApiClient {
   listWorkspaces(): Promise<readonly Workspace[]>;
   createWorkspace(input: CreateWorkspaceInput): Promise<Workspace>;
   getWorkspace(id: string): Promise<WorkspaceDetailResponse>;
+  renameWorkspace?(id: string, title: string): Promise<Workspace>;
+  duplicateWorkspace?(id: string, title?: string): Promise<Workspace>;
   deleteWorkspace(id: string): Promise<void>;
   saveSnapshot(id: string, payload: WorkspaceSnapshotPayload): Promise<WorkspaceSnapshot>;
   getLatestSnapshot(id: string): Promise<WorkspaceSnapshotPayload | null>;
@@ -203,6 +231,9 @@ export interface PlatformApiClient {
     readonly env: Readonly<Record<string, string>>;
   }): Promise<DeployWorkspaceResult>;
   streamVercelDeployment(deployId: string, signal?: AbortSignal): AsyncIterable<DeploymentEvent>;
+  connectGitHub?(token: string, accountLabel?: string): Promise<CloudConnectionSummary>;
+  disconnectGitHub?(): Promise<void>;
+  pushToGitHub?(input: GitHubPushInput): Promise<GitHubPushWorkspaceResult>;
   getVibeCloudStatus?(): Promise<VibeCloudStatusResponse>;
   connectVibeCloud?(input: VibeCloudConnectInput): Promise<VibeCloudConnectResponse>;
   disconnectVibeCloud?(): Promise<void>;
@@ -393,6 +424,51 @@ function createVibeCloudApiMethods(fetchFn: typeof fetch) {
         fetchFn,
         `/api/cloud/vibecloud/backend/overview?workspaceId=${encodeURIComponent(workspaceId)}`,
       ),
+  };
+}
+
+function createWorkspaceAndGitHubApiMethods(fetchFn: typeof fetch) {
+  return {
+    renameWorkspace: async (id: string, title: string): Promise<Workspace> => {
+      const data = await requestJson<Workspace | { readonly workspace: Workspace }>(
+        fetchFn,
+        `/api/workspaces/${encodeURIComponent(id)}`,
+        { method: "PATCH", body: JSON.stringify({ title }) },
+      );
+      return "workspace" in data ? data.workspace : data;
+    },
+    duplicateWorkspace: async (id: string, title?: string): Promise<Workspace> => {
+      const data = await requestJson<Workspace | { readonly workspace: Workspace }>(
+        fetchFn,
+        `/api/workspaces/${encodeURIComponent(id)}/duplicate`,
+        { method: "POST", body: JSON.stringify(title ? { title } : {}) },
+      );
+      return "workspace" in data ? data.workspace : data;
+    },
+    connectGitHub: async (token: string, accountLabel?: string): Promise<CloudConnectionSummary> => {
+      const data = await requestJson<
+        CloudConnectionSummary | { readonly connection: CloudConnectionSummary }
+      >(fetchFn, "/api/cloud/github/connect", {
+        method: "POST",
+        body: JSON.stringify({ token, ...(accountLabel ? { accountLabel } : {}) }),
+      });
+      return "connection" in data ? data.connection : data;
+    },
+    disconnectGitHub: (): Promise<void> =>
+      requestJson<void>(fetchFn, "/api/cloud/github/disconnect", { method: "POST" }),
+    pushToGitHub: (input: GitHubPushInput): Promise<GitHubPushWorkspaceResult> =>
+      requestJson<GitHubPushWorkspaceResult>(fetchFn, "/api/cloud/github/push", {
+        method: "POST",
+        body: JSON.stringify({
+          workspaceId: input.workspaceId,
+          repoName: input.repoName,
+          ...(input.isPrivate !== undefined ? { private: input.isPrivate } : {}),
+          ...(input.description !== undefined ? { description: input.description } : {}),
+          ...(input.commitMessage !== undefined ? { commitMessage: input.commitMessage } : {}),
+          ...(input.branch !== undefined ? { branch: input.branch } : {}),
+          ...(input.files ? { files: input.files } : {}),
+        }),
+      }),
   };
 }
 
@@ -591,5 +667,6 @@ export function createPlatformApiClient(fetchFn: typeof fetch = fetch): Platform
         { method: "GET", signal },
       ),
     ...createVibeCloudApiMethods(fetchFn),
+    ...createWorkspaceAndGitHubApiMethods(fetchFn),
   };
 }

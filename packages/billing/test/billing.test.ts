@@ -12,6 +12,8 @@ import {
   calculateSettledCredits,
   createBillingService,
   DEFAULT_HOLD_TTL_MS,
+  isPaidEntitlementActive,
+  LANE_RESERVATION_FLOOR_CREDITS,
   listTierDefinitions,
   listTopUpPacks,
   type StripeClientLike,
@@ -49,16 +51,23 @@ describe("@repo/billing", () => {
   test("catalog economics and Shaw spec/billing/prices.md 20% floor-cent math match plan definitions", () => {
     const plans = listTierDefinitions();
     expect(plans.map((plan) => [plan.tier, plan.priceMonthlyUsdCents, plan.monthlyCredits])).toEqual([
-      ["free", 0, 150],
+      ["free", 0, 0],
       ["pro", 2000, 2000],
       ["scale", 6000, 6000],
     ]);
+    expect(plans[0].includedUsageCents).toBe(0);
+    expect(plans[0].allowByok).toBe(false);
     expect(plans[0].dailyFrontierBuildCap).toBe(3);
     expect(plans[0].maxWorkspaces).toBe(3);
     expect(plans[1].allowTopUps).toBe(true);
     expect(plans[2].allowByok).toBe(true);
     expect(plans[2].allowCustomDomains).toBe(true);
     expect(plans[2].allowedLanes).toContain("reasoning");
+    expect(LANE_RESERVATION_FLOOR_CREDITS).toEqual({
+      fast: 5,
+      frontier_code: 40,
+      reasoning: 75,
+    });
 
     const packs = listTopUpPacks();
     expect(packs.map((pack) => [pack.id, pack.credits, pack.priceUsdCents])).toEqual([
@@ -115,7 +124,7 @@ describe("@repo/billing", () => {
     const db = createNodeSqliteDbStore(":memory:");
     let currentTime = Date.UTC(2026, 11, 5, 10, 0, 0);
     try {
-      createTestUser(db, "usr_free", "free@example.com");
+      createTestUser(db, "usr_free", "free@example.com", true);
       const billing = createBillingService(db, { now: () => currentTime });
 
       const deniedReasoning = billing.reserveHold("usr_free", "ws_1", "reasoning");
@@ -139,10 +148,10 @@ describe("@repo/billing", () => {
       }
 
       const summaryAfterThree = billing.getBillingSummary("usr_free");
-      expect(summaryAfterThree.reservedCredits).toBe(45);
-      expect(summaryAfterThree.totalAvailable).toBe(105);
+      expect(summaryAfterThree.reservedCredits).toBe(120);
+      expect(summaryAfterThree.totalAvailable).toBe(30);
 
-      const bigHold = billing.reserveHold("usr_free", "ws_1", "fast", { reservedCredits: 100 });
+      const bigHold = billing.reserveHold("usr_free", "ws_1", "fast", { reservedCredits: 25 });
       expect(bigHold.ok).toBe(true);
       const overspendHold = billing.reserveHold("usr_free", "ws_1", "fast", { reservedCredits: 10 });
       expect(overspendHold.ok).toBe(false);
@@ -268,7 +277,7 @@ describe("@repo/billing", () => {
     const db = createNodeSqliteDbStore(":memory:");
     const currentTime = Date.UTC(2026, 11, 5, 12, 0, 0);
     try {
-      createTestUser(db, "usr_abort", "abort@example.com");
+      createTestUser(db, "usr_abort", "abort@example.com", true);
       const billing = createBillingService(db, { now: () => currentTime });
 
       const hold = billing.reserveHold("usr_abort", "ws_abort", "frontier_code");
@@ -276,14 +285,14 @@ describe("@repo/billing", () => {
       if (!hold.ok) {
         return;
       }
-      expect(billing.getBillingSummary("usr_abort").reservedCredits).toBe(15);
-      expect(billing.getBillingSummary("usr_abort").totalAvailable).toBe(135);
+      expect(billing.getBillingSummary("usr_abort").reservedCredits).toBe(40);
+      expect(billing.getBillingSummary("usr_abort").totalAvailable).toBe(110);
 
       const release = billing.releaseHold(hold.holdId);
       expect(release).toEqual({
         released: true,
         holdId: hold.holdId,
-        releasedCredits: 15,
+        releasedCredits: 40,
       });
 
       const secondRelease = billing.releaseHold(hold.holdId);
@@ -343,6 +352,7 @@ describe("@repo/billing", () => {
             id: "cs_test_1",
             object: "checkout.session",
             mode: "subscription",
+            payment_status: "paid",
             customer: "cus_live_1",
             subscription: "sub_live_1",
             client_reference_id: "usr_stripe",
@@ -380,6 +390,7 @@ describe("@repo/billing", () => {
             id: "cs_test_topup_1",
             object: "checkout.session",
             mode: "payment",
+            payment_status: "paid",
             customer: "cus_live_1",
             subscription: null,
             client_reference_id: "usr_stripe",
@@ -410,6 +421,7 @@ describe("@repo/billing", () => {
           object: {
             id: "in_live_2",
             object: "invoice",
+            status: "paid",
             billing_reason: "subscription_cycle",
             customer: "cus_live_1",
             period_start: renewalStartSec,
@@ -467,10 +479,45 @@ describe("@repo/billing", () => {
       expect((await billing.handleStripeWebhook(signStripeEvent(subUpdatedEvent))).handled).toBe(true);
       const afterScale = billing.getBillingSummary("usr_stripe");
       expect(afterScale.tier).toBe("scale");
-      expect(afterScale.monthlyRemaining).toBe(6000);
+      expect(afterScale.monthlyRemaining).toBe(2000);
       expect(afterScale.topupRemaining).toBe(5000);
       expect(afterScale.subscription.seatCount).toBe(3);
       expect(afterScale.subscription.cancelAtPeriodEnd).toBe(true);
+
+      const scaleInvoicePaidEvent = {
+        id: "evt_invoice_paid_scale_3",
+        object: "event",
+        type: "invoice.paid",
+        data: {
+          object: {
+            id: "in_live_scale_3",
+            object: "invoice",
+            status: "paid",
+            billing_reason: "subscription_update",
+            customer: "cus_live_1",
+            period_start: renewalStartSec,
+            period_end: renewalEndSec,
+            parent: {
+              type: "subscription_details",
+              quote_details: null,
+              subscription_details: {
+                subscription: "sub_live_1",
+                metadata: { userId: "usr_stripe", tier: "scale" },
+              },
+            },
+            lines: {
+              data: [
+                {
+                  period: { start: renewalStartSec, end: renewalEndSec },
+                  pricing: { price_details: { price: "price_scale_live" } },
+                },
+              ],
+            },
+          },
+        },
+      };
+      expect((await billing.handleStripeWebhook(signStripeEvent(scaleInvoicePaidEvent))).handled).toBe(true);
+      expect(billing.getBillingSummary("usr_stripe").monthlyRemaining).toBe(6000);
 
       const reasoningHold = billing.reserveHold("usr_stripe", "ws_live", "reasoning");
       expect(reasoningHold.ok).toBe(true);
@@ -499,8 +546,10 @@ describe("@repo/billing", () => {
       const afterCancel = billing.getBillingSummary("usr_stripe");
       expect(afterCancel.tier).toBe("free");
       expect(afterCancel.status).toBe("canceled");
-      expect(afterCancel.monthlyRemaining).toBe(150);
+      expect(afterCancel.monthlyRemaining).toBe(0);
       expect(afterCancel.topupRemaining).toBe(5000);
+      expect(afterCancel.totalAvailable).toBe(0);
+      expect(afterCancel.summary.paidEntitlementActive).toBe(false);
       expect(afterCancel.subscription.stripeSubscriptionId).toBeNull();
     } finally {
       db.close();
@@ -645,14 +694,13 @@ describe("@repo/billing", () => {
       });
       expect(createdPortals[0]?.customer).toBe("cus_created_99");
 
-      const freeHold = liveBilling.reserveHold("usr_live", "ws_rollover", "fast");
-      expect(freeHold.ok).toBe(true);
-      if (freeHold.ok) {
-        liveBilling.settleHold(freeHold.holdId, { exactCostMicroUsd: 50_000 });
-      }
-      expect(liveBilling.getBillingSummary("usr_live").monthlyRemaining).toBe(144);
+      expect(liveBilling.getBillingSummary("usr_live").monthlyRemaining).toBe(0);
+      expect(liveBilling.getBillingSummary("usr_live").summary.paidEntitlementActive).toBe(false);
+      expect(() => liveBilling.reserveHold("usr_live", "ws_rollover", "fast")).toThrowError(
+        BillingError,
+      );
       currentTime += BILLING_PERIOD_MS + 1;
-      expect(liveBilling.getBillingSummary("usr_live").monthlyRemaining).toBe(150);
+      expect(liveBilling.getBillingSummary("usr_live").monthlyRemaining).toBe(0);
     } finally {
       db.close();
     }
@@ -820,6 +868,7 @@ describe("@repo/billing", () => {
             id: "cs_workerd_sub_1",
             object: "checkout.session",
             mode: "subscription",
+            payment_status: "paid",
             customer: "cus_workerd_1",
             subscription: "sub_workerd_1",
             client_reference_id: "usr_workerd",
@@ -851,6 +900,680 @@ describe("@repo/billing", () => {
       expect(summary.tier).toBe("pro");
       expect(summary.monthlyRemaining).toBe(2000);
       expect(summary.subscription.stripeCustomerId).toBe("cus_workerd_1");
+    } finally {
+      db.close();
+    }
+  });
+
+  test("preserves concurrent-hold headroom on settlement, guards non-finite inputs, handles invoice.payment_failed/unpaid topups, and reports already_settled for BYOK", async () => {
+    const db = createNodeSqliteDbStore(":memory:");
+    const currentTime = Date.UTC(2026, 11, 5, 17, 0, 0);
+    try {
+      createTestUser(db, "usr_hardened", "hardened@example.com");
+      const billing = createBillingService(db, {
+        now: () => currentTime,
+        webhookSigningKey: TEST_WEBHOOK_SIGNING_KEY,
+        prices: {
+          proMonthly: "price_pro_live",
+          scaleMonthly: "price_scale_live",
+          topup1000: "price_topup_1000",
+          topup2500: "price_topup_2500",
+          topup10000: "price_topup_10000",
+        },
+      });
+
+      const initialPaidSub = {
+        id: "evt_hardened_sub_paid",
+        object: "event",
+        type: "checkout.session.completed",
+        data: {
+          object: {
+            id: "cs_hardened_sub_1",
+            object: "checkout.session",
+            mode: "subscription",
+            payment_status: "paid",
+            customer: "cus_hardened_1",
+            subscription: "sub_hardened_1",
+            client_reference_id: "usr_hardened",
+            metadata: { userId: "usr_hardened", kind: "subscription", targetId: "pro" },
+          },
+        },
+      };
+      expect((await billing.handleStripeWebhook(signStripeEvent(initialPaidSub))).handled).toBe(true);
+      db.run(`UPDATE credit_balances SET monthly_allowance = 150, monthly_used = 0 WHERE user_id = ?`, [
+        "usr_hardened",
+      ]);
+
+      const h1 = billing.reserveHold("usr_hardened", "ws_1", "frontier_code", { reservedCredits: 15 });
+      const h2 = billing.reserveHold("usr_hardened", "ws_1", "frontier_code", { reservedCredits: 15 });
+      expect(h1.ok && h2.ok).toBe(true);
+      if (!h1.ok || !h2.ok) {
+        return;
+      }
+
+      const strictRejected = billing.settleHold(h1.holdId, {
+        exactCostMicroUsd: 1_450_000,
+        marginMultiplier: 1,
+        strictCapacity: true,
+      });
+      expect(strictRejected.settled).toBe(false);
+      expect(strictRejected.creditsCharged).toBe(0);
+      expect(strictRejected.summary.monthlyRemaining).toBe(150);
+      expect(strictRejected.summary.activeHoldsCredits).toBe(30);
+
+      const cappedSettled = billing.settleHold(h1.holdId, {
+        exactCostMicroUsd: 1_450_000,
+        marginMultiplier: 1,
+      });
+      expect(cappedSettled.settled).toBe(true);
+      expect(cappedSettled.creditsCharged).toBe(135);
+      expect(cappedSettled.uncollectedCredits).toBe(10);
+      expect(cappedSettled.summary.monthlyRemaining).toBe(15);
+      expect(cappedSettled.summary.activeHoldsCredits).toBe(15);
+      expect(cappedSettled.summary.activeHoldsCredits).toBeLessThanOrEqual(
+        cappedSettled.summary.monthlyRemaining + cappedSettled.summary.topupRemaining,
+      );
+
+      billing.releaseHold(h2.holdId);
+
+      expect(() => billing.setMonthlySpendCap("usr_hardened", Number.NaN)).toThrow(RangeError);
+      expect(() => billing.setMonthlySpendCap("usr_hardened", Number.POSITIVE_INFINITY)).toThrow(
+        RangeError,
+      );
+      expect(() => billing.setMonthlySpendCap("usr_hardened", -50)).toThrow(RangeError);
+      expect(() =>
+        billing.grantTopUpCredits({
+          userId: "usr_hardened",
+          credits: Number.NaN,
+          idempotencyKey: "bad-nan",
+        }),
+      ).toThrow(RangeError);
+      expect(() =>
+        billing.grantTopUpCredits({
+          userId: "usr_hardened",
+          credits: -10,
+          idempotencyKey: "bad-neg",
+        }),
+      ).toThrow(RangeError);
+      expect(() =>
+        billing.reserveHold("usr_hardened", "ws_1", "fast", { reservedCredits: Number.NaN }),
+      ).toThrow(RangeError);
+      expect(() =>
+        billing.reserveHold("usr_hardened", "ws_1", "fast", { reservedCredits: 0 }),
+      ).toThrow(RangeError);
+
+      const subCreatedEvent = {
+        id: "evt_sub_created_1",
+        object: "event",
+        type: "customer.subscription.created",
+        data: {
+          object: {
+            id: "sub_hardened_1",
+            object: "subscription",
+            customer: "cus_hardened_1",
+            status: "active",
+            cancel_at_period_end: false,
+            start_date: Math.floor(currentTime / 1000),
+            metadata: { userId: "usr_hardened", tier: "scale" },
+            items: {
+              data: [
+                {
+                  quantity: 1,
+                  current_period_start: Math.floor(currentTime / 1000),
+                  current_period_end: Math.floor((currentTime + BILLING_PERIOD_MS) / 1000),
+                  price: { id: "price_scale_live" },
+                },
+              ],
+            },
+          },
+        },
+      };
+      expect((await billing.handleStripeWebhook(signStripeEvent(subCreatedEvent))).handled).toBe(true);
+      expect(billing.getBillingSummary("usr_hardened").tier).toBe("scale");
+      expect(billing.getBillingSummary("usr_hardened").monthlyRemaining).toBe(15);
+
+      const unpaidTopupEvent = {
+        id: "evt_topup_unpaid_1",
+        object: "event",
+        type: "checkout.session.completed",
+        data: {
+          object: {
+            id: "cs_topup_shared_1",
+            object: "checkout.session",
+            mode: "payment",
+            payment_status: "unpaid",
+            customer: "cus_hardened_1",
+            client_reference_id: "usr_hardened",
+            metadata: { userId: "usr_hardened", kind: "topup", targetId: "pack_1000" },
+          },
+        },
+      };
+      expect((await billing.handleStripeWebhook(signStripeEvent(unpaidTopupEvent))).handled).toBe(false);
+      expect(billing.getBillingSummary("usr_hardened").topupRemaining).toBe(0);
+
+      const paidTopupEventA = {
+        id: "evt_topup_paid_a",
+        object: "event",
+        type: "checkout.session.completed",
+        data: {
+          object: {
+            id: "cs_topup_shared_1",
+            object: "checkout.session",
+            mode: "payment",
+            payment_status: "paid",
+            customer: "cus_hardened_1",
+            client_reference_id: "usr_hardened",
+            metadata: { userId: "usr_hardened", kind: "topup", targetId: "pack_1000" },
+          },
+        },
+      };
+      const paidTopupEventB = {
+        ...paidTopupEventA,
+        id: "evt_topup_paid_b",
+      };
+      expect((await billing.handleStripeWebhook(signStripeEvent(paidTopupEventA))).handled).toBe(true);
+      expect((await billing.handleStripeWebhook(signStripeEvent(paidTopupEventB))).handled).toBe(true);
+      expect(billing.getBillingSummary("usr_hardened").topupRemaining).toBe(1000);
+
+      const byokHold = billing.reserveHold("usr_hardened", "ws_1", "reasoning", {
+        meter: "OwnInference",
+      });
+      expect(byokHold.ok).toBe(true);
+      if (byokHold.ok) {
+        billing.settleHold(byokHold.holdId, {
+          exactCostMicroUsd: 0,
+          provider: "anthropic",
+          meter: "OwnInference",
+        });
+        const lateRelease = billing.releaseHold(byokHold.holdId);
+        expect(lateRelease).toEqual({
+          released: false,
+          holdId: byokHold.holdId,
+          releasedCredits: 0,
+          reason: "already_settled",
+        });
+      }
+
+      const paymentFailedEvent = {
+        id: "evt_invoice_failed_1",
+        object: "event",
+        type: "invoice.payment_failed",
+        data: {
+          object: {
+            id: "in_failed_1",
+            object: "invoice",
+            customer: "cus_hardened_1",
+            parent: {
+              type: "subscription_details",
+              subscription_details: {
+                subscription: "sub_hardened_1",
+                metadata: { userId: "usr_hardened" },
+              },
+            },
+          },
+        },
+      };
+      expect((await billing.handleStripeWebhook(signStripeEvent(paymentFailedEvent))).handled).toBe(true);
+      const afterFailed = billing.getBillingSummary("usr_hardened");
+      expect(afterFailed.status).toBe("past_due");
+      expect(afterFailed.topupRemaining).toBe(1000);
+      expect(afterFailed.totalAvailable).toBe(0);
+      expect(afterFailed.summary.paidEntitlementActive).toBe(false);
+
+      expect(() => billing.reserveHold("usr_hardened", "ws_1", "fast")).toThrowError(
+        expect.objectContaining({ code: "PAID_PLAN_REQUIRED", statusCode: 402 }),
+      );
+    } finally {
+      db.close();
+    }
+  });
+
+  test("enforces paid-only entitlement: disqualifies legacy free $1.50 grants, blocks unpaid/incomplete/trialing webhooks, fails closed without Stripe, and settles idempotently", async () => {
+    const db = createNodeSqliteDbStore(":memory:");
+    let currentTime = Date.UTC(2026, 11, 5, 18, 0, 0);
+    try {
+      const repos = createDbRepositories(db);
+      createTestUser(db, "usr_legacy_free", "legacy@example.com", false);
+      const savedWs = repos.workspaces.create({
+        userId: "usr_legacy_free",
+        title: "Saved Legacy Project",
+        mode: "studio",
+      });
+      db.run(
+        `INSERT INTO subscriptions (
+          id, user_id, tier, status, stripe_customer_id, stripe_subscription_id,
+          seat_count, period_start, period_end, cancel_at_period_end
+        ) VALUES ('sub_legacy', 'usr_legacy_free', 'free', 'active', NULL, NULL, 1, ?, ?, 0)`,
+        [currentTime, currentTime + BILLING_PERIOD_MS],
+      );
+      db.run(
+        `INSERT INTO credit_balances (
+          user_id, monthly_allowance, monthly_used, topup_remaining, reset_at, updated_at
+        ) VALUES ('usr_legacy_free', 150, 0, 0, ?, ?)`,
+        [currentTime + BILLING_PERIOD_MS, currentTime],
+      );
+
+      const billing = createBillingService(db, {
+        now: () => currentTime,
+        webhookSigningKey: TEST_WEBHOOK_SIGNING_KEY,
+        prices: {
+          proMonthly: "price_pro_live",
+          scaleMonthly: "price_scale_live",
+          topup1000: "price_topup_1000",
+        },
+      });
+
+      expect(isPaidEntitlementActive(db, "usr_legacy_free")).toBe(false);
+      expect(billing.isPaidEntitlementActive("usr_legacy_free")).toBe(false);
+
+      const legacySummary = billing.getBillingSummary("usr_legacy_free");
+      expect(legacySummary.tier).toBe("free");
+      expect(legacySummary.monthlyRemaining).toBe(0);
+      expect(legacySummary.totalAvailable).toBe(0);
+      expect(legacySummary.summary.monthlyAllowance).toBe(0);
+      expect(legacySummary.summary.availableBalanceCents).toBe(0);
+      expect(legacySummary.summary.paidEntitlementActive).toBe(false);
+
+      expect(() => billing.reserveHold("usr_legacy_free", savedWs.id, "fast")).toThrowError(
+        expect.objectContaining({ code: "PAID_PLAN_REQUIRED", statusCode: 402 }),
+      );
+      expect(() =>
+        billing.reserveHold("usr_legacy_free", savedWs.id, "frontier_code", {
+          meter: "OwnInference",
+        }),
+      ).toThrowError(expect.objectContaining({ code: "PAID_PLAN_REQUIRED", statusCode: 402 }));
+      expect(() =>
+        billing.reserveHold("usr_legacy_free", savedWs.id, "frontier_code", {
+          meter: "OwnInference",
+          allowFreeOwnInference: false,
+        }),
+      ).toThrowError(expect.objectContaining({ code: "PAID_PLAN_REQUIRED", statusCode: 402 }));
+      expect(() =>
+        billing.reserveHold("usr_legacy_free", savedWs.id, "frontier_code", {
+          meter: "MeteredInference",
+          allowFreeOwnInference: true,
+        }),
+      ).toThrowError(expect.objectContaining({ code: "PAID_PLAN_REQUIRED", statusCode: 402 }));
+
+      const freeOwnKeyHold = billing.reserveHold("usr_legacy_free", savedWs.id, "frontier_code", {
+        meter: "OwnInference",
+        allowFreeOwnInference: true,
+      });
+      expect(freeOwnKeyHold.ok).toBe(true);
+      if (freeOwnKeyHold.ok) {
+        expect(freeOwnKeyHold.reservedCredits).toBe(0);
+        expect(freeOwnKeyHold.availableCreditsAfterHold).toBe(0);
+        const freeOwnSettled = billing.settleHold(freeOwnKeyHold.holdId, {
+          exactCostMicroUsd: 0,
+          provider: "openrouter",
+          model: "openrouter/free",
+          meter: "OwnInference",
+        });
+        expect(freeOwnSettled.settled).toBe(true);
+        expect(freeOwnSettled.creditsCharged).toBe(0);
+        expect(freeOwnSettled.summary.monthlyRemaining).toBe(0);
+        expect(freeOwnSettled.summary.paidEntitlementActive).toBe(false);
+      }
+
+      currentTime += BILLING_PERIOD_MS + 10_000;
+      expect(billing.getBillingSummary("usr_legacy_free").monthlyRemaining).toBe(0);
+      expect(repos.workspaces.listByUserId("usr_legacy_free").map((w) => w.id)).toEqual([savedWs.id]);
+
+      await expect(
+        billing.createCheckoutSession({
+          userId: "usr_legacy_free",
+          email: "legacy@example.com",
+          kind: "subscription",
+          targetId: "pro",
+          successUrl: "https://vibecel.dev/billing/return",
+          cancelUrl: "https://vibecel.dev/billing/return",
+          isDemo: false,
+        }),
+      ).rejects.toMatchObject({ code: "STRIPE_NOT_CONFIGURED", statusCode: 503 });
+
+      await expect(
+        billing.createBillingPortalSession({
+          userId: "usr_legacy_free",
+          returnUrl: "https://vibecel.dev/billing/return",
+          isDemo: false,
+        }),
+      ).rejects.toMatchObject({ code: "STRIPE_NOT_CONFIGURED", statusCode: 503 });
+
+      const unpaidSubCheckout = {
+        id: "evt_unpaid_sub_1",
+        object: "event",
+        type: "checkout.session.completed",
+        data: {
+          object: {
+            id: "cs_unpaid_sub_1",
+            object: "checkout.session",
+            mode: "subscription",
+            payment_status: "unpaid",
+            customer: "cus_legacy_1",
+            subscription: "sub_unpaid_1",
+            client_reference_id: "usr_legacy_free",
+            metadata: { userId: "usr_legacy_free", kind: "subscription", targetId: "pro" },
+          },
+        },
+      };
+      expect((await billing.handleStripeWebhook(signStripeEvent(unpaidSubCheckout))).handled).toBe(false);
+      expect(billing.isPaidEntitlementActive("usr_legacy_free")).toBe(false);
+      expect(billing.getBillingSummary("usr_legacy_free").monthlyRemaining).toBe(0);
+
+      const noPayReqCheckout = {
+        id: "evt_nopay_sub_1",
+        object: "event",
+        type: "checkout.session.completed",
+        data: {
+          object: {
+            id: "cs_nopay_sub_1",
+            object: "checkout.session",
+            mode: "subscription",
+            payment_status: "no_payment_required",
+            customer: "cus_legacy_1",
+            subscription: "sub_nopay_1",
+            client_reference_id: "usr_legacy_free",
+            metadata: { userId: "usr_legacy_free", kind: "subscription", targetId: "pro" },
+          },
+        },
+      };
+      expect((await billing.handleStripeWebhook(signStripeEvent(noPayReqCheckout))).handled).toBe(false);
+      expect(billing.isPaidEntitlementActive("usr_legacy_free")).toBe(false);
+
+      const incompleteSub = {
+        id: "evt_incomplete_sub_1",
+        object: "event",
+        type: "customer.subscription.created",
+        data: {
+          object: {
+            id: "sub_incomplete_1",
+            object: "subscription",
+            customer: "cus_legacy_1",
+            status: "incomplete",
+            cancel_at_period_end: false,
+            start_date: Math.floor(currentTime / 1000),
+            metadata: { userId: "usr_legacy_free", tier: "pro" },
+            items: { data: [{ quantity: 1, price: { id: "price_pro_live" } }] },
+          },
+        },
+      };
+      expect((await billing.handleStripeWebhook(signStripeEvent(incompleteSub))).handled).toBe(true);
+      expect(billing.isPaidEntitlementActive("usr_legacy_free")).toBe(false);
+      expect(billing.getBillingSummary("usr_legacy_free").monthlyRemaining).toBe(0);
+      expect(() => billing.reserveHold("usr_legacy_free", savedWs.id, "fast")).toThrowError(
+        expect.objectContaining({ code: "PAID_PLAN_REQUIRED", statusCode: 402 }),
+      );
+      expect(() =>
+        billing.reserveHold("usr_legacy_free", savedWs.id, "fast", {
+          meter: "OwnInference",
+          allowFreeOwnInference: true,
+        }),
+      ).toThrowError(expect.objectContaining({ code: "PAID_PLAN_REQUIRED", statusCode: 402 }));
+
+      const trialingSub = {
+        id: "evt_trialing_sub_1",
+        object: "event",
+        type: "customer.subscription.updated",
+        data: {
+          object: {
+            id: "sub_incomplete_1",
+            object: "subscription",
+            customer: "cus_legacy_1",
+            status: "trialing",
+            cancel_at_period_end: false,
+            start_date: Math.floor(currentTime / 1000),
+            metadata: { userId: "usr_legacy_free", tier: "scale" },
+            items: { data: [{ quantity: 1, price: { id: "price_scale_live" } }] },
+          },
+        },
+      };
+      expect((await billing.handleStripeWebhook(signStripeEvent(trialingSub))).handled).toBe(true);
+      expect(billing.isPaidEntitlementActive("usr_legacy_free")).toBe(false);
+      expect(billing.getBillingSummary("usr_legacy_free").monthlyRemaining).toBe(0);
+      expect(() => billing.reserveHold("usr_legacy_free", savedWs.id, "fast")).toThrowError(
+        expect.objectContaining({ code: "PAID_PLAN_REQUIRED", statusCode: 402 }),
+      );
+
+      const openInvoice = {
+        id: "evt_open_invoice_1",
+        object: "event",
+        type: "invoice.paid",
+        data: {
+          object: {
+            id: "in_open_1",
+            object: "invoice",
+            status: "open",
+            billing_reason: "subscription_create",
+            customer: "cus_legacy_1",
+            parent: {
+              type: "subscription_details",
+              subscription_details: {
+                subscription: "sub_incomplete_1",
+                metadata: { userId: "usr_legacy_free", tier: "pro" },
+              },
+            },
+          },
+        },
+      };
+      expect((await billing.handleStripeWebhook(signStripeEvent(openInvoice))).handled).toBe(false);
+      expect(billing.isPaidEntitlementActive("usr_legacy_free")).toBe(false);
+
+      const unknownTierInvoice = {
+        id: "evt_unknown_tier_invoice",
+        object: "event",
+        type: "invoice.paid",
+        data: {
+          object: {
+            id: "in_unknown_tier",
+            object: "invoice",
+            status: "paid",
+            billing_reason: "manual",
+            customer: "cus_unknown_user",
+            metadata: { userId: "usr_new_unmatched" },
+            lines: { data: [] },
+          },
+        },
+      };
+      createTestUser(db, "usr_new_unmatched", "unmatched@example.com", false);
+      expect((await billing.handleStripeWebhook(signStripeEvent(unknownTierInvoice))).handled).toBe(
+        false,
+      );
+      expect(billing.isPaidEntitlementActive("usr_new_unmatched")).toBe(false);
+
+      const paidCheckout = {
+        id: "evt_paid_checkout_1",
+        object: "event",
+        type: "checkout.session.completed",
+        data: {
+          object: {
+            id: "cs_paid_legacy_1",
+            object: "checkout.session",
+            mode: "subscription",
+            payment_status: "paid",
+            customer: "cus_legacy_1",
+            subscription: "sub_paid_legacy_1",
+            client_reference_id: "usr_legacy_free",
+            metadata: { userId: "usr_legacy_free", kind: "subscription", targetId: "pro" },
+          },
+        },
+      };
+      expect((await billing.handleStripeWebhook(signStripeEvent(paidCheckout))).handled).toBe(true);
+
+      const initialInvoiceReplay = {
+        id: "evt_paid_invoice_initial_1",
+        object: "event",
+        type: "invoice.paid",
+        data: {
+          object: {
+            id: "in_paid_initial_1",
+            object: "invoice",
+            status: "paid",
+            billing_reason: "subscription_create",
+            customer: "cus_legacy_1",
+            parent: {
+              type: "subscription_details",
+              subscription_details: {
+                subscription: "sub_paid_legacy_1",
+                metadata: { userId: "usr_legacy_free", tier: "pro" },
+              },
+            },
+          },
+        },
+      };
+      expect((await billing.handleStripeWebhook(signStripeEvent(initialInvoiceReplay))).handled).toBe(
+        true,
+      );
+
+      const unlocked = billing.getBillingSummary("usr_legacy_free");
+      expect(unlocked.summary.paidEntitlementActive).toBe(true);
+      expect(unlocked.tier).toBe("pro");
+      expect(unlocked.monthlyRemaining).toBe(2000);
+      expect(unlocked.totalAvailable).toBe(2000);
+
+      const holds = Array.from({ length: 50 }, () =>
+        billing.reserveHold("usr_legacy_free", savedWs.id, "frontier_code"),
+      );
+      expect(holds.every((item) => item.ok)).toBe(true);
+      const fiftyFirst = billing.reserveHold("usr_legacy_free", savedWs.id, "frontier_code");
+      expect(fiftyFirst.ok).toBe(false);
+      if (!fiftyFirst.ok) {
+        expect(fiftyFirst.reason).toBe("INSUFFICIENT_CREDITS");
+      }
+
+      createTestUser(db, "usr_sub_id_only", "subidonly@example.com", false);
+      const activeSubWithoutGrant = {
+        id: "evt_sub_active_no_payment_1",
+        object: "event",
+        type: "customer.subscription.created",
+        data: {
+          object: {
+            id: "sub_active_no_grant_1",
+            object: "subscription",
+            customer: "cus_no_grant_1",
+            status: "active",
+            cancel_at_period_end: false,
+            start_date: Math.floor(currentTime / 1000),
+            metadata: { userId: "usr_sub_id_only", tier: "pro" },
+            items: {
+              data: [
+                {
+                  quantity: 1,
+                  current_period_start: Math.floor(currentTime / 1000),
+                  current_period_end: Math.floor((currentTime + BILLING_PERIOD_MS) / 1000),
+                  price: { id: "price_pro_live" },
+                },
+              ],
+            },
+          },
+        },
+      };
+      expect((await billing.handleStripeWebhook(signStripeEvent(activeSubWithoutGrant))).handled).toBe(
+        true,
+      );
+      const subIdOnlySummary = billing.getBillingSummary("usr_sub_id_only");
+      expect(subIdOnlySummary.tier).toBe("pro");
+      expect(subIdOnlySummary.status).toBe("active");
+      expect(subIdOnlySummary.subscription.stripeSubscriptionId).toBe("sub_active_no_grant_1");
+      expect(subIdOnlySummary.summary.paidEntitlementActive).toBe(false);
+      expect(subIdOnlySummary.monthlyRemaining).toBe(0);
+      expect(subIdOnlySummary.totalAvailable).toBe(0);
+      expect(billing.isPaidEntitlementActive("usr_sub_id_only")).toBe(false);
+      expect(() => billing.reserveHold("usr_sub_id_only", "ws_no_grant", "fast")).toThrowError(
+        expect.objectContaining({ code: "PAID_PLAN_REQUIRED", statusCode: 402 }),
+      );
+
+      const asyncPaidSubEvent = {
+        id: "evt_async_sub_paid_1",
+        object: "event",
+        type: "checkout.session.async_payment_succeeded",
+        data: {
+          object: {
+            id: "cs_async_sub_1",
+            object: "checkout.session",
+            mode: "subscription",
+            payment_status: "paid",
+            customer: "cus_no_grant_1",
+            subscription: "sub_active_no_grant_1",
+            client_reference_id: "usr_sub_id_only",
+            metadata: { userId: "usr_sub_id_only", kind: "subscription", targetId: "pro" },
+          },
+        },
+      };
+      const duplicateCompletedSubEvent = {
+        ...asyncPaidSubEvent,
+        id: "evt_completed_sub_dup_1",
+        type: "checkout.session.completed",
+      };
+      expect((await billing.handleStripeWebhook(signStripeEvent(asyncPaidSubEvent))).handled).toBe(
+        true,
+      );
+      expect(
+        (await billing.handleStripeWebhook(signStripeEvent(duplicateCompletedSubEvent))).handled,
+      ).toBe(true);
+      const afterAsyncSub = billing.getBillingSummary("usr_sub_id_only");
+      expect(afterAsyncSub.summary.paidEntitlementActive).toBe(true);
+      expect(afterAsyncSub.monthlyRemaining).toBe(2000);
+
+      const asyncTopupEvent = {
+        id: "evt_async_topup_1",
+        object: "event",
+        type: "checkout.session.async_payment_succeeded",
+        data: {
+          object: {
+            id: "cs_async_topup_1",
+            object: "checkout.session",
+            mode: "payment",
+            payment_status: "paid",
+            customer: "cus_no_grant_1",
+            client_reference_id: "usr_sub_id_only",
+            metadata: { userId: "usr_sub_id_only", kind: "topup", targetId: "pack_1000" },
+          },
+        },
+      };
+      const duplicateCompletedTopupEvent = {
+        ...asyncTopupEvent,
+        id: "evt_completed_topup_dup_1",
+        type: "checkout.session.completed",
+      };
+      expect((await billing.handleStripeWebhook(signStripeEvent(asyncTopupEvent))).handled).toBe(true);
+      expect(
+        (await billing.handleStripeWebhook(signStripeEvent(duplicateCompletedTopupEvent))).handled,
+      ).toBe(true);
+      expect(billing.getBillingSummary("usr_sub_id_only").topupRemaining).toBe(1000);
+
+      const newUnpaidCycleSubUpdate = {
+        id: "evt_new_cycle_unpaid_1",
+        object: "event",
+        type: "customer.subscription.updated",
+        data: {
+          object: {
+            id: "sub_active_no_grant_1",
+            object: "subscription",
+            customer: "cus_no_grant_1",
+            status: "active",
+            cancel_at_period_end: false,
+            start_date: Math.floor((currentTime + BILLING_PERIOD_MS) / 1000),
+            metadata: { userId: "usr_sub_id_only", tier: "pro" },
+            items: {
+              data: [
+                {
+                  quantity: 1,
+                  current_period_start: Math.floor((currentTime + BILLING_PERIOD_MS) / 1000),
+                  current_period_end: Math.floor((currentTime + 2 * BILLING_PERIOD_MS) / 1000),
+                  price: { id: "price_pro_live" },
+                },
+              ],
+            },
+          },
+        },
+      };
+      expect(
+        (await billing.handleStripeWebhook(signStripeEvent(newUnpaidCycleSubUpdate))).handled,
+      ).toBe(true);
+      expect(billing.isPaidEntitlementActive("usr_sub_id_only")).toBe(false);
+      expect(() => billing.reserveHold("usr_sub_id_only", "ws_no_grant", "fast")).toThrowError(
+        expect.objectContaining({ code: "PAID_PLAN_REQUIRED", statusCode: 402 }),
+      );
     } finally {
       db.close();
     }
