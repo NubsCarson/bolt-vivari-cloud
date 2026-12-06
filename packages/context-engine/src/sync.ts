@@ -4,6 +4,7 @@ import type {
   ContextSourceMode,
   ContextSourceStats,
   EphemeralContextSignals,
+  ExtractContextProfileResult,
   PersonalContextProfile,
 } from "@repo/contracts";
 import { z } from "zod";
@@ -36,11 +37,7 @@ export interface SyncPersonalContextResult {
   readonly profile: PersonalContextProfile;
   readonly suggestions: readonly BuildSuggestionDraft[];
   readonly sourceStats: ContextSourceStats;
-  readonly usage: {
-    readonly provider: string;
-    readonly model: string;
-    readonly exactCostMicroUsd: number;
-  };
+  readonly usage: ExtractContextProfileResult["usage"];
 }
 
 function normalizeSuggestions(
@@ -113,7 +110,7 @@ export async function syncPersonalContext(
 
   let profile: PersonalContextProfile;
   let suggestions: readonly BuildSuggestionDraft[];
-  let usage: { readonly provider: string; readonly model: string; readonly exactCostMicroUsd: number };
+  let usage: SyncPersonalContextResult["usage"];
 
   if (input.runtimeAdapter) {
     const extracted = await input.runtimeAdapter.extractContextProfile({

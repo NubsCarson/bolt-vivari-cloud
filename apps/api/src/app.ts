@@ -54,10 +54,22 @@ import { createChatRoutes } from "./routes/chat.ts";
 import { createCloudRoutes } from "./routes/cloud.ts";
 import { createContextRoutes } from "./routes/context.ts";
 import { applyFileOpsToFiles, findSnapshotWithPosition } from "./routes/snapshot-utils.ts";
-import { createWorkspaceRoutes } from "./routes/workspaces.ts";
+import {
+  checkStorageQuotaForWrite,
+  createWorkspaceRoutes,
+  DEFAULT_MAX_GLOBAL_STORAGE_BYTES,
+  estimateFilesSnapshotBytes,
+  MAX_SNAPSHOT_BYTES_BY_TIER,
+  MAX_SNAPSHOT_FILES,
+  MAX_SNAPSHOTS_PER_WORKSPACE_BY_TIER,
+  type StorageQuotaGuard,
+} from "./routes/workspaces.ts";
 
 export const API_DEFAULT_PORT = 4325;
-const DEV_MASTER_KEY_FALLBACK = "bolt-vivari-cloud-local-dev-master-key-v1";
+export const DEV_MASTER_KEY_FALLBACK = "bolt-vivari-cloud-local-dev-master-key-v1";
+export const MAX_REQUEST_BODY_BYTES_DEFAULT = 64 * 1024;
+export const MAX_REQUEST_BODY_BYTES_WEBHOOK = 256 * 1024;
+export const MAX_REQUEST_BODY_BYTES_LARGE = 3 * 1024 * 1024;
 
 export type ApiEnvMap = Readonly<Record<string, string | undefined>>;
 
@@ -72,12 +84,174 @@ export interface CreateApiAppOptions {
   readonly env?: ApiEnvMap;
   readonly fetchImpl?: typeof fetch;
   readonly rateLimit?: ApiRateLimitOptions;
+  readonly getDatabaseSizeBytes?: () => number;
+  readonly maxGlobalStorageBytes?: number;
 }
 
 const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000;
 const DEFAULT_MAX_AUTH_REQUESTS = 60;
 const DEFAULT_MAX_MUTATION_REQUESTS = 180;
+const DEFAULT_MAX_WEBHOOK_REQUESTS = 120;
+const DEFAULT_MAX_HEAVY_GET_REQUESTS = 60;
 const MAX_RATE_LIMIT_BUCKETS = 2_000;
+const HOUSEKEEPING_INTERVAL_MS = 5 * 60_000;
+
+const KNOWN_EXACT_API_PATHS = new Set([
+  "/api/health",
+  "/api/auth/me",
+  "/api/auth/demo",
+  "/api/auth/logout",
+  "/api/auth/avatar",
+  "/api/auth/google/start",
+  "/api/auth/google/callback",
+  "/api/chat/enhance",
+  "/api/workspaces",
+  "/api/context/profile",
+  "/api/context/sync",
+  "/api/context/revoke",
+  "/api/billing/webhooks/stripe",
+  "/api/billing/summary",
+  "/api/billing/checkout",
+  "/api/billing/portal",
+  "/api/billing/spend-cap",
+  "/api/cloud/status",
+  "/api/cloud/vibecloud/status",
+  "/api/cloud/vibecloud/connect",
+  "/api/cloud/vibecloud",
+  "/api/cloud/vibecloud/deploy",
+  "/api/cloud/vibecloud/backend/provision",
+  "/api/cloud/vibecloud/backend/overview",
+  "/api/cloud/byok",
+  "/api/cloud/github/connect",
+  "/api/cloud/github/disconnect",
+  "/api/cloud/github",
+  "/api/cloud/github/push",
+  "/api/cloud/supabase/connect",
+  "/api/cloud/supabase",
+  "/api/cloud/supabase/projects",
+  "/api/cloud/supabase/bind",
+  "/api/cloud/supabase/migrations/apply",
+  "/api/cloud/vercel/connect",
+  "/api/cloud/vercel",
+  "/api/cloud/vercel/deploy",
+  "/api/cloud/eliza/roadmap",
+  "/api/cloud/eliza/provision",
+]);
+
+const KNOWN_DYNAMIC_API_PATTERNS: readonly RegExp[] = [
+  /^\/api\/workspaces\/[^/]+$/,
+  /^\/api\/workspaces\/[^/]+\/duplicate$/,
+  /^\/api\/workspaces\/[^/]+\/chat$/,
+  /^\/api\/workspaces\/[^/]+\/repair$/,
+  /^\/api\/workspaces\/[^/]+\/snapshots$/,
+  /^\/api\/workspaces\/[^/]+\/snapshots\/latest$/,
+  /^\/api\/workspaces\/[^/]+\/snapshots\/[^/]+$/,
+  /^\/api\/workspaces\/[^/]+\/snapshots\/[^/]+\/restore$/,
+  /^\/api\/cloud\/byok\/[^/]+$/,
+  /^\/api\/cloud\/vercel\/deployments\/[^/]+\/events$/,
+];
+
+const LARGE_BODY_EXACT_PATHS = new Set([
+  "/api/cloud/vibecloud/deploy",
+  "/api/cloud/vercel/deploy",
+  "/api/cloud/github/push",
+  "/api/cloud/supabase/migrations/apply",
+]);
+
+const LARGE_BODY_PATTERNS: readonly RegExp[] = [
+  /^\/api\/workspaces\/[^/]+\/chat$/,
+  /^\/api\/workspaces\/[^/]+\/repair$/,
+  /^\/api\/workspaces\/[^/]+\/snapshots$/,
+];
+
+const HEAVY_GET_SNAPSHOT_ITEM_PATTERN = /^\/api\/workspaces\/[^/]+\/snapshots\/[^/]+$/;
+
+export function isKnownApiPath(pathname: string): boolean {
+  if (KNOWN_EXACT_API_PATHS.has(pathname)) {
+    return true;
+  }
+  return KNOWN_DYNAMIC_API_PATTERNS.some((pattern) => pattern.test(pathname));
+}
+
+export function resolveMaxRequestBodyBytes(pathname: string): number {
+  if (pathname === "/api/billing/webhooks/stripe") {
+    return MAX_REQUEST_BODY_BYTES_WEBHOOK;
+  }
+  if (LARGE_BODY_EXACT_PATHS.has(pathname) || LARGE_BODY_PATTERNS.some((p) => p.test(pathname))) {
+    return MAX_REQUEST_BODY_BYTES_LARGE;
+  }
+  return MAX_REQUEST_BODY_BYTES_DEFAULT;
+}
+
+function buildPayloadTooLargeResponse(maxBytes: number): Response {
+  return jsonResponse(
+    {
+      code: "PAYLOAD_TOO_LARGE",
+      error: `Request body exceeds maximum allowed size (${String(maxBytes)} bytes).`,
+      maxBytes,
+    },
+    413,
+  );
+}
+
+export async function enforceRequestBodyCap(
+  request: Request,
+  maxBytes: number,
+): Promise<
+  | { readonly ok: true; readonly request: Request }
+  | { readonly ok: false; readonly response: Response }
+> {
+  const method = request.method.toUpperCase();
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
+    return { ok: true, request };
+  }
+  const rawLength = request.headers.get("content-length");
+  if (rawLength !== null) {
+    const declared = Number(rawLength.trim());
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      return { ok: false, response: buildPayloadTooLargeResponse(maxBytes) };
+    }
+  }
+  if (!request.body) {
+    return { ok: true, request };
+  }
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          return { ok: false, response: buildPayloadTooLargeResponse(maxBytes) };
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  const headers = new Headers(request.headers);
+  headers.delete("content-length");
+  const init: RequestInit = {
+    method: request.method,
+    headers,
+    ...(total > 0 ? { body: combined } : {}),
+    ...(request.signal && !request.signal.aborted ? { signal: request.signal } : {}),
+  };
+  return { ok: true, request: new Request(request.url, init) };
+}
 
 interface RateLimitDecision {
   readonly allowed: boolean;
@@ -175,7 +349,7 @@ function resolvePortNumber(env: ApiEnvMap): number {
   return Number.isInteger(raw) && raw > 0 && raw < 65536 ? raw : API_DEFAULT_PORT;
 }
 
-function resolveAllowDemoMode(env: ApiEnvMap): boolean {
+export function resolveAllowDemoMode(env: ApiEnvMap): boolean {
   const raw = env.ALLOW_DEMO_MODE?.trim().toLowerCase();
   if (raw === "false" || raw === "0" || raw === "no" || raw === "off") {
     return false;
@@ -183,9 +357,64 @@ function resolveAllowDemoMode(env: ApiEnvMap): boolean {
   return true;
 }
 
-function resolveStrictOptInFlag(value: string | undefined): boolean {
+export function resolveStrictOptInFlag(value: string | undefined): boolean {
   const normalized = value?.trim().toLowerCase();
   return normalized === "true" || normalized === "1";
+}
+
+function resolveOptionalPositiveInt(raw: string | undefined): number | undefined {
+  if (!raw) {
+    return undefined;
+  }
+  const parsed = Number(raw.trim());
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+export function computeApiHealthStatus(env: ApiEnvMap): ApiHealthStatus {
+  const port = resolvePortNumber(env);
+  const appBaseUrl = env.APP_BASE_URL?.trim() || "http://localhost:5173";
+  const openRouterBaseUrl = normalizeOpenRouterEndpoint(env.OPENROUTER_BASE_URL);
+  const gatewayConfig = readGatewayConfigFromEnv(
+    {
+      OPENROUTER_API_KEY: env.OPENROUTER_API_KEY,
+      ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY,
+      OPENAI_API_KEY: env.OPENAI_API_KEY,
+      GEMINI_API_KEY: env.GEMINI_API_KEY,
+      APP_PUBLIC_ORIGIN: appBaseUrl,
+    },
+    {
+      ...(openRouterBaseUrl ? { openRouterBaseUrl } : {}),
+    },
+  );
+  const hasCloudAi = hasConfiguredCloudProvider(gatewayConfig);
+  const allowDemoMode = resolveAllowDemoMode(env);
+  const freeOpenRouterByok = !allowDemoMode && Boolean(env.MASTER_ENCRYPTION_KEY?.trim());
+  const byokEnabled = resolveStrictOptInFlag(env.ALLOW_BYOK_INFERENCE);
+  const managedProvisioningEnabled = resolveStrictOptInFlag(env.MANAGED_PROVISIONING_ENABLED);
+  const stripeConfig = resolveStripeConfigFromEnv(env);
+  const stripeLive = Boolean(stripeConfig.stripeApiKey?.trim());
+  const googleOAuthConfigured = Boolean(
+    env.GOOGLE_CLIENT_ID?.trim() && env.GOOGLE_CLIENT_SECRET?.trim(),
+  );
+  return {
+    ok: true,
+    service: "bolt-vivari-cloud-api",
+    port,
+    demoMode: !hasCloudAi || !stripeLive,
+    allowDemoMode,
+    paidOnlyLaunch: true,
+    byokEnabled,
+    freeOpenRouterByok,
+    managedProvisioningEnabled,
+    providers: {
+      openrouter: Boolean(gatewayConfig.openRouterApiKey),
+      anthropic: Boolean(gatewayConfig.anthropicApiKey),
+      openai: Boolean(gatewayConfig.openaiApiKey),
+      gemini: Boolean(gatewayConfig.geminiApiKey),
+      googleOAuth: googleOAuthConfigured,
+      stripeLive,
+    },
+  };
 }
 
 function normalizeOpenRouterEndpoint(raw: string | undefined): string | undefined {
@@ -203,7 +432,7 @@ function normalizeOpenRouterEndpoint(raw: string | undefined): string | undefine
   return `${clean}/api/v1/chat/completions`;
 }
 
-function resolveGoogleOAuthConfig(
+export function resolveGoogleOAuthConfig(
   env: ApiEnvMap,
   appBaseUrl: string,
   stateSigningKey: string,
@@ -295,7 +524,7 @@ function isSseResponse(response: Response): boolean {
   return contentType.toLowerCase().includes("text/event-stream");
 }
 
-function finalizeResponse(request: Request, response: Response): Response {
+export function finalizeApiResponse(request: Request, response: Response): Response {
   const pathname = new URL(request.url).pathname;
   if (isSseResponse(response)) {
     const headers = new Headers(response.headers);
@@ -312,6 +541,22 @@ function finalizeResponse(request: Request, response: Response): Response {
   });
 }
 
+function finalizeResponse(request: Request, response: Response): Response {
+  return finalizeApiResponse(request, response);
+}
+
+function buildFreeOnlyGatewayConfig(
+  gatewayConfig: PlatformGatewayConfig,
+  openRouterApiKey?: string,
+): PlatformGatewayConfig {
+  return {
+    ...(openRouterApiKey ? { openRouterApiKey, laneModels: { fast: [FREE_OPENROUTER_MODEL] } } : {}),
+    ...(gatewayConfig.openRouterBaseUrl ? { openRouterBaseUrl: gatewayConfig.openRouterBaseUrl } : {}),
+    ...(gatewayConfig.fetchFn ? { fetchFn: gatewayConfig.fetchFn } : {}),
+    ...(gatewayConfig.appReferer ? { appReferer: gatewayConfig.appReferer } : {}),
+  };
+}
+
 function buildApiChatRoutes(params: {
   readonly db: DbStore;
   readonly repos: DbRepositories;
@@ -321,12 +566,26 @@ function buildApiChatRoutes(params: {
   readonly resolveTier: (userId: string) => SubscriptionTier;
   readonly byokEnabled: boolean;
   readonly freeOpenRouterByok: boolean;
+  readonly storageGuard: StorageQuotaGuard;
 }) {
-  const { db, repos, cipher, billingService, gatewayConfig, resolveTier, byokEnabled, freeOpenRouterByok } = params;
+  const {
+    db,
+    repos,
+    cipher,
+    billingService,
+    gatewayConfig,
+    resolveTier,
+    byokEnabled,
+    freeOpenRouterByok,
+    storageGuard,
+  } = params;
   return createChatRoutes({
+    consumeFreeDailyTurn: (userId, now, userLimit, globalLimit) =>
+      repos.freeInferenceUsage.consumeTurn(userId, now, userLimit, globalLimit),
     getWorkspaceForUser: (userId, workspaceId) =>
       repos.workspaces.findByIdForUser(workspaceId, userId) ?? null,
-    listWorkspaceMessages: (workspaceId) => repos.chatMessages.listByWorkspaceId(workspaceId),
+    listWorkspaceMessages: (workspaceId, limit) =>
+      repos.chatMessages.listByWorkspaceId(workspaceId, limit),
     appendChatMessage: (input) => repos.chatMessages.append(input),
     updateWorkspaceMode: (workspaceId, mode) => {
       db.execute("UPDATE workspaces SET mode = ?, updated_at = ? WHERE id = ?", [
@@ -343,11 +602,43 @@ function buildApiChatRoutes(params: {
       const files = repos.snapshots.getFilesBySnapshotId(latest.id) ?? {};
       return Object.keys(files).sort();
     },
+    checkStorageQuota: (userId, tier, incomingBytes) =>
+      checkStorageQuotaForWrite({
+        db,
+        repos,
+        userId,
+        tier,
+        incomingBytes,
+        guard: storageGuard,
+      }),
     persistWorkspaceFileOps: (userId, workspaceId, fileOps) => {
+      const tier = resolveTier(userId);
       const latest = repos.snapshots.getLatest(workspaceId);
       const baseFiles = latest ? (repos.snapshots.getFilesBySnapshotId(latest.id) ?? {}) : {};
       const nextFiles = applyFileOpsToFiles(baseFiles, fileOps);
-      const saved = repos.snapshots.save(workspaceId, userId, nextFiles);
+      const fileEntries = Object.keys(nextFiles);
+      if (fileEntries.length > MAX_SNAPSHOT_FILES) {
+        return null;
+      }
+      const totalBytes = estimateFilesSnapshotBytes(nextFiles);
+      if (totalBytes > MAX_SNAPSHOT_BYTES_BY_TIER[tier]) {
+        return null;
+      }
+      const quotaCheck = checkStorageQuotaForWrite({
+        db,
+        repos,
+        userId,
+        tier,
+        incomingBytes: totalBytes,
+        workspaceIdForPruning: workspaceId,
+        guard: storageGuard,
+      });
+      if (!quotaCheck.ok) {
+        return null;
+      }
+      const saved = repos.snapshots.save(workspaceId, userId, nextFiles, {
+        maxSnapshots: MAX_SNAPSHOTS_PER_WORKSPACE_BY_TIER[tier],
+      });
       if (!saved) {
         return null;
       }
@@ -361,15 +652,15 @@ function buildApiChatRoutes(params: {
         ...(input.workspaceTitle ? { workspaceTitle: input.workspaceTitle } : {}),
         ...(input.existingFiles ? { existingFiles: input.existingFiles } : {}),
         gatewayConfig: input.byok?.freeOnly
-          ? {
-              openRouterApiKey: input.byok.apiKey,
-              laneModels: { fast: [FREE_OPENROUTER_MODEL] },
-              ...(gatewayConfig.openRouterBaseUrl ? { openRouterBaseUrl: gatewayConfig.openRouterBaseUrl } : {}),
-              ...(gatewayConfig.fetchFn ? { fetchFn: gatewayConfig.fetchFn } : {}),
-              ...(gatewayConfig.appReferer ? { appReferer: gatewayConfig.appReferer } : {}),
-            }
+          ? buildFreeOnlyGatewayConfig(gatewayConfig, input.byok.apiKey)
           : gatewayConfig,
         forceDemo: input.isDemo,
+        ...(input.byok?.freeOnly ? { freeOnly: true } : {}),
+        ...(typeof input.maxOutputTokens === "number"
+          ? { maxOutputTokens: input.maxOutputTokens }
+          : {}),
+        ...(input.wireMaxPrice ? { wireMaxPrice: input.wireMaxPrice } : {}),
+        ...(input.onUpstreamDispatched ? { onUpstreamDispatched: input.onUpstreamDispatched } : {}),
         ...(input.signal ? { signal: input.signal } : {}),
       }),
     getPersonalContext: (userId) => repos.contextProfiles.getByUserId(userId)?.profile ?? null,
@@ -380,6 +671,7 @@ function buildApiChatRoutes(params: {
       getCreditSummary: (userId, options) => billingService.getCreditSummary(userId, options),
       reserveHold: (userId, workspaceId, lane, options) =>
         billingService.reserveHold(userId, workspaceId, lane, options),
+      markHoldDispatched: (holdId) => billingService.markHoldDispatched(holdId),
       settleHold: (holdId, usage) => billingService.settleHold(holdId, usage),
       releaseHold: (holdId) => billingService.releaseHold(holdId),
       getUserTier: resolveTier,
@@ -388,7 +680,7 @@ function buildApiChatRoutes(params: {
       createAgentRuntimeAdapter({
         mode: freeOnly ? "platform_gateway" : workspace.runtimeAdapter === "eliza_os" ? "eliza_os" : "auto",
         isDemo: session.user.isDemo,
-        gatewayConfig,
+        gatewayConfig: freeOnly ? buildFreeOnlyGatewayConfig(gatewayConfig) : gatewayConfig,
       }),
   });
 }
@@ -457,11 +749,163 @@ function buildApiContextRoutes(params: {
       getCreditSummary: (userId, options) => billingService.getCreditSummary(userId, options),
       reserveHold: (userId, workspaceId, lane, options) =>
         billingService.reserveHold(userId, workspaceId, lane, options),
+      markHoldDispatched: (holdId) => billingService.markHoldDispatched(holdId),
       settleHold: (holdId, usage) => billingService.settleHold(holdId, usage),
       releaseHold: (holdId) => billingService.releaseHold(holdId),
     },
     ...(fetchImpl ? { fetchFn: fetchImpl } : {}),
   });
+}
+
+function createApiRequestHandler(params: {
+  readonly repos: DbRepositories;
+  readonly allowDemoMode: boolean;
+  readonly maxAuthRequests: number;
+  readonly maxMutationRequests: number;
+  readonly checkRateLimit: (key: string, limit: number, now?: number) => RateLimitDecision;
+  readonly health: () => ApiHealthStatus;
+  readonly maybeRunHousekeeping: () => void;
+  readonly authRoutes: { handle(request: Request): Promise<Response | null> };
+  readonly billingRoutes: { handleWebhook(request: Request): Promise<Response> };
+  readonly dispatchAuthenticated: (
+    request: Request,
+    session: AuthenticatedSession,
+  ) => Promise<Response | null>;
+}) {
+  return async function handleApiRequest(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const method = request.method.toUpperCase();
+
+    if (url.pathname === "/api/health" && method === "GET") {
+      return finalizeResponse(request, jsonResponse(params.health(), 200));
+    }
+
+    const fetchMetaError = checkFetchMetadata(request);
+    if (fetchMetaError) {
+      return finalizeResponse(request, fetchMetaError);
+    }
+
+    const bodyCheck = await enforceRequestBodyCap(
+      request,
+      resolveMaxRequestBodyBytes(url.pathname),
+    );
+    if (!bodyCheck.ok) {
+      return finalizeResponse(request, bodyCheck.response);
+    }
+    const boundedRequest = bodyCheck.request;
+
+    if (url.pathname === "/api/billing/webhooks/stripe") {
+      if (method !== "POST") {
+        return finalizeResponse(
+          boundedRequest,
+          jsonResponse({ error: "Method not allowed" }, 405),
+        );
+      }
+      const ipBucket = hashClientIp(boundedRequest) ?? "local";
+      const webhookDecision = params.checkRateLimit(
+        `webhook:${ipBucket}`,
+        DEFAULT_MAX_WEBHOOK_REQUESTS,
+      );
+      if (!webhookDecision.allowed) {
+        return finalizeResponse(boundedRequest, buildRateLimitedResponse(webhookDecision));
+      }
+      return finalizeResponse(
+        boundedRequest,
+        await params.billingRoutes.handleWebhook(boundedRequest),
+      );
+    }
+
+    if (url.pathname === "/api/auth/avatar" && method === "GET") {
+      const ipBucket = hashClientIp(boundedRequest) ?? "local";
+      const avatarDecision = params.checkRateLimit(
+        `avatar:${ipBucket}`,
+        DEFAULT_MAX_HEAVY_GET_REQUESTS,
+      );
+      if (!avatarDecision.allowed) {
+        return finalizeResponse(boundedRequest, buildRateLimitedResponse(avatarDecision));
+      }
+    }
+
+    if (
+      url.pathname.startsWith("/api/auth/") &&
+      url.pathname !== "/api/auth/me" &&
+      url.pathname !== "/api/auth/avatar"
+    ) {
+      const ipBucket = hashClientIp(boundedRequest) ?? "local";
+      const authDecision = params.checkRateLimit(`auth:${ipBucket}`, params.maxAuthRequests);
+      if (!authDecision.allowed) {
+        return finalizeResponse(boundedRequest, buildRateLimitedResponse(authDecision));
+      }
+    }
+
+    try {
+      const authResponse = await params.authRoutes.handle(boundedRequest);
+      if (authResponse) {
+        return finalizeResponse(boundedRequest, authResponse);
+      }
+    } catch (error) {
+      if (url.pathname === "/api/auth/google/callback") {
+        const message = error instanceof Error ? error.message : "Google OAuth callback failed";
+        return finalizeResponse(
+          boundedRequest,
+          jsonResponse({ code: "GOOGLE_OAUTH_UPSTREAM_ERROR", error: message }, 502),
+        );
+      }
+      throw error;
+    }
+
+    if (url.pathname.startsWith("/api/")) {
+      const session = resolveSession(boundedRequest, params.repos);
+      if (!session) {
+        return finalizeResponse(
+          boundedRequest,
+          jsonResponse({ error: "Authentication required" }, 401),
+        );
+      }
+      if (!params.allowDemoMode && session.user.isDemo) {
+        params.repos.sessions.revokeById(session.sessionId);
+        return finalizeResponse(
+          boundedRequest,
+          jsonResponse(
+            {
+              error: "Demo mode is disabled in production. Sign in with Google to continue.",
+              code: "DEMO_DISABLED",
+            },
+            401,
+            { "set-cookie": buildClearSessionCookie(isSecureRequest(boundedRequest)) },
+          ),
+        );
+      }
+      params.maybeRunHousekeeping();
+      if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+        const userDecision = params.checkRateLimit(
+          `user:${session.user.id}`,
+          params.maxMutationRequests,
+        );
+        if (!userDecision.allowed) {
+          return finalizeResponse(boundedRequest, buildRateLimitedResponse(userDecision));
+        }
+      } else if (
+        method === "GET" &&
+        HEAVY_GET_SNAPSHOT_ITEM_PATTERN.test(url.pathname) &&
+        !url.pathname.endsWith("/latest")
+      ) {
+        const heavyGetDecision = params.checkRateLimit(
+          `heavy_get:${session.user.id}`,
+          DEFAULT_MAX_HEAVY_GET_REQUESTS,
+        );
+        if (!heavyGetDecision.allowed) {
+          return finalizeResponse(boundedRequest, buildRateLimitedResponse(heavyGetDecision));
+        }
+      }
+      const matched = await params.dispatchAuthenticated(boundedRequest, session);
+      if (matched) {
+        return finalizeResponse(boundedRequest, matched);
+      }
+    }
+
+    return finalizeResponse(boundedRequest, jsonResponse({ error: "Not found" }, 404));
+  };
 }
 
 export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
@@ -495,7 +939,10 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
   const byokEnabled = resolveStrictOptInFlag(env.ALLOW_BYOK_INFERENCE);
   const managedProvisioningEnabled = resolveStrictOptInFlag(env.MANAGED_PROVISIONING_ENABLED);
   const stripeConfig = resolveStripeConfigFromEnv(env);
-  const billingService = createBillingService(db, stripeConfig);
+  const billingService = createBillingService(db, {
+    ...stripeConfig,
+    ...(fetchImpl ? { fetchImpl } : {}),
+  });
   const googleOAuth = resolveGoogleOAuthConfig(env, appBaseUrl, `${masterKey}:oauth-state`, fetchImpl);
 
   const demoCloudAdapter = createDemoCloudAdapter();
@@ -536,14 +983,25 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
     ...(fetchImpl ? { fetchImpl } : {}),
   });
 
+  const storageGuard: StorageQuotaGuard = {
+    getGlobalStorageBytes:
+      options.getDatabaseSizeBytes ?? (() => repos.storage.getSqliteDatabaseBytes()),
+    maxGlobalStorageBytes:
+      options.maxGlobalStorageBytes ??
+      resolveOptionalPositiveInt(env.MAX_DO_STORAGE_BYTES) ??
+      DEFAULT_MAX_GLOBAL_STORAGE_BYTES,
+  };
+
   const workspaceRoutes = createWorkspaceRoutes({
     db,
     repos,
     resolveUserTier: resolveTier,
     canWriteFreeWorkspace: (userId) =>
-      freeOpenRouterByok && resolveTier(userId) === "free" &&
+      freeOpenRouterByok &&
+      resolveTier(userId) === "free" &&
       Boolean(resolveByokCredentials(userId, "openrouter", repos, cipher)?.apiKey.trim()),
     getCreditSummary: (userId, options) => billingService.getCreditSummary(userId, options),
+    storageGuard,
   });
 
   const billingRoutes = createBillingRoutes({
@@ -596,7 +1054,24 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
     resolveTier,
     byokEnabled,
     freeOpenRouterByok,
+    storageGuard,
   });
+
+  let lastHousekeepingAt = 0;
+  function maybeRunHousekeeping(now = Date.now()): void {
+    if (now - lastHousekeepingAt < HOUSEKEEPING_INTERVAL_MS) {
+      return;
+    }
+    lastHousekeepingAt = now;
+    try {
+      repos.storage.pruneExpiredSessions(now);
+      repos.storage.pruneSettledHolds(now);
+      repos.freeInferenceUsage.prunePreviousDays(now);
+      billingService.reconcileStaleHolds(now);
+    } catch {
+      void 0;
+    }
+  }
 
   const health = (): ApiHealthStatus => {
     const stripeLive = billingService.isStripeLiveConfigured();
@@ -641,92 +1116,25 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
     return null;
   }
 
+  const handle = createApiRequestHandler({
+    repos,
+    allowDemoMode,
+    maxAuthRequests,
+    maxMutationRequests,
+    checkRateLimit,
+    health,
+    maybeRunHousekeeping,
+    authRoutes,
+    billingRoutes,
+    dispatchAuthenticated,
+  });
+
   return {
     db,
     repos,
     billingService,
     health,
-    async handle(request: Request): Promise<Response> {
-      const url = new URL(request.url);
-      const method = request.method.toUpperCase();
-
-      if (url.pathname === "/api/health" && method === "GET") {
-        return finalizeResponse(request, jsonResponse(health(), 200));
-      }
-
-      const fetchMetaError = checkFetchMetadata(request);
-      if (fetchMetaError) {
-        return finalizeResponse(request, fetchMetaError);
-      }
-
-      if (url.pathname === "/api/billing/webhooks/stripe") {
-        if (method !== "POST") {
-          return finalizeResponse(request, jsonResponse({ error: "Method not allowed" }, 405));
-        }
-        return finalizeResponse(request, await billingRoutes.handleWebhook(request));
-      }
-
-      if (
-        url.pathname.startsWith("/api/auth/") &&
-        url.pathname !== "/api/auth/me" &&
-        url.pathname !== "/api/auth/avatar"
-      ) {
-        const ipBucket = hashClientIp(request) ?? "local";
-        const authDecision = checkRateLimit(`auth:${ipBucket}`, maxAuthRequests);
-        if (!authDecision.allowed) {
-          return finalizeResponse(request, buildRateLimitedResponse(authDecision));
-        }
-      }
-
-      try {
-        const authResponse = await authRoutes.handle(request);
-        if (authResponse) {
-          return finalizeResponse(request, authResponse);
-        }
-      } catch (error) {
-        if (url.pathname === "/api/auth/google/callback") {
-          const message = error instanceof Error ? error.message : "Google OAuth callback failed";
-          return finalizeResponse(
-            request,
-            jsonResponse({ code: "GOOGLE_OAUTH_UPSTREAM_ERROR", error: message }, 502),
-          );
-        }
-        throw error;
-      }
-
-      if (url.pathname.startsWith("/api/")) {
-        const session = resolveSession(request, repos);
-        if (!session) {
-          return finalizeResponse(request, jsonResponse({ error: "Authentication required" }, 401));
-        }
-        if (!allowDemoMode && session.user.isDemo) {
-          repos.sessions.revokeById(session.sessionId);
-          return finalizeResponse(
-            request,
-            jsonResponse(
-              {
-                error: "Demo mode is disabled in production. Sign in with Google to continue.",
-                code: "DEMO_DISABLED",
-              },
-              401,
-              { "set-cookie": buildClearSessionCookie(isSecureRequest(request)) },
-            ),
-          );
-        }
-        if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
-          const userDecision = checkRateLimit(`user:${session.user.id}`, maxMutationRequests);
-          if (!userDecision.allowed) {
-            return finalizeResponse(request, buildRateLimitedResponse(userDecision));
-          }
-        }
-        const matched = await dispatchAuthenticated(request, session);
-        if (matched) {
-          return finalizeResponse(request, matched);
-        }
-      }
-
-      return finalizeResponse(request, jsonResponse({ error: "Not found" }, 404));
-    },
+    handle,
     close() {
       if (ownsDb) {
         db.close();

@@ -9,7 +9,19 @@
 /
   Cache-Control: public, max-age=0, must-revalidate
 
+/assets/*
+  Cross-Origin-Resource-Policy: same-origin
+  Cache-Control: public, max-age=31536000, immutable
+
+/vendor/*
+  Cross-Origin-Resource-Policy: same-origin
+  Cache-Control: public, max-age=0, must-revalidate
+
 /og.png
+  Cross-Origin-Resource-Policy: cross-origin
+  Cache-Control: public, max-age=86400
+
+/logo.png
   Cross-Origin-Resource-Policy: cross-origin
   Cache-Control: public, max-age=86400
 
@@ -17,5 +29,34 @@
   Cross-Origin-Resource-Policy: cross-origin
   Cache-Control: public, max-age=86400
 
-/assets/*
-  Cache-Control: public, max-age=31536000, immutable
+/favicon.ico
+  Cross-Origin-Resource-Policy: cross-origin
+  Cache-Control: public, max-age=86400
+
+/favicon-32x32.png
+  Cross-Origin-Resource-Policy: cross-origin
+  Cache-Control: public, max-age=86400
+
+/apple-touch-icon.png
+  Cross-Origin-Resource-Policy: cross-origin
+  Cache-Control: public, max-age=86400
+
+/icon-192.png
+  Cross-Origin-Resource-Policy: cross-origin
+  Cache-Control: public, max-age=86400
+
+/icon-512.png
+  Cross-Origin-Resource-Policy: cross-origin
+  Cache-Control: public, max-age=86400
+
+/site.webmanifest
+  Cross-Origin-Resource-Policy: cross-origin
+  Cache-Control: public, max-age=86400
+
+/robots.txt
+  Cross-Origin-Resource-Policy: cross-origin
+  Cache-Control: public, max-age=86400
+
+/sitemap.xml
+  Cross-Origin-Resource-Policy: cross-origin
+  Cache-Control: public, max-age=86400

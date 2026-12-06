@@ -14,7 +14,7 @@ import {
 } from "../src/index.ts";
 
 describe("@repo/db", () => {
-  test("applies all 17 schema tables and runs typed repository CRUD + snapshot persistence", () => {
+  test("applies the schema and runs typed repository CRUD and snapshot persistence", () => {
     const db = createNodeSqliteDbStore(":memory:");
     try {
       const tables = db
@@ -31,6 +31,7 @@ describe("@repo/db", () => {
         "credit_balances",
         "credit_holds",
         "credit_ledger",
+        "free_inference_usage",
         "oauth_tokens",
         "sessions",
         "snapshot_blobs",
@@ -261,6 +262,17 @@ describe("@repo/db", () => {
       expect(repos.snapshots.getFilesBySnapshotId(snap ? snap.id : "")).toEqual({
         "index.html": "<h1>Edge</h1>",
       });
+
+      const midnight = Date.UTC(2026, 11, 7);
+      const beforeRollover = midnight - 1;
+      const restartedRepos = createDbRepositories(createDurableObjectSqlDbStore(fakeDoStorage));
+      expect(repos.freeInferenceUsage.consumeTurn(user.id, beforeRollover, 1, 2)).toBe("allowed");
+      expect(restartedRepos.freeInferenceUsage.consumeTurn(user.id, beforeRollover, 1, 2)).toBe("user_limit");
+      expect(restartedRepos.freeInferenceUsage.consumeTurn("second-user", beforeRollover, 1, 2)).toBe("allowed");
+      expect(repos.freeInferenceUsage.consumeTurn("third-user", beforeRollover, 1, 2)).toBe("global_limit");
+      expect(restartedRepos.freeInferenceUsage.consumeTurn(user.id, midnight, 1, 2)).toBe("allowed");
+      repos.freeInferenceUsage.prunePreviousDays(midnight);
+      expect(doDb.queryOne<{ readonly total: number }>("SELECT COUNT(*) AS total FROM free_inference_usage")?.total).toBe(1);
 
       expect(() =>
         doDb.transaction(() => {

@@ -1,6 +1,7 @@
 import type { ImageAttachment } from "@repo/contracts";
 import { describe, expect, test } from "vitest";
 import {
+  EnhancePromptError,
   MockDemoRuntimeAdapter,
   PlatformGatewayAdapter,
   enhancePrompt,
@@ -277,18 +278,29 @@ describe("Multimodal image attachments and prompt enhancer", () => {
     });
     expect(liveResult.mode).toBe("live");
     expect(liveResult.provider).toBe("openrouter");
+    expect(liveResult.upstreamDispatched).toBe(true);
+    expect(liveResult.usage).toMatchObject({
+      provider: "openrouter",
+      model: "google/gemini-3.1-flash-lite",
+      inputTokens: 40,
+      outputTokens: 25,
+    });
     expect(capturedModel).toBe("google/gemini-3.1-flash-lite");
     expect(liveResult.enhancedPrompt).toContain("KPI totals");
 
-    const fallbackResult = await enhancePrompt({
-      prompt: "Kanban board",
-      gatewayConfig: {
-        openRouterApiKey: "or-live-key",
-        fetchFn: () => Promise.resolve(new Response("Upstream timeout", { status: 503 })),
-      },
+    await expect(
+      enhancePrompt({
+        prompt: "Kanban board",
+        gatewayConfig: {
+          openRouterApiKey: "or-live-key",
+          fetchFn: () => Promise.resolve(new Response("Upstream timeout", { status: 503 })),
+        },
+      }),
+    ).rejects.toMatchObject({
+      name: "EnhancePromptError",
+      code: "OPENROUTER_HTTP_503",
+      upstreamDispatched: true,
     });
-    expect(fallbackResult.mode).toBe("demo");
-    expect(fallbackResult.provider).toBe("demo");
-    expect(fallbackResult.enhancedPrompt).toContain("Kanban board");
+    expect(EnhancePromptError).toBeDefined();
   });
 });

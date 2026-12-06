@@ -58,6 +58,24 @@ const FORWARDED_ENV_KEYS = [
   "STRIPE_PRICE_TOPUP_10000",
   "STRIPE_PRICE_TOPUP_5000",
   "VIBECLOUD_API_URL",
+  "PROJECT_DAILY_SPEND_CAP_CENTS",
+  "PROJECT_TOTAL_SPEND_CAP_CENTS",
+  "GLOBAL_AI_KILL_SWITCH",
+  "ENFORCE_NET_INFLOW_POOL",
+  "MAX_DO_STORAGE_BYTES",
+  "FREE_DAILY_TURN_CAP",
+  "MAX_GLOBAL_CONCURRENT_STREAMS",
+] as const;
+
+export const WORKER_FIRST_ASSET_PATTERNS = [
+  "/api/*",
+  "/sw.js",
+  "/__vv-bridge.html",
+  "/__vv-preview-boot.html",
+  "/__vv-preview",
+  "/__vv-preview/*",
+  "/preview",
+  "/preview/*",
 ] as const;
 
 function forwardedWorkerEnv(isProduction = false): Record<string, string> {
@@ -113,7 +131,20 @@ export function makeBoltCloudWorker(
       directory: assets.directory,
       hash: assets.hash,
       notFoundHandling: "single-page-application",
-      runWorkerFirst: true,
+      runWorkerFirst: [...WORKER_FIRST_ASSET_PATTERNS],
+    },
+    limits: {
+      cpuMs: 500,
+    },
+    observability: {
+      enabled: false,
+      headSamplingRate: 0.05,
+      logs: {
+        enabled: false,
+        invocationLogs: false,
+        persist: false,
+        headSamplingRate: 0.05,
+      },
     },
     env: {
       BOLT_STATE: Workers.DurableObject<BoltCloudStateDO>("BoltCloudStateDO", {

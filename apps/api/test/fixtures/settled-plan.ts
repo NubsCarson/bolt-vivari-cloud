@@ -10,6 +10,7 @@ export async function confirmTestPlan(billing: BillingService, userId: string): 
       id: `cs_test_${userId}`,
       mode: "subscription",
       payment_status: "paid",
+      currency: "usd",
       amount_total: 2000,
       customer: `cus_test_${userId}`,
       subscription: `sub_test_${userId}`,

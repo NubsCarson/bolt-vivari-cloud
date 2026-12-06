@@ -186,6 +186,7 @@ export const driver: Driver<QuotaAccount> & Disposable = {
         const granted = runtime.engine.grantTopUpCredits({
           userId: key,
           credits: event.credits,
+          netInflowCents: event.credits,
           idempotencyKey: `conf_topup_${key}_${String(eventSeq)}`,
         });
         return granted.granted ? "accepted" : "refused";

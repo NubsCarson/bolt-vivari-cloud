@@ -1,11 +1,27 @@
 import {
+  boundAgentMessageHistory,
+  buildChatSystemPrompt,
+  buildRepairSystemPrompt,
   calculateCostMicroUsd,
+  clampMaxOutputTokensForBudget,
+  composeAbortSignal,
   DEFAULT_CLOUD_LANE_MODELS,
   detectBuildIntent,
+  EnhancePromptError,
   enhancePrompt,
+  lookupModelPricing,
+  OPENROUTER_LANE_FALLBACK_MODELS,
+  quoteExactWirePayload,
+  QuoteValidationError,
   validateImageAttachments,
+  type EnhancePromptResult,
+  type PlatformPlanRepairInput,
+  type PlatformStreamTurnInput,
+  type UpstreamDispatchHook,
+  type WireMaxPrice,
+  type WorstCaseTurnQuote,
 } from "@repo/ai-gateway";
-import { isBillingError } from "@repo/billing";
+import { computeHangUpTokens, isBillingError } from "@repo/billing";
 import {
   LANE_RESERVATION_FLOOR_CREDITS,
   TIER_DEFINITIONS,
@@ -37,6 +53,20 @@ import {
 import { z } from "zod";
 
 export const MAX_AUTO_REPAIR_ATTEMPTS = 3;
+export const FREE_STREAM_TIMEOUT_MS = 45_000;
+export const FREE_DAILY_TURN_CAP_PER_USER = 20;
+export const FREE_DAILY_TURN_CAP_GLOBAL = 200;
+export const MAX_GLOBAL_CONCURRENT_STREAMS = 20;
+export const MAX_GLOBAL_FREE_CONCURRENT_STREAMS = 5;
+export const MAX_CONCURRENT_STREAMS_BY_TIER: Readonly<Record<SubscriptionTier, number>> = {
+  free: 1,
+  pro: 2,
+  scale: 4,
+};
+
+const DEFAULT_ENHANCE_MAX_OUTPUT_TOKENS = 640;
+const ENHANCE_SYSTEM_PROMPT =
+  "You are a senior product engineer refining a short app prompt into a crisp, concrete build specification for a React + Vite browser builder. Preserve user intent, specify layout, core interactive flows, realistic seed data, and visual polish. Return strict JSON with an enhancedPrompt string.";
 
 export interface ChatRouteSession {
   readonly user: UserProfile;
@@ -69,15 +99,19 @@ export interface ChatBillingSettleUsage {
   readonly model?: string | null;
   readonly modelId?: string | null;
   readonly meter?: UsageMeter;
+  readonly authoritativeUsage?: boolean;
   readonly idempotencyKey?: string;
 }
 
 export interface ChatBillingSettleResult {
   readonly creditsCharged: number;
   readonly summary: CreditSummary;
+  readonly uncollectedCredits?: number;
+  readonly providerOverrunDetected?: boolean;
 }
 
 export interface ChatBillingReserveOptions {
+  readonly requiredCredits?: number;
   readonly meter?: UsageMeter;
   readonly allowFreeOwnInference?: boolean;
   readonly isDemo?: boolean;
@@ -94,6 +128,7 @@ export interface ChatBillingPort {
     lane: ModelLane,
     options?: ChatBillingReserveOptions,
   ): ChatBillingReserveResult | Promise<ChatBillingReserveResult>;
+  markHoldDispatched?(holdId: string): unknown;
   settleHold(
     holdId: string,
     usage: ChatBillingSettleUsage,
@@ -143,6 +178,13 @@ export interface ChatRouteDeps {
   readonly getWorkspaceFiles?: (
     workspaceId: string,
   ) => readonly string[] | Promise<readonly string[]>;
+  readonly checkStorageQuota?: (
+    userId: string,
+    tier: SubscriptionTier,
+    incomingBytes: number,
+  ) =>
+    | { readonly ok: true }
+    | { readonly ok: false; readonly status: 413 | 507; readonly code: string; readonly error: string };
   readonly enhancePromptFn?: (input: {
     readonly prompt: string;
     readonly stack?: string;
@@ -150,8 +192,11 @@ export interface ChatRouteDeps {
     readonly existingFiles?: readonly string[];
     readonly isDemo: boolean;
     readonly byok?: AgentByokCredentials;
+    readonly maxOutputTokens?: number;
+    readonly wireMaxPrice?: WireMaxPrice;
+    readonly onUpstreamDispatched?: UpstreamDispatchHook;
     readonly signal?: AbortSignal;
-  }) => Promise<EnhancePromptResponse>;
+  }) => Promise<EnhancePromptResult | EnhancePromptResponse>;
   readonly getPersonalContext?: (
     userId: string,
   ) => PersonalContextProfile | null | Promise<PersonalContextProfile | null>;
@@ -161,12 +206,19 @@ export interface ChatRouteDeps {
   ) => AgentByokCredentials | null | Promise<AgentByokCredentials | null>;
   readonly allowByokInference?: boolean;
   readonly freeOpenRouterByok?: boolean;
+  readonly consumeFreeDailyTurn: (
+    userId: string,
+    now: number,
+    userLimit: number,
+    globalLimit: number,
+  ) => "allowed" | "user_limit" | "global_limit";
   readonly billing: ChatBillingPort;
   readonly resolveRuntimeAdapter: (
     session: ChatRouteSession,
     workspace: Workspace,
     freeOnly?: boolean,
   ) => AgentRuntimeAdapter;
+  readonly now?: () => number;
 }
 
 export interface ChatRoutesHandler {
@@ -174,6 +226,20 @@ export interface ChatRoutesHandler {
   handleChat(request: Request, workspaceId: string, session: ChatRouteSession): Promise<Response>;
   handleRepair(request: Request, workspaceId: string, session: ChatRouteSession): Promise<Response>;
   handleEnhance(request: Request, session: ChatRouteSession): Promise<Response>;
+}
+
+interface StreamGuardState {
+  acquire(
+    userId: string,
+    tier: SubscriptionTier,
+    isFreeOnly: boolean,
+  ):
+    | { readonly ok: true; readonly release: () => void }
+    | { readonly ok: false; readonly response: Response };
+}
+
+interface FreeDailyLimiterState {
+  consume(userId: string): { readonly ok: true } | { readonly ok: false; readonly response: Response };
 }
 
 const imageAttachmentSchema = z.object({
@@ -219,6 +285,157 @@ const WORKSPACE_REPAIR_PATTERN = /^\/api\/workspaces\/([^/]+)\/repair$/;
 const PAID_PLAN_REQUIRED_ERROR = "Active paid Pro or Scale plan with settled usage balance required.";
 const MIN_ABORT_SETTLEMENT_MICRO_USD = 10_000;
 
+function jsonResponse(payload: unknown, status: number, extraHeaders?: Record<string, string>): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      ...extraHeaders,
+    },
+  });
+}
+
+function createStreamConcurrencyGuard(): StreamGuardState {
+  let activeGlobal = 0;
+  let activeFreeGlobal = 0;
+  const activeByUser = new Map<string, number>();
+
+  return {
+    acquire(userId, tier, isFreeOnly) {
+      const countsAsFree = tier === "free" || isFreeOnly;
+      const userLimit = MAX_CONCURRENT_STREAMS_BY_TIER[tier];
+      const currentUserActive = activeByUser.get(userId) ?? 0;
+      if (activeGlobal >= MAX_GLOBAL_CONCURRENT_STREAMS) {
+        return {
+          ok: false,
+          response: jsonResponse(
+            {
+              code: "TOO_MANY_ACTIVE_STREAMS",
+              error: "Platform streaming capacity is busy. Please retry in a few seconds.",
+            },
+            429,
+            { "retry-after": "5" },
+          ),
+        };
+      }
+      if (countsAsFree && activeFreeGlobal >= MAX_GLOBAL_FREE_CONCURRENT_STREAMS) {
+        return {
+          ok: false,
+          response: jsonResponse(
+            {
+              code: "TOO_MANY_ACTIVE_STREAMS",
+              error: "Free streaming capacity is currently full. Please retry shortly or upgrade.",
+            },
+            429,
+            { "retry-after": "5" },
+          ),
+        };
+      }
+      if (currentUserActive >= userLimit) {
+        return {
+          ok: false,
+          response: jsonResponse(
+            {
+              code: "TOO_MANY_ACTIVE_STREAMS",
+              error: `Your ${TIER_DEFINITIONS[tier].displayName} plan allows up to ${String(userLimit)} concurrent active stream(s).`,
+            },
+            429,
+            { "retry-after": "5" },
+          ),
+        };
+      }
+      activeGlobal += 1;
+      if (countsAsFree) {
+        activeFreeGlobal += 1;
+      }
+      activeByUser.set(userId, currentUserActive + 1);
+      let released = false;
+      return {
+        ok: true,
+        release() {
+          if (released) {
+            return;
+          }
+          released = true;
+          activeGlobal = Math.max(0, activeGlobal - 1);
+          if (countsAsFree) {
+            activeFreeGlobal = Math.max(0, activeFreeGlobal - 1);
+          }
+          const remaining = (activeByUser.get(userId) ?? 1) - 1;
+          if (remaining <= 0) {
+            activeByUser.delete(userId);
+          } else {
+            activeByUser.set(userId, remaining);
+          }
+        },
+      };
+    },
+  };
+}
+
+function createFreeDailyTurnLimiter(
+  consumeTurn: ChatRouteDeps["consumeFreeDailyTurn"],
+  clock: () => number,
+): FreeDailyLimiterState {
+  return {
+    consume(userId) {
+      const admission = consumeTurn(userId, clock(), FREE_DAILY_TURN_CAP_PER_USER, FREE_DAILY_TURN_CAP_GLOBAL);
+      if (admission === "global_limit") {
+        return {
+          ok: false,
+          response: jsonResponse(
+            {
+              code: "FREE_DAILY_LIMIT_REACHED",
+              error: "Daily free-tier capacity has been reached. Try again after UTC midnight or upgrade to Pro.",
+            },
+            429,
+            { "retry-after": "3600" },
+          ),
+        };
+      }
+      if (admission === "user_limit") {
+        return {
+          ok: false,
+          response: jsonResponse(
+            {
+              code: "FREE_DAILY_LIMIT_REACHED",
+              error: `Daily limit of ${String(FREE_DAILY_TURN_CAP_PER_USER)} free OpenRouter turns reached. Upgrade to Pro for metered hosted credits.`,
+            },
+            429,
+            { "retry-after": "3600" },
+          ),
+        };
+      }
+      return { ok: true };
+    },
+  };
+}
+
+function assertMarkHoldDispatchedResult(result: unknown): void {
+  const marked =
+    typeof result === "boolean"
+      ? result
+      : result !== null && typeof result === "object" && "marked" in result
+        ? (result as { readonly marked?: unknown }).marked === true
+        : true;
+  if (!marked) {
+    throw new Error("HOLD_DISPATCH_REJECTED: Credit hold could not transition to dispatched.");
+  }
+}
+
+async function markHoldDispatchedOrThrow(
+  billing: ChatBillingPort,
+  holdId: string | null,
+): Promise<void> {
+  if (!holdId || !billing.markHoldDispatched) {
+    return;
+  }
+  const result = await billing.markHoldDispatched(holdId);
+  assertMarkHoldDispatchedResult(result);
+}
+
 function safeDecodeParam(raw: string | undefined): string | null {
   if (!raw) {
     return null;
@@ -230,27 +447,129 @@ function safeDecodeParam(raw: string | undefined): string | null {
   }
 }
 
+function resolveWorstCaseLaneModel(lane: ModelLane): string {
+  const candidates = OPENROUTER_LANE_FALLBACK_MODELS[lane];
+  let bestModel = DEFAULT_CLOUD_LANE_MODELS[lane];
+  let bestScore = -1;
+  for (const model of candidates) {
+    const rates = lookupModelPricing(model);
+    const score = rates.inputMicroUsdPerMillion + rates.outputMicroUsdPerMillion;
+    if (score > bestScore) {
+      bestScore = score;
+      bestModel = model;
+    }
+  }
+  return bestModel;
+}
+
+function buildEnhancerWireUserMessage(input: {
+  readonly prompt: string;
+  readonly stack?: string;
+  readonly workspaceTitle?: string;
+  readonly existingFiles?: readonly string[];
+}): string {
+  const lines = [`Raw user prompt:\n${input.prompt.trim()}`];
+  if (input.stack?.trim()) {
+    lines.push(`Target stack: ${input.stack.trim()}`);
+  }
+  if (input.workspaceTitle?.trim()) {
+    lines.push(`Workspace title: ${input.workspaceTitle.trim()}`);
+  }
+  if (input.existingFiles && input.existingFiles.length > 0) {
+    lines.push(`Existing workspace files: ${input.existingFiles.slice(0, 12).join(", ")}`);
+  }
+  lines.push(
+    'Respond ONLY with valid JSON: {"enhancedPrompt": "<expanded, concrete, build-ready prompt in <= 180 words>"}.',
+  );
+  return lines.join("\n\n");
+}
+
+function quoteAndClampPaidTurn(params: {
+  readonly lane: ModelLane;
+  readonly systemPrompt: string;
+  readonly messages: readonly AgentMessage[];
+  readonly desiredMaxOutputTokens: number;
+  readonly minOutputTokens: number;
+  readonly availableCredits?: number;
+}):
+  | { readonly ok: true; readonly quote: WorstCaseTurnQuote; readonly maxOutputTokens: number }
+  | { readonly ok: false; readonly response: Response } {
+  try {
+    let maxOutputTokens = params.desiredMaxOutputTokens;
+    let quote = quoteExactWirePayload({
+      lane: params.lane,
+      systemPrompt: params.systemPrompt,
+      messages: params.messages,
+      maxOutputTokens,
+    });
+    if (
+      typeof params.availableCredits === "number" &&
+      params.availableCredits > 0 &&
+      quote.maxTotalCredits > params.availableCredits
+    ) {
+      const clamped = clampMaxOutputTokensForBudget({
+        lane: params.lane,
+        systemPrompt: params.systemPrompt,
+        messages: params.messages,
+        desiredMaxOutputTokens: params.desiredMaxOutputTokens,
+        availableCredits: params.availableCredits,
+        minOutputTokens: params.minOutputTokens,
+      });
+      if (clamped > 0) {
+        maxOutputTokens = clamped;
+        quote = quoteExactWirePayload({
+          lane: params.lane,
+          systemPrompt: params.systemPrompt,
+          messages: params.messages,
+          maxOutputTokens: clamped,
+        });
+      }
+    }
+    return { ok: true, quote, maxOutputTokens };
+  } catch (err) {
+    if (err instanceof QuoteValidationError) {
+      return {
+        ok: false,
+        response: jsonResponse({ code: err.code, error: err.message }, 400),
+      };
+    }
+    throw err;
+  }
+}
+
 async function requirePaidEntitlementForChat(
   session: ChatRouteSession,
   billing: ChatBillingPort,
-): Promise<Response | null> {
+): Promise<{ readonly ok: true; readonly availableCredits?: number } | { readonly ok: false; readonly response: Response }> {
   if (session.user.isDemo) {
-    return null;
+    return { ok: true };
   }
   if (!billing.getCreditSummary) {
-    return jsonResponse(
-      { error: PAID_PLAN_REQUIRED_ERROR, code: "PAID_PLAN_REQUIRED" },
-      402,
-    );
+    return {
+      ok: false,
+      response: jsonResponse({ error: PAID_PLAN_REQUIRED_ERROR, code: "PAID_PLAN_REQUIRED" }, 402),
+    };
   }
   const summary = await billing.getCreditSummary(session.user.id, { isDemo: false });
-  if (summary.paidEntitlementActive !== true) {
-    return jsonResponse(
-      { error: PAID_PLAN_REQUIRED_ERROR, code: "PAID_PLAN_REQUIRED" },
-      402,
-    );
+  if (summary.disputeFrozen === true) {
+    return {
+      ok: false,
+      response: jsonResponse(
+        {
+          error: "Account billing is frozen due to an open payment dispute.",
+          code: "ACCOUNT_DISPUTE_FROZEN",
+        },
+        402,
+      ),
+    };
   }
-  return null;
+  if (summary.paidEntitlementActive !== true) {
+    return {
+      ok: false,
+      response: jsonResponse({ error: PAID_PLAN_REQUIRED_ERROR, code: "PAID_PLAN_REQUIRED" }, 402),
+    };
+  }
+  return { ok: true, availableCredits: summary.availableCredits };
 }
 
 async function resolveByokForChatRequest(params: {
@@ -315,7 +634,10 @@ async function resolveInferenceAccess(
   session: ChatRouteSession,
   tier: SubscriptionTier,
   preferByokProvider?: ByokProvider,
-): ReturnType<typeof resolveByokForChatRequest> {
+): Promise<
+  | { readonly ok: true; readonly byok: AgentByokCredentials | null; readonly availableCredits?: number }
+  | { readonly ok: false; readonly response: Response }
+> {
   if (deps.freeOpenRouterByok && !session.user.isDemo && tier === "free") {
     const key = await deps.getByokCredentials?.(session.user.id, "openrouter");
     if (key?.provider === "openrouter" && key.apiKey.trim()) {
@@ -323,21 +645,36 @@ async function resolveInferenceAccess(
     }
     return {
       ok: false,
-      response: jsonResponse({
-        code: "FREE_OPENROUTER_KEY_REQUIRED",
-        error: "Connect your own OpenRouter key in Models & BYOK to use free AI.",
-      }, 402),
+      response: jsonResponse(
+        {
+          code: "FREE_OPENROUTER_KEY_REQUIRED",
+          error: "Connect your own OpenRouter key in Models & BYOK to use free AI.",
+        },
+        402,
+      ),
     };
   }
-  const paidGateError = await requirePaidEntitlementForChat(session, deps.billing);
-  if (paidGateError) return { ok: false, response: paidGateError };
-  return resolveByokForChatRequest({
+  const paidCheck = await requirePaidEntitlementForChat(session, deps.billing);
+  if (!paidCheck.ok) {
+    return { ok: false, response: paidCheck.response };
+  }
+  const byokCheck = await resolveByokForChatRequest({
     preferByokProvider,
     allowByokInference: deps.allowByokInference === true,
     tier,
     userId: session.user.id,
     getByokCredentials: deps.getByokCredentials,
   });
+  if (!byokCheck.ok) {
+    return byokCheck;
+  }
+  return {
+    ok: true,
+    byok: byokCheck.byok,
+    ...(typeof paidCheck.availableCredits === "number"
+      ? { availableCredits: paidCheck.availableCredits }
+      : {}),
+  };
 }
 
 async function reserveHoldChecked(params: {
@@ -345,6 +682,7 @@ async function reserveHoldChecked(params: {
   readonly userId: string;
   readonly workspaceId: string;
   readonly lane: ModelLane;
+  readonly requiredCredits?: number;
   readonly meter: UsageMeter;
   readonly allowFreeOwnInference?: boolean;
   readonly isDemo: boolean;
@@ -361,6 +699,9 @@ async function reserveHoldChecked(params: {
       {
         meter: params.meter,
         isDemo: params.isDemo,
+        ...(typeof params.requiredCredits === "number"
+          ? { requiredCredits: params.requiredCredits }
+          : {}),
         ...(params.allowFreeOwnInference ? { allowFreeOwnInference: true } : {}),
       },
     );
@@ -377,18 +718,6 @@ async function reserveHoldChecked(params: {
     }
     throw error;
   }
-}
-
-function jsonResponse(payload: unknown, status: number, extraHeaders?: Record<string, string>): Response {
-  return new Response(JSON.stringify(payload), {
-    status,
-    headers: {
-      "content-type": "application/json; charset=utf-8",
-      "cache-control": "no-store",
-      "x-content-type-options": "nosniff",
-      ...extraHeaders,
-    },
-  });
 }
 
 export function encodeSseEvent(event: WorkspaceSseEvent): string {
@@ -427,11 +756,9 @@ function toAgentHistory(
   const history: AgentMessage[] = [];
   for (const msg of messages.slice(-20)) {
     if (msg.role === "user" || msg.role === "assistant" || msg.role === "system") {
-      const msgAttachments = msg.content.attachments;
       history.push({
         role: msg.role,
         content: msg.content.text,
-        ...(msgAttachments && msgAttachments.length > 0 ? { attachments: msgAttachments } : {}),
       });
     }
   }
@@ -444,17 +771,13 @@ function toAgentHistory(
         ? { attachments: currentAttachments }
         : {}),
     });
-  } else if (
-    currentAttachments &&
-    currentAttachments.length > 0 &&
-    (!last.attachments || last.attachments.length === 0)
-  ) {
+  } else if (currentAttachments && currentAttachments.length > 0) {
     history[history.length - 1] = {
       ...last,
       attachments: currentAttachments,
     };
   }
-  return history;
+  return boundAgentMessageHistory(history);
 }
 
 function mapAgentEventToSse(event: AgentStreamEvent): WorkspaceSseEvent | null {
@@ -464,19 +787,13 @@ function mapAgentEventToSse(event: AgentStreamEvent): WorkspaceSseEvent | null {
   if (event.type === "intent") {
     return { type: "intent_upgrade", mode: event.mode, reason: event.reason };
   }
-  if (event.type === "file_op") {
-    return event;
-  }
-  if (event.type === "shell_op") {
-    return event;
-  }
-  if (event.type === "repair_plan") {
-    return event;
-  }
-  if (event.type === "usage") {
-    return event;
-  }
-  if (event.type === "error") {
+  if (
+    event.type === "file_op" ||
+    event.type === "shell_op" ||
+    event.type === "repair_plan" ||
+    event.type === "usage" ||
+    event.type === "error"
+  ) {
     return event;
   }
   return null;
@@ -490,7 +807,10 @@ interface StreamExecutionParams {
   readonly lane: ModelLane;
   readonly meter?: UsageMeter;
   readonly repairAttempt?: number;
-  readonly estimatedInputChars?: number;
+  readonly quotedInputTokens: number;
+  readonly worstCaseModel: string;
+  readonly wasUpstreamDispatched: () => boolean;
+  readonly onStreamFinished?: () => void;
   readonly sourceStream: AsyncIterable<AgentStreamEvent>;
   readonly billing: ChatBillingPort;
   readonly appendChatMessage?: ChatRouteDeps["appendChatMessage"];
@@ -498,32 +818,96 @@ interface StreamExecutionParams {
   readonly persistWorkspaceFileOps?: ChatRouteDeps["persistWorkspaceFileOps"];
 }
 
+function buildHangUpSettlementUsage(params: {
+  readonly lane: ModelLane;
+  readonly meter?: UsageMeter;
+  readonly quotedInputTokens: number;
+  readonly worstCaseModel: string;
+  readonly emittedChars: number;
+  readonly usageMetrics: AgentUsageMetrics | null;
+}): AgentUsageMetrics {
+  const hangUp = computeHangUpTokens(
+    params.quotedInputTokens,
+    params.usageMetrics?.inputTokens ?? 0,
+    params.emittedChars,
+  );
+  const model = params.usageMetrics?.model ?? params.worstCaseModel ?? DEFAULT_CLOUD_LANE_MODELS[params.lane];
+  const calculatedMicroUsd = calculateCostMicroUsd({
+    model,
+    inputTokens: hangUp.inputTokens,
+    outputTokens: hangUp.outputTokens,
+  });
+  const exactCostMicroUsd =
+    params.meter === "OwnInference"
+      ? 0
+      : Math.max(
+          MIN_ABORT_SETTLEMENT_MICRO_USD,
+          params.usageMetrics?.exactCostMicroUsd ?? 0,
+          calculatedMicroUsd,
+        );
+  return {
+    provider: params.usageMetrics?.provider ?? "platform_gateway",
+    model,
+    inputTokens: Math.max(1, hangUp.inputTokens),
+    outputTokens: Math.max(0, hangUp.outputTokens),
+    exactCostMicroUsd,
+  };
+}
+
+function buildCompletedFallbackUsage(params: {
+  readonly lane: ModelLane;
+  readonly meter?: UsageMeter;
+  readonly quotedInputTokens: number;
+  readonly worstCaseModel: string;
+  readonly emittedChars: number;
+}): AgentUsageMetrics {
+  const hangUp = computeHangUpTokens(params.quotedInputTokens, 0, params.emittedChars);
+  const model = params.worstCaseModel ?? DEFAULT_CLOUD_LANE_MODELS[params.lane];
+  const calculatedMicroUsd = calculateCostMicroUsd({
+    model,
+    inputTokens: hangUp.inputTokens,
+    outputTokens: hangUp.outputTokens,
+  });
+  const floorMicroUsd =
+    params.meter === "OwnInference" ? 0 : LANE_RESERVATION_FLOOR_CREDITS[params.lane] * 10_000;
+  return {
+    provider: "platform_gateway",
+    model,
+    inputTokens: Math.max(1, hangUp.inputTokens),
+    outputTokens: Math.max(1, hangUp.outputTokens),
+    exactCostMicroUsd:
+      params.meter === "OwnInference" ? 0 : Math.max(floorMicroUsd, calculatedMicroUsd),
+  };
+}
+
+function toUsageMetrics(
+  rawEvent: Extract<AgentStreamEvent, { readonly type: "usage" }>,
+): AgentUsageMetrics {
+  return {
+    provider: rawEvent.provider,
+    model: rawEvent.model,
+    inputTokens: rawEvent.inputTokens,
+    outputTokens: rawEvent.outputTokens,
+    ...(typeof rawEvent.cachedTokens === "number" ? { cachedTokens: rawEvent.cachedTokens } : {}),
+    exactCostMicroUsd: rawEvent.exactCostMicroUsd,
+    providerReportedCost: rawEvent.providerReportedCost === true,
+  };
+}
+
 function createMeteredSseResponse(params: StreamExecutionParams): Response {
   const encoder = new TextEncoder();
   let holdFinalized = false;
+  let slotReleased = false;
   let emittedChars = 0;
   let receivedUpstreamOutput = false;
   let usageMetrics: AgentUsageMetrics | null = null;
 
-  function buildPartialSettlementUsage(): AgentUsageMetrics {
-    if (usageMetrics && usageMetrics.exactCostMicroUsd > 0) {
-      return usageMetrics;
+  function releaseStreamSlotOnce(): void {
+    if (slotReleased) {
+      return;
     }
-    const estimatedOutputTokens = Math.max(1, Math.ceil(emittedChars / 4));
-    const estimatedInputTokens = Math.max(1, Math.ceil((params.estimatedInputChars ?? 0) / 4));
-    const model = usageMetrics?.model ?? DEFAULT_CLOUD_LANE_MODELS[params.lane];
-    const calculatedMicroUsd = calculateCostMicroUsd({
-      model,
-      inputTokens: estimatedInputTokens,
-      outputTokens: estimatedOutputTokens,
-    });
-    return {
-      provider: usageMetrics?.provider ?? "platform_gateway",
-      model,
-      inputTokens: estimatedInputTokens,
-      outputTokens: estimatedOutputTokens,
-      exactCostMicroUsd: Math.max(MIN_ABORT_SETTLEMENT_MICRO_USD, calculatedMicroUsd),
-    };
+    slotReleased = true;
+    params.onStreamFinished?.();
   }
 
   async function releaseHoldOnce(): Promise<void> {
@@ -542,9 +926,17 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
     if (holdFinalized) {
       return;
     }
-    if (receivedUpstreamOutput || emittedChars > 0 || usageMetrics !== null) {
+    const dispatched = params.wasUpstreamDispatched();
+    if (dispatched || receivedUpstreamOutput || emittedChars > 0 || usageMetrics !== null) {
       holdFinalized = true;
-      const partialUsage = buildPartialSettlementUsage();
+      const partialUsage = buildHangUpSettlementUsage({
+        lane: params.lane,
+        meter: params.meter,
+        quotedInputTokens: params.quotedInputTokens,
+        worstCaseModel: params.worstCaseModel,
+        emittedChars,
+        usageMetrics,
+      });
       try {
         await params.billing.settleHold(params.holdId, {
           exactCostMicroUsd: partialUsage.exactCostMicroUsd,
@@ -552,6 +944,7 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
           model: partialUsage.model,
           modelId: partialUsage.model,
           ...(params.meter ? { meter: params.meter } : {}),
+          authoritativeUsage: params.meter === "OwnInference" || usageMetrics?.providerReportedCost === true,
           idempotencyKey: `hold:${params.holdId}`,
         });
       } catch {
@@ -600,7 +993,6 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
             finishReason = "aborted";
             break;
           }
-
           if (rawEvent.type === "text_delta") {
             accumulatedText += rawEvent.delta;
             emittedChars += rawEvent.delta.length;
@@ -630,16 +1022,7 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
               await params.updateWorkspaceMode(params.workspaceId, "studio");
             }
           } else if (rawEvent.type === "usage") {
-            usageMetrics = {
-              provider: rawEvent.provider,
-              model: rawEvent.model,
-              inputTokens: rawEvent.inputTokens,
-              outputTokens: rawEvent.outputTokens,
-              ...(typeof rawEvent.cachedTokens === "number"
-                ? { cachedTokens: rawEvent.cachedTokens }
-                : {}),
-              exactCostMicroUsd: rawEvent.exactCostMicroUsd,
-            };
+            usageMetrics = toUsageMetrics(rawEvent);
             if (
               rawEvent.inputTokens > 0 ||
               rawEvent.outputTokens > 0 ||
@@ -674,13 +1057,15 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
           return;
         }
         holdFinalized = true;
-        const settledUsage = usageMetrics ?? {
-          provider: "platform_gateway",
-          model: DEFAULT_CLOUD_LANE_MODELS[params.lane],
-          inputTokens: Math.max(1, Math.ceil((params.estimatedInputChars ?? 0) / 4)),
-          outputTokens: Math.max(1, Math.ceil(emittedChars / 4)),
-          exactCostMicroUsd: LANE_RESERVATION_FLOOR_CREDITS[params.lane] * 5_000,
-        };
+        const settledUsage =
+          usageMetrics ??
+          buildCompletedFallbackUsage({
+            lane: params.lane,
+            meter: params.meter,
+            quotedInputTokens: params.quotedInputTokens,
+            worstCaseModel: params.worstCaseModel,
+            emittedChars,
+          });
 
         const settled = await params.billing.settleHold(params.holdId, {
           exactCostMicroUsd: settledUsage.exactCostMicroUsd,
@@ -688,6 +1073,7 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
           model: settledUsage.model,
           modelId: settledUsage.model,
           ...(params.meter ? { meter: params.meter } : {}),
+          authoritativeUsage: params.meter === "OwnInference" || usageMetrics?.providerReportedCost === true,
           idempotencyKey: `hold:${params.holdId}`,
         });
 
@@ -742,10 +1128,16 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
           enqueue({ type: "done", finishReason: "aborted" });
         }
         closeStream();
+      } finally {
+        releaseStreamSlotOnce();
       }
     },
     async cancel() {
-      await finalizeHoldOnAbortOrError();
+      try {
+        await finalizeHoldOnAbortOrError();
+      } finally {
+        releaseStreamSlotOnce();
+      }
     },
   });
 
@@ -764,10 +1156,13 @@ async function executeEnhanceRequest(
   deps: ChatRouteDeps,
   request: Request,
   session: ChatRouteSession,
+  freeDailyLimiter: FreeDailyLimiterState,
 ): Promise<Response> {
   const tier = (await deps.billing.getUserTier?.(session.user.id)) ?? "free";
   const access = await resolveInferenceAccess(deps, session, tier);
-  if (!access.ok) return access.response;
+  if (!access.ok) {
+    return access.response;
+  }
   const byok = access.byok;
 
   const rawBody: unknown = await request.json().catch(() => null);
@@ -777,6 +1172,13 @@ async function executeEnhanceRequest(
       { code: "INVALID_ENHANCE_REQUEST", error: "Provide a non-empty prompt to enhance." },
       400,
     );
+  }
+
+  if (byok?.freeOnly) {
+    const dailyCheck = freeDailyLimiter.consume(session.user.id);
+    if (!dailyCheck.ok) {
+      return dailyCheck.response;
+    }
   }
 
   const { prompt, workspaceId, stack } = parsed.data;
@@ -793,13 +1195,41 @@ async function executeEnhanceRequest(
     }
   }
 
+  const wireUserMessage = buildEnhancerWireUserMessage({
+    prompt,
+    ...(stack ? { stack } : {}),
+    ...(workspaceTitle ? { workspaceTitle } : {}),
+    ...(existingFiles && existingFiles.length > 0 ? { existingFiles } : {}),
+  });
+
   let holdId: string | null = null;
+  let quotedInputTokens = 1;
+  let wireMaxPrice: WireMaxPrice | undefined;
+  let effectiveMaxOutputTokens = DEFAULT_ENHANCE_MAX_OUTPUT_TOKENS;
+  const worstCaseFastModel = resolveWorstCaseLaneModel("fast");
+
   if (!session.user.isDemo && !byok?.freeOnly) {
+    const quoted = quoteAndClampPaidTurn({
+      lane: "fast",
+      systemPrompt: ENHANCE_SYSTEM_PROMPT,
+      messages: [{ role: "user", content: wireUserMessage }],
+      desiredMaxOutputTokens: DEFAULT_ENHANCE_MAX_OUTPUT_TOKENS,
+      minOutputTokens: 128,
+      availableCredits: access.availableCredits,
+    });
+    if (!quoted.ok) {
+      return quoted.response;
+    }
+    quotedInputTokens = quoted.quote.quotedInputTokens;
+    wireMaxPrice = quoted.quote.wireMaxPrice;
+    effectiveMaxOutputTokens = quoted.maxOutputTokens;
+    const requiredCredits = Math.max(LANE_RESERVATION_FLOOR_CREDITS.fast, quoted.quote.maxTotalCredits);
     const reserved = await reserveHoldChecked({
       billing: deps.billing,
       userId: session.user.id,
       workspaceId: workspaceId ?? "prompt_enhance",
       lane: "fast",
+      requiredCredits,
       meter: "MeteredInference",
       isDemo: false,
       tier,
@@ -810,6 +1240,12 @@ async function executeEnhanceRequest(
     holdId = reserved.holdId;
   }
 
+  let upstreamDispatched = false;
+  const onUpstreamDispatched: UpstreamDispatchHook = async () => {
+    await markHoldDispatchedOrThrow(deps.billing, holdId);
+    upstreamDispatched = true;
+  };
+
   try {
     const result = deps.enhancePromptFn
       ? await deps.enhancePromptFn({
@@ -819,6 +1255,9 @@ async function executeEnhanceRequest(
           ...(existingFiles && existingFiles.length > 0 ? { existingFiles } : {}),
           isDemo: session.user.isDemo,
           ...(byok ? { byok } : {}),
+          maxOutputTokens: effectiveMaxOutputTokens,
+          ...(wireMaxPrice ? { wireMaxPrice } : {}),
+          onUpstreamDispatched,
           signal: request.signal,
         })
       : await enhancePrompt({
@@ -830,24 +1269,36 @@ async function executeEnhanceRequest(
           signal: request.signal,
         });
 
+    const resultWithUsage = result as EnhancePromptResult;
+    if (resultWithUsage.upstreamDispatched) {
+      upstreamDispatched = true;
+    }
+
     if (holdId) {
-      if (result.mode === "live") {
-        const inputChars =
-          prompt.length + (stack?.length ?? 0) + (workspaceTitle?.length ?? 0) + 400;
-        const inputTokens = Math.max(1, Math.ceil(inputChars / 4));
-        const outputTokens = Math.max(1, Math.ceil(result.enhancedPrompt.length / 4));
-        const fastModel = DEFAULT_CLOUD_LANE_MODELS.fast;
-        const estimatedMicroUsd = calculateCostMicroUsd({
-          model: fastModel,
-          inputTokens,
-          outputTokens,
+      if (result.mode === "live" || upstreamDispatched) {
+        const reportedUsage = resultWithUsage.usage;
+        const hangUp = computeHangUpTokens(
+          quotedInputTokens,
+          reportedUsage?.inputTokens ?? 0,
+          result.enhancedPrompt.length,
+        );
+        const model = reportedUsage?.model ?? worstCaseFastModel;
+        const calculatedMicroUsd = calculateCostMicroUsd({
+          model,
+          inputTokens: hangUp.inputTokens,
+          outputTokens: hangUp.outputTokens,
         });
         await deps.billing.settleHold(holdId, {
-          exactCostMicroUsd: Math.max(MIN_ABORT_SETTLEMENT_MICRO_USD, estimatedMicroUsd),
-          provider: result.provider,
-          model: fastModel,
-          modelId: fastModel,
+          exactCostMicroUsd: Math.max(
+            MIN_ABORT_SETTLEMENT_MICRO_USD,
+            reportedUsage?.exactCostMicroUsd ?? 0,
+            calculatedMicroUsd,
+          ),
+          provider: reportedUsage?.provider ?? result.provider,
+          model,
+          modelId: model,
           meter: "MeteredInference",
+          authoritativeUsage: reportedUsage?.providerReportedCost === true,
           idempotencyKey: `hold:${holdId}`,
         });
       } else {
@@ -856,19 +1307,68 @@ async function executeEnhanceRequest(
     }
 
     if (byok?.freeOnly && result.mode !== "live") {
-      return jsonResponse({
-        code: "FREE_MODEL_UNAVAILABLE",
-        error: "OpenRouter could not enhance the prompt. Check your key and free-model limits.",
-      }, 502);
+      return jsonResponse(
+        {
+          code: "FREE_MODEL_UNAVAILABLE",
+          error: "OpenRouter could not enhance the prompt. Check your key and free-model limits.",
+        },
+        502,
+      );
     }
     return jsonResponse(result, 200);
   } catch (err) {
+    const errDispatched =
+      upstreamDispatched || (err instanceof EnhancePromptError && err.upstreamDispatched);
     if (holdId) {
       try {
-        await deps.billing.releaseHold(holdId);
+        if (errDispatched) {
+          const reportedUsage = err instanceof EnhancePromptError ? err.usage : undefined;
+          const hangUp = computeHangUpTokens(
+            quotedInputTokens,
+            reportedUsage?.inputTokens ?? 0,
+            0,
+          );
+          const model = reportedUsage?.model ?? worstCaseFastModel;
+          const calculatedMicroUsd = calculateCostMicroUsd({
+            model,
+            inputTokens: hangUp.inputTokens,
+            outputTokens: hangUp.outputTokens,
+          });
+          await deps.billing.settleHold(holdId, {
+            exactCostMicroUsd: Math.max(
+              MIN_ABORT_SETTLEMENT_MICRO_USD,
+              reportedUsage?.exactCostMicroUsd ?? 0,
+              calculatedMicroUsd,
+            ),
+            provider: reportedUsage?.provider ?? (err instanceof EnhancePromptError ? err.provider : "platform_gateway"),
+            model,
+            modelId: model,
+            meter: "MeteredInference",
+            authoritativeUsage: reportedUsage?.providerReportedCost === true,
+            idempotencyKey: `hold:${holdId}`,
+          });
+        } else {
+          await deps.billing.releaseHold(holdId);
+        }
       } catch {
         void 0;
       }
+    }
+    if (byok?.freeOnly) {
+      return jsonResponse(
+        {
+          code: "FREE_MODEL_UNAVAILABLE",
+          error:
+            err instanceof Error
+              ? err.message
+              : "OpenRouter could not enhance the prompt. Check your key and free-model limits.",
+        },
+        502,
+      );
+    }
+    if (err instanceof EnhancePromptError) {
+      const status = err.status >= 400 && err.status < 600 ? err.status : 502;
+      return jsonResponse({ code: err.code, error: err.message }, status);
     }
     throw err;
   }
@@ -879,6 +1379,8 @@ async function executeRepairRequest(
   request: Request,
   workspaceId: string,
   session: ChatRouteSession,
+  streamGuard: StreamGuardState,
+  freeDailyLimiter: FreeDailyLimiterState,
 ): Promise<Response> {
   const workspace = await deps.getWorkspaceForUser(session.user.id, workspaceId);
   if (!workspace) {
@@ -908,164 +1410,317 @@ async function executeRepairRequest(
   }
 
   const tier = (await deps.billing.getUserTier?.(session.user.id)) ?? "free";
-  const byokResolution = await resolveInferenceAccess(deps, session, tier, preferByokProvider);
-  if (!byokResolution.ok) {
-    return byokResolution.response;
+  const access = await resolveInferenceAccess(deps, session, tier, preferByokProvider);
+  if (!access.ok) {
+    return access.response;
   }
-  const byok = byokResolution.byok;
+  const byok = access.byok;
+  const isFreeOnly = Boolean(byok?.freeOnly);
 
-  const meter: UsageMeter = byok ? "OwnInference" : "MeteredInference";
-  const hold = await reserveHoldChecked({
-    billing: deps.billing,
-    userId: session.user.id,
-    workspaceId: workspace.id,
-    lane: "frontier_code",
-    meter,
-    ...(byok?.freeOnly ? { allowFreeOwnInference: true } : {}),
-    isDemo: session.user.isDemo,
-    tier,
-  });
-  if (!hold.ok) {
-    return hold.response;
+  const slot = streamGuard.acquire(session.user.id, tier, isFreeOnly);
+  if (!slot.ok) {
+    return slot.response;
   }
 
-  const estimatedInputChars =
-    errorTrace.length +
-    Object.values(relevantFiles).reduce((sum, content) => sum + content.length, 0);
+  try {
+    if (isFreeOnly) {
+      const dailyCheck = freeDailyLimiter.consume(session.user.id);
+      if (!dailyCheck.ok) {
+        slot.release();
+        return dailyCheck.response;
+      }
+    }
 
-  const runtimeAdapter = deps.resolveRuntimeAdapter(session, workspace, byok?.freeOnly);
-  const sourceStream = runtimeAdapter.planRepair({
-    workspaceId: workspace.id,
-    errorTrace,
-    relevantFiles,
-    attempt,
-    byok,
-    signal: request.signal,
-  });
+    const meter: UsageMeter = byok ? "OwnInference" : "MeteredInference";
+    const repairSystemPrompt = buildRepairSystemPrompt({
+      workspaceId: workspace.id,
+      errorTrace,
+      relevantFiles,
+      attempt,
+      byok,
+    });
+    const repairMessages: readonly AgentMessage[] = [
+      {
+        role: "user",
+        content: `Fix the error in workspace ${workspace.id} (attempt ${String(attempt)}).`,
+      },
+    ];
 
-  return createMeteredSseResponse({
-    requestSignal: request.signal,
-    userId: session.user.id,
-    workspaceId: workspace.id,
-    holdId: hold.holdId,
-    lane: "frontier_code",
-    meter,
-    repairAttempt: attempt,
-    estimatedInputChars,
-    sourceStream,
-    billing: deps.billing,
-    appendChatMessage: deps.appendChatMessage,
-    persistWorkspaceFileOps: deps.persistWorkspaceFileOps,
-  });
+    let requiredCredits: number | undefined;
+    let quotedInputTokens = Math.max(1, Math.ceil((repairSystemPrompt.length + 128) / 3));
+    let wireMaxPrice: WireMaxPrice | undefined;
+    let effectiveMaxOutputTokens = 16384;
+
+    if (!session.user.isDemo && !isFreeOnly && meter === "MeteredInference") {
+      const quoted = quoteAndClampPaidTurn({
+        lane: "frontier_code",
+        systemPrompt: repairSystemPrompt,
+        messages: repairMessages,
+        desiredMaxOutputTokens: 16384,
+        minOutputTokens: 256,
+        availableCredits: access.availableCredits,
+      });
+      if (!quoted.ok) {
+        slot.release();
+        return quoted.response;
+      }
+      quotedInputTokens = quoted.quote.quotedInputTokens;
+      wireMaxPrice = quoted.quote.wireMaxPrice;
+      effectiveMaxOutputTokens = quoted.maxOutputTokens;
+      requiredCredits = Math.max(
+        LANE_RESERVATION_FLOOR_CREDITS.frontier_code,
+        quoted.quote.maxTotalCredits,
+      );
+    }
+
+    const hold = await reserveHoldChecked({
+      billing: deps.billing,
+      userId: session.user.id,
+      workspaceId: workspace.id,
+      lane: "frontier_code",
+      ...(typeof requiredCredits === "number" ? { requiredCredits } : {}),
+      meter,
+      ...(isFreeOnly ? { allowFreeOwnInference: true } : {}),
+      isDemo: session.user.isDemo,
+      tier,
+    });
+    if (!hold.ok) {
+      slot.release();
+      return hold.response;
+    }
+
+    let upstreamDispatched = false;
+    const onUpstreamDispatched: UpstreamDispatchHook = async () => {
+      await markHoldDispatchedOrThrow(deps.billing, hold.holdId);
+      upstreamDispatched = true;
+    };
+
+    const effectiveSignal = isFreeOnly
+      ? composeAbortSignal(request.signal, FREE_STREAM_TIMEOUT_MS) ?? request.signal
+      : request.signal;
+    const runtimeAdapter = deps.resolveRuntimeAdapter(session, workspace, byok?.freeOnly);
+    const repairInput: PlatformPlanRepairInput = {
+      workspaceId: workspace.id,
+      errorTrace,
+      relevantFiles,
+      attempt,
+      byok,
+      signal: effectiveSignal,
+      maxOutputTokens: effectiveMaxOutputTokens,
+      ...(wireMaxPrice ? { wireMaxPrice } : {}),
+      onUpstreamDispatched,
+    };
+    const sourceStream = (
+      runtimeAdapter.planRepair as (input: PlatformPlanRepairInput) => AsyncIterable<AgentStreamEvent>
+    )(repairInput);
+
+    return createMeteredSseResponse({
+      requestSignal: effectiveSignal,
+      userId: session.user.id,
+      workspaceId: workspace.id,
+      holdId: hold.holdId,
+      lane: "frontier_code",
+      meter,
+      repairAttempt: attempt,
+      quotedInputTokens,
+      worstCaseModel: resolveWorstCaseLaneModel("frontier_code"),
+      wasUpstreamDispatched: () => upstreamDispatched,
+      onStreamFinished: slot.release,
+      sourceStream,
+      billing: deps.billing,
+      appendChatMessage: deps.appendChatMessage,
+      persistWorkspaceFileOps: deps.persistWorkspaceFileOps,
+    });
+  } catch (err) {
+    slot.release();
+    throw err;
+  }
 }
 
-export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
-  async function resolveAuth(
-    request: Request,
-    provided?: ChatRouteSession | null,
-  ): Promise<ChatRouteSession | null> {
-    if (provided) {
-      return provided;
-    }
-    if (deps.authenticate) {
-      return await deps.authenticate(request);
-    }
-    return null;
+async function executeChatRequest(
+  deps: ChatRouteDeps,
+  request: Request,
+  workspaceId: string,
+  session: ChatRouteSession,
+  streamGuard: StreamGuardState,
+  freeDailyLimiter: FreeDailyLimiterState,
+): Promise<Response> {
+  const workspace = await deps.getWorkspaceForUser(session.user.id, workspaceId);
+  if (!workspace) {
+    return jsonResponse({ code: "WORKSPACE_NOT_FOUND", error: "Workspace not found." }, 404);
   }
 
-  async function resolveTier(userId: string): Promise<SubscriptionTier> {
-    if (deps.billing.getUserTier) {
-      return await deps.billing.getUserTier(userId);
-    }
-    return "free";
+  const rawBody: unknown = await request.json().catch(() => null);
+  const parsed = chatRequestSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return jsonResponse(
+      { code: "INVALID_CHAT_REQUEST", error: "Invalid chat request payload." },
+      400,
+    );
   }
 
-  async function handleChat(
-    request: Request,
-    workspaceId: string,
-    session: ChatRouteSession,
-  ): Promise<Response> {
-    const workspace = await deps.getWorkspaceForUser(session.user.id, workspaceId);
-    if (!workspace) {
-      return jsonResponse({ code: "WORKSPACE_NOT_FOUND", error: "Workspace not found." }, 404);
-    }
+  const {
+    prompt,
+    lane: requestedLane,
+    mode,
+    workspaceSummary,
+    preferByokProvider,
+    attachments: rawAttachments,
+  } = parsed.data;
 
-    const rawBody: unknown = await request.json().catch(() => null);
-    const parsed = chatRequestSchema.safeParse(rawBody);
-    if (!parsed.success) {
+  let verifiedAttachments: readonly ImageAttachment[] | undefined;
+  if (rawAttachments && rawAttachments.length > 0) {
+    const attachmentCheck = validateImageAttachments(rawAttachments as readonly ImageAttachment[]);
+    if (!attachmentCheck.ok) {
       return jsonResponse(
-        { code: "INVALID_CHAT_REQUEST", error: "Invalid chat request payload." },
+        { code: "INVALID_IMAGE_ATTACHMENT", error: attachmentCheck.message },
         400,
       );
     }
+    verifiedAttachments = rawAttachments as readonly ImageAttachment[];
+  }
 
-    const {
-      prompt,
-      lane: requestedLane,
-      mode,
-      workspaceSummary,
-      preferByokProvider,
-      attachments: rawAttachments,
-    } = parsed.data;
+  const tier = (await deps.billing.getUserTier?.(session.user.id)) ?? "free";
+  const hasFiles = (workspaceSummary?.files.length ?? 0) > 0 || workspace.mode === "studio";
+  const inferredIntent = detectBuildIntent(
+    [
+      {
+        role: "user",
+        content: prompt,
+        ...(verifiedAttachments ? { attachments: verifiedAttachments } : {}),
+      },
+    ],
+    hasFiles,
+  );
+  const lane: ModelLane =
+    requestedLane ?? (mode === "studio" ? "frontier_code" : inferredIntent.recommendedLane);
 
-    let verifiedAttachments: readonly ImageAttachment[] | undefined;
-    if (rawAttachments && rawAttachments.length > 0) {
-      const attachmentCheck = validateImageAttachments(rawAttachments as readonly ImageAttachment[]);
-      if (!attachmentCheck.ok) {
-        return jsonResponse(
-          { code: "INVALID_IMAGE_ATTACHMENT", error: attachmentCheck.message },
-          400,
-        );
+  if (!TIER_DEFINITIONS[tier].allowedLanes.includes(lane)) {
+    return jsonResponse(
+      {
+        code: "LANE_NOT_ALLOWED",
+        error: `The ${lane} model lane requires a Scale subscription.`,
+        tier,
+        lane,
+        requiredTier: "scale",
+      },
+      403,
+    );
+  }
+
+  const access = await resolveInferenceAccess(deps, session, tier, preferByokProvider);
+  if (!access.ok) {
+    return access.response;
+  }
+  const byok = access.byok;
+  const isFreeOnly = Boolean(byok?.freeOnly);
+
+  if (isFreeOnly && verifiedAttachments && verifiedAttachments.length > 0) {
+    return jsonResponse(
+      {
+        code: "FREE_IMAGE_ATTACHMENTS_NOT_SUPPORTED",
+        error:
+          "Image attachments are not supported on the free OpenRouter model. Upgrade to Pro or Scale to attach images.",
+      },
+      400,
+    );
+  }
+
+  const slot = streamGuard.acquire(session.user.id, tier, isFreeOnly);
+  if (!slot.ok) {
+    return slot.response;
+  }
+
+  try {
+    if (isFreeOnly) {
+      const dailyCheck = freeDailyLimiter.consume(session.user.id);
+      if (!dailyCheck.ok) {
+        slot.release();
+        return dailyCheck.response;
       }
-      verifiedAttachments = rawAttachments as readonly ImageAttachment[];
     }
 
-    const tier = await resolveTier(session.user.id);
-    const hasFiles = (workspaceSummary?.files.length ?? 0) > 0 || workspace.mode === "studio";
-    const inferredIntent = detectBuildIntent(
-      [
-        {
-          role: "user",
-          content: prompt,
-          ...(verifiedAttachments ? { attachments: verifiedAttachments } : {}),
-        },
-      ],
-      hasFiles,
-    );
-    const lane: ModelLane =
-      requestedLane ?? (mode === "studio" ? "frontier_code" : inferredIntent.recommendedLane);
+    const [history, personalContext] = await Promise.all([
+      deps.listWorkspaceMessages ? deps.listWorkspaceMessages(workspace.id, 20) : Promise.resolve([]),
+      deps.getPersonalContext ? deps.getPersonalContext(session.user.id) : Promise.resolve(null),
+    ]);
 
-    if (!TIER_DEFINITIONS[tier].allowedLanes.includes(lane)) {
-      return jsonResponse(
-        {
-          code: "LANE_NOT_ALLOWED",
-          error: `The ${lane} model lane requires a Scale subscription.`,
-          tier,
-          lane,
-          requiredTier: "scale",
-        },
-        403,
+    const agentMessages = toAgentHistory(history, prompt, verifiedAttachments);
+    const chatSystemPrompt = buildChatSystemPrompt({
+      userId: session.user.id,
+      workspaceId: workspace.id,
+      tier,
+      lane,
+      personalContext,
+      ...(workspaceSummary ? { workspaceSummary } : {}),
+      messages: agentMessages,
+      byok,
+    });
+
+    const meter: UsageMeter = byok ? "OwnInference" : "MeteredInference";
+    const desiredMaxOutputTokens = lane === "fast" ? 2048 : 16384;
+    let requiredCredits: number | undefined;
+    let quotedInputTokens = Math.max(
+      1,
+      Math.ceil(
+        (chatSystemPrompt.length +
+          agentMessages.reduce((sum, msg) => sum + msg.content.length, 0)) /
+          3,
+      ),
+    );
+    let wireMaxPrice: WireMaxPrice | undefined;
+    let effectiveMaxOutputTokens = desiredMaxOutputTokens;
+
+    if (!session.user.isDemo && !isFreeOnly && meter === "MeteredInference") {
+      const quoted = quoteAndClampPaidTurn({
+        lane,
+        systemPrompt: chatSystemPrompt,
+        messages: agentMessages,
+        desiredMaxOutputTokens,
+        minOutputTokens: 256,
+        availableCredits: access.availableCredits,
+      });
+      if (!quoted.ok) {
+        slot.release();
+        return quoted.response;
+      }
+      quotedInputTokens = quoted.quote.quotedInputTokens;
+      wireMaxPrice = quoted.quote.wireMaxPrice;
+      effectiveMaxOutputTokens = quoted.maxOutputTokens;
+      requiredCredits = Math.max(
+        LANE_RESERVATION_FLOOR_CREDITS[lane],
+        quoted.quote.maxTotalCredits,
       );
     }
 
-    const byokResolution = await resolveInferenceAccess(deps, session, tier, preferByokProvider);
-    if (!byokResolution.ok) {
-      return byokResolution.response;
+    if (deps.checkStorageQuota) {
+      const userMessageBytes = Buffer.byteLength(
+        JSON.stringify({
+          text: prompt,
+          ...(verifiedAttachments ? { attachments: verifiedAttachments } : {}),
+        }),
+        "utf8",
+      );
+      const quota = deps.checkStorageQuota(session.user.id, tier, userMessageBytes);
+      if (!quota.ok) {
+        slot.release();
+        return jsonResponse({ code: quota.code, error: quota.error }, quota.status);
+      }
     }
-    const byok = byokResolution.byok;
 
-    const meter: UsageMeter = byok ? "OwnInference" : "MeteredInference";
     const hold = await reserveHoldChecked({
       billing: deps.billing,
       userId: session.user.id,
       workspaceId: workspace.id,
       lane,
+      ...(typeof requiredCredits === "number" ? { requiredCredits } : {}),
       meter,
-      ...(byok?.freeOnly ? { allowFreeOwnInference: true } : {}),
+      ...(isFreeOnly ? { allowFreeOwnInference: true } : {}),
       isDemo: session.user.isDemo,
       tier,
     });
     if (!hold.ok) {
+      slot.release();
       return hold.response;
     }
 
@@ -1086,16 +1741,17 @@ export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
       });
     }
 
-    const [history, personalContext] = await Promise.all([
-      deps.listWorkspaceMessages ? deps.listWorkspaceMessages(workspace.id, 20) : Promise.resolve([]),
-      deps.getPersonalContext ? deps.getPersonalContext(session.user.id) : Promise.resolve(null),
-    ]);
+    let upstreamDispatched = false;
+    const onUpstreamDispatched: UpstreamDispatchHook = async () => {
+      await markHoldDispatchedOrThrow(deps.billing, hold.holdId);
+      upstreamDispatched = true;
+    };
 
-    const agentMessages = toAgentHistory(history, prompt, verifiedAttachments);
-    const estimatedInputChars = agentMessages.reduce((sum, msg) => sum + msg.content.length, 0);
-
+    const effectiveSignal = isFreeOnly
+      ? composeAbortSignal(request.signal, FREE_STREAM_TIMEOUT_MS) ?? request.signal
+      : request.signal;
     const runtimeAdapter = deps.resolveRuntimeAdapter(session, workspace, byok?.freeOnly);
-    const sourceStream = runtimeAdapter.streamTurn({
+    const streamInput: PlatformStreamTurnInput = {
       userId: session.user.id,
       workspaceId: workspace.id,
       tier,
@@ -1104,33 +1760,67 @@ export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
       ...(workspaceSummary ? { workspaceSummary } : {}),
       messages: agentMessages,
       byok,
-      signal: request.signal,
-    });
+      signal: effectiveSignal,
+      maxOutputTokens: effectiveMaxOutputTokens,
+      ...(wireMaxPrice ? { wireMaxPrice } : {}),
+      onUpstreamDispatched,
+    };
+    const sourceStream = (
+      runtimeAdapter.streamTurn as (input: PlatformStreamTurnInput) => AsyncIterable<AgentStreamEvent>
+    )(streamInput);
 
     return createMeteredSseResponse({
-      requestSignal: request.signal,
+      requestSignal: effectiveSignal,
       userId: session.user.id,
       workspaceId: workspace.id,
       holdId: hold.holdId,
       lane,
       meter,
-      estimatedInputChars,
+      quotedInputTokens,
+      worstCaseModel: resolveWorstCaseLaneModel(lane),
+      wasUpstreamDispatched: () => upstreamDispatched,
+      onStreamFinished: slot.release,
       sourceStream,
       billing: deps.billing,
       appendChatMessage: deps.appendChatMessage,
       updateWorkspaceMode: deps.updateWorkspaceMode,
       persistWorkspaceFileOps: deps.persistWorkspaceFileOps,
     });
+  } catch (err) {
+    slot.release();
+    throw err;
+  }
+}
+
+export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
+  const clock = deps.now ?? (() => Date.now());
+  const streamGuard = createStreamConcurrencyGuard();
+  const freeDailyLimiter = createFreeDailyTurnLimiter(deps.consumeFreeDailyTurn, clock);
+
+  async function resolveAuth(
+    request: Request,
+    provided?: ChatRouteSession | null,
+  ): Promise<ChatRouteSession | null> {
+    if (provided) {
+      return provided;
+    }
+    if (deps.authenticate) {
+      return await deps.authenticate(request);
+    }
+    return null;
   }
 
+  const handleChat: ChatRoutesHandler["handleChat"] = (request, workspaceId, session) =>
+    executeChatRequest(deps, request, workspaceId, session, streamGuard, freeDailyLimiter);
+
   const handleRepair: ChatRoutesHandler["handleRepair"] = (request, workspaceId, session) =>
-    executeRepairRequest(deps, request, workspaceId, session);
+    executeRepairRequest(deps, request, workspaceId, session, streamGuard, freeDailyLimiter);
 
   async function handleEnhance(
     request: Request,
     session: ChatRouteSession,
   ): Promise<Response> {
-    return executeEnhanceRequest(deps, request, session);
+    return executeEnhanceRequest(deps, request, session, freeDailyLimiter);
   }
 
   async function handle(

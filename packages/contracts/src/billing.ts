@@ -144,6 +144,7 @@ export interface SubscriptionRecord {
   readonly periodStart: number;
   readonly periodEnd: number;
   readonly cancelAtPeriodEnd: boolean;
+  readonly disputeFrozen?: boolean;
 }
 
 export interface CreditBalanceRecord {
@@ -162,7 +163,9 @@ export interface CreditHoldRecord {
   readonly reservedCredits: number;
   readonly lane: ModelLane;
   readonly expiresAt: number;
+  readonly dispatchedAt?: number | null;
   readonly settledAt: number | null;
+  readonly unresolvedExposureCents?: number;
 }
 
 export interface CreditLedgerEntry {
@@ -219,6 +222,7 @@ export interface CreditSummary {
   readonly billingMode: BillingMode;
   readonly cancelAtPeriodEnd: boolean;
   readonly paidEntitlementActive?: boolean;
+  readonly disputeFrozen?: boolean;
   readonly includedUsageCents?: number;
   readonly includedUsedCents?: number;
   readonly includedRemainingCents?: number;

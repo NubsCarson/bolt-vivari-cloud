@@ -1,6 +1,19 @@
-import { isBillingError } from "@repo/billing";
+import {
+  buildContextExtractionPrompt,
+  calculateCostMicroUsd,
+  clampMaxOutputTokensForBudget,
+  DEFAULT_CLOUD_LANE_MODELS,
+  lookupModelPricing,
+  OPENROUTER_LANE_FALLBACK_MODELS,
+  quoteExactWirePayload,
+  QuoteValidationError,
+  type PlatformExtractContextInput,
+  type UpstreamDispatchHook,
+} from "@repo/ai-gateway";
+import { computeHangUpTokens, isBillingError } from "@repo/billing";
 import {
   GOOGLE_CONTEXT_SCOPES,
+  LANE_RESERVATION_FLOOR_CREDITS,
   type AgentRuntimeAdapter,
   type BuildSuggestion,
   type BuildSuggestionDraft,
@@ -9,6 +22,7 @@ import {
   type ContextSourceMode,
   type ContextSourceStats,
   type CreditSummary,
+  type ExtractContextProfileResult,
   type ModelLane,
   type PersonalContextProfile,
   type QuotaExceededPayload,
@@ -56,7 +70,11 @@ export interface ContextBillingPort {
     userId: string,
     workspaceId: string,
     lane: ModelLane,
-    options?: { readonly meter?: UsageMeter; readonly isDemo?: boolean },
+    options?: {
+      readonly requiredCredits?: number;
+      readonly meter?: UsageMeter;
+      readonly isDemo?: boolean;
+    },
   ):
     | { readonly ok: true; readonly holdId: string; readonly reservedCredits: number }
     | {
@@ -80,6 +98,7 @@ export interface ContextBillingPort {
             readonly payload?: QuotaExceededPayload;
           }
       >;
+  markHoldDispatched?(holdId: string): unknown;
   settleHold(
     holdId: string,
     usage: {
@@ -88,6 +107,7 @@ export interface ContextBillingPort {
       readonly model?: string | null;
       readonly modelId?: string | null;
       readonly meter?: UsageMeter;
+      readonly authoritativeUsage?: boolean;
       readonly idempotencyKey?: string;
     },
   ): unknown;
@@ -126,6 +146,15 @@ export interface ContextRoutesHandler {
   revokeContext(request: Request, session: ContextRouteSession): Promise<Response>;
 }
 
+class ContextRouteResponseError extends Error {
+  readonly response: Response;
+  constructor(response: Response) {
+    super("Context route response short-circuit");
+    this.name = "ContextRouteResponseError";
+    this.response = response;
+  }
+}
+
 const syncBodySchema = z
   .object({
     mode: z.enum(["google_live", "demo_seed", "manual"]).optional(),
@@ -142,6 +171,9 @@ const patchBodySchema = z.object({
 const PROFILE_TTL_MS = 30 * 86_400_000;
 const PAID_PLAN_REQUIRED_ERROR = "Active paid Pro or Scale plan with settled usage balance required.";
 const MIN_CONTEXT_SYNC_MICRO_USD = 10_000;
+const CONTEXT_EXTRACT_MAX_OUTPUT_TOKENS = 2048;
+const CONTEXT_EXTRACT_SYSTEM_PROMPT =
+  "You extract privacy-safe structured workflow profiles and app build ideas as strict JSON.";
 
 function jsonResponse(payload: unknown, status: number, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(payload), {
@@ -153,6 +185,20 @@ function jsonResponse(payload: unknown, status: number, extraHeaders?: Record<st
       ...extraHeaders,
     },
   });
+}
+
+function resolveWorstCaseFastModel(): string {
+  let best = DEFAULT_CLOUD_LANE_MODELS.fast;
+  let bestScore = -1;
+  for (const model of OPENROUTER_LANE_FALLBACK_MODELS.fast) {
+    const rates = lookupModelPricing(model);
+    const score = rates.inputMicroUsdPerMillion + rates.outputMicroUsdPerMillion;
+    if (score > bestScore) {
+      bestScore = score;
+      best = model;
+    }
+  }
+  return best;
 }
 
 function hasRequiredContextScopes(session: ContextRouteSession): boolean {
@@ -186,6 +232,125 @@ function buildProfileResponse(
   };
 }
 
+function buildMeteredContextAdapter(params: {
+  readonly baseAdapter: AgentRuntimeAdapter;
+  readonly billing: ContextBillingPort;
+  readonly userId: string;
+  readonly availableCredits: number;
+  readonly onHoldReserved: (holdId: string, quotedInputTokens: number) => void;
+  readonly onDispatched: () => void;
+}): AgentRuntimeAdapter {
+  return {
+    id: params.baseAdapter.id,
+    streamTurn: (input) => params.baseAdapter.streamTurn(input),
+    planRepair: (input) => params.baseAdapter.planRepair(input),
+    async extractContextProfile(extractInput): Promise<ExtractContextProfileResult> {
+      const wireUserPrompt = buildContextExtractionPrompt(extractInput.signals);
+      const wireMessages = [{ role: "user" as const, content: wireUserPrompt }];
+      let maxOutputTokens = CONTEXT_EXTRACT_MAX_OUTPUT_TOKENS;
+      let quote;
+      try {
+        quote = quoteExactWirePayload({
+          lane: "fast",
+          systemPrompt: CONTEXT_EXTRACT_SYSTEM_PROMPT,
+          messages: wireMessages,
+          maxOutputTokens,
+        });
+        if (params.availableCredits > 0 && quote.maxTotalCredits > params.availableCredits) {
+          const clamped = clampMaxOutputTokensForBudget({
+            lane: "fast",
+            systemPrompt: CONTEXT_EXTRACT_SYSTEM_PROMPT,
+            messages: wireMessages,
+            desiredMaxOutputTokens: CONTEXT_EXTRACT_MAX_OUTPUT_TOKENS,
+            availableCredits: params.availableCredits,
+            minOutputTokens: 256,
+          });
+          if (clamped > 0) {
+            maxOutputTokens = clamped;
+            quote = quoteExactWirePayload({
+              lane: "fast",
+              systemPrompt: CONTEXT_EXTRACT_SYSTEM_PROMPT,
+              messages: wireMessages,
+              maxOutputTokens: clamped,
+            });
+          }
+        }
+      } catch (err) {
+        if (err instanceof QuoteValidationError) {
+          throw new ContextRouteResponseError(
+            jsonResponse({ code: err.code, error: err.message }, 400),
+          );
+        }
+        throw err;
+      }
+
+      const requiredCredits = Math.max(LANE_RESERVATION_FLOOR_CREDITS.fast, quote.maxTotalCredits);
+      let holdId: string;
+      try {
+        const hold = await params.billing.reserveHold(params.userId, "context_sync", "fast", {
+          requiredCredits,
+          meter: "MeteredInference",
+          isDemo: false,
+        });
+        if (!hold.ok) {
+          throw new ContextRouteResponseError(
+            jsonResponse(
+              hold.payload ?? {
+                code: "QUOTA_EXCEEDED",
+                error: hold.message ?? "Insufficient usage balance for context sync.",
+              },
+              402,
+            ),
+          );
+        }
+        holdId = hold.holdId;
+      } catch (err) {
+        if (err instanceof ContextRouteResponseError) {
+          throw err;
+        }
+        if (isBillingError(err)) {
+          throw new ContextRouteResponseError(
+            jsonResponse({ error: err.message, code: err.code }, err.statusCode),
+          );
+        }
+        throw err;
+      }
+
+      params.onHoldReserved(holdId, quote.quotedInputTokens);
+
+      const onUpstreamDispatched: UpstreamDispatchHook = async () => {
+        if (params.billing.markHoldDispatched) {
+          const markResult = (await params.billing.markHoldDispatched(holdId)) as
+            | boolean
+            | { readonly marked?: unknown }
+            | null
+            | undefined;
+          const marked =
+            typeof markResult === "boolean"
+              ? markResult
+              : markResult !== null && typeof markResult === "object" && "marked" in markResult
+                ? markResult.marked === true
+                : true;
+          if (!marked) {
+            throw new Error(
+              "HOLD_DISPATCH_REJECTED: Credit hold could not transition to dispatched.",
+            );
+          }
+        }
+        params.onDispatched();
+      };
+
+      const extendedInput: PlatformExtractContextInput = {
+        ...extractInput,
+        maxOutputTokens,
+        wireMaxPrice: quote.wireMaxPrice,
+        onUpstreamDispatched,
+      };
+      return await params.baseAdapter.extractContextProfile(extendedInput);
+    },
+  };
+}
+
 async function executeContextSync(
   deps: ContextRouteDeps,
   request: Request,
@@ -212,7 +377,7 @@ async function executeContextSync(
   }
 
   let accessToken: string | null = null;
-  let holdId: string | null = null;
+  let availableCredits = 0;
   if (sourceMode === "google_live") {
     if (!session.user.isDemo) {
       if (!deps.billing) {
@@ -222,12 +387,22 @@ async function executeContextSync(
         );
       }
       const summary = await deps.billing.getCreditSummary(session.user.id, { isDemo: false });
+      if (summary.disputeFrozen === true) {
+        return jsonResponse(
+          {
+            error: "Account billing is frozen due to an open payment dispute.",
+            code: "ACCOUNT_DISPUTE_FROZEN",
+          },
+          402,
+        );
+      }
       if (summary.paidEntitlementActive !== true) {
         return jsonResponse(
           { error: PAID_PLAN_REQUIRED_ERROR, code: "PAID_PLAN_REQUIRED" },
           402,
         );
       }
+      availableCredits = summary.availableCredits;
     }
     if (!hasRequiredContextScopes(session)) {
       return jsonResponse(
@@ -248,30 +423,34 @@ async function executeContextSync(
         403,
       );
     }
-    if (!session.user.isDemo && deps.billing) {
-      try {
-        const hold = await deps.billing.reserveHold(session.user.id, "context_sync", "fast", {
-          meter: "MeteredInference",
-          isDemo: false,
-        });
-        if (!hold.ok) {
-          return jsonResponse(
-            hold.payload ?? {
-              code: "QUOTA_EXCEEDED",
-              error: hold.message ?? "Insufficient usage balance for context sync.",
-            },
-            402,
-          );
-        }
-        holdId = hold.holdId;
-      } catch (err) {
-        if (isBillingError(err)) {
-          return jsonResponse({ error: err.message, code: err.code }, err.statusCode);
-        }
-        throw err;
-      }
-    }
   }
+
+  const holdState: {
+    holdId: string | null;
+    quotedInputTokens: number;
+    upstreamDispatched: boolean;
+  } = {
+    holdId: null,
+    quotedInputTokens: 1,
+    upstreamDispatched: false,
+  };
+  const baseAdapter = deps.resolveRuntimeAdapter(session);
+  const runtimeAdapter =
+    sourceMode === "google_live" && !session.user.isDemo && deps.billing
+      ? buildMeteredContextAdapter({
+          baseAdapter,
+          billing: deps.billing,
+          userId: session.user.id,
+          availableCredits,
+          onHoldReserved: (id, quotedTokens) => {
+            holdState.holdId = id;
+            holdState.quotedInputTokens = quotedTokens;
+          },
+          onDispatched: () => {
+            holdState.upstreamDispatched = true;
+          },
+        })
+      : baseAdapter;
 
   const nowMs = deps.now ? deps.now() : Date.now();
   try {
@@ -279,7 +458,7 @@ async function executeContextSync(
       userId: session.user.id,
       sourceMode,
       accessToken,
-      runtimeAdapter: deps.resolveRuntimeAdapter(session),
+      runtimeAdapter,
       ...(typeof parsed.data?.windowDays === "number"
         ? { windowDays: parsed.data.windowDays }
         : {}),
@@ -288,14 +467,16 @@ async function executeContextSync(
       now: nowMs,
     });
 
-    if (holdId && deps.billing) {
-      await deps.billing.settleHold(holdId, {
+    if (holdState.holdId && deps.billing) {
+      const activeHoldId = holdState.holdId;
+      await deps.billing.settleHold(activeHoldId, {
         exactCostMicroUsd: Math.max(MIN_CONTEXT_SYNC_MICRO_USD, result.usage.exactCostMicroUsd),
         provider: result.usage.provider,
         model: result.usage.model,
         modelId: result.usage.model,
         meter: "MeteredInference",
-        idempotencyKey: `hold:${holdId}`,
+        authoritativeUsage: result.usage.providerReportedCost === true,
+        idempotencyKey: `hold:${activeHoldId}`,
       });
     }
 
@@ -310,12 +491,35 @@ async function executeContextSync(
 
     return jsonResponse(buildProfileResponse(session, saved), 200);
   } catch (err) {
-    if (holdId && deps.billing) {
+    if (holdState.holdId && deps.billing) {
+      const activeHoldId = holdState.holdId;
       try {
-        await deps.billing.releaseHold(holdId);
+        if (holdState.upstreamDispatched) {
+          const worstFastModel = resolveWorstCaseFastModel();
+          const hangUp = computeHangUpTokens(holdState.quotedInputTokens, 0, 0);
+          const calculatedMicroUsd = calculateCostMicroUsd({
+            model: worstFastModel,
+            inputTokens: hangUp.inputTokens,
+            outputTokens: hangUp.outputTokens,
+          });
+          await deps.billing.settleHold(activeHoldId, {
+            exactCostMicroUsd: Math.max(MIN_CONTEXT_SYNC_MICRO_USD, calculatedMicroUsd),
+            provider: "platform_gateway",
+            model: worstFastModel,
+            modelId: worstFastModel,
+            meter: "MeteredInference",
+            authoritativeUsage: false,
+            idempotencyKey: `hold:${activeHoldId}`,
+          });
+        } else {
+          await deps.billing.releaseHold(activeHoldId);
+        }
       } catch {
         void 0;
       }
+    }
+    if (err instanceof ContextRouteResponseError) {
+      return err.response;
     }
     if (err instanceof GoogleContextAuthError) {
       const status = err.status === 401 || err.status === 403 ? err.status : 502;

@@ -1,8 +1,37 @@
+import { randomBytes } from "node:crypto";
 import {
   createDurableObjectSqlDbStore,
   type DurableObjectStorageLike,
 } from "@repo/db";
-import { createApiApp, type ApiApp, type ApiEnvMap } from "./app.ts";
+import {
+  computeApiHealthStatus,
+  createApiApp,
+  DEV_MASTER_KEY_FALLBACK,
+  enforceRequestBodyCap,
+  finalizeApiResponse,
+  isKnownApiPath,
+  resolveAllowDemoMode,
+  resolveGoogleOAuthConfig,
+  resolveMaxRequestBodyBytes,
+  type ApiApp,
+  type ApiEnvMap,
+} from "./app.ts";
+import { renderInitialsAvatarSvg } from "./auth/demo-seed.ts";
+import {
+  buildGoogleAuthUrl,
+  generatePkcePair,
+  OAUTH_STATE_COOKIE_NAME,
+  signOAuthState,
+  verifyOAuthState,
+} from "./auth/google-oauth.ts";
+import {
+  buildClearSessionCookie,
+  checkFetchMetadata,
+  extractRawSessionCookie,
+  isSecureRequest,
+  jsonResponse,
+  parseCookies,
+} from "./middleware/index.ts";
 
 export interface DurableObjectIdLike {
   toString(): string;
@@ -49,6 +78,14 @@ export interface BoltCloudWorkerEnv {
   readonly STRIPE_PRICE_TOPUP_2500?: string;
   readonly STRIPE_PRICE_TOPUP_10000?: string;
   readonly STRIPE_PRICE_TOPUP_5000?: string;
+  readonly VIBECLOUD_API_URL?: string;
+  readonly PROJECT_DAILY_SPEND_CAP_CENTS?: string;
+  readonly PROJECT_TOTAL_SPEND_CAP_CENTS?: string;
+  readonly GLOBAL_AI_KILL_SWITCH?: string;
+  readonly ENFORCE_NET_INFLOW_POOL?: string;
+  readonly FREE_DAILY_TURN_CAP?: string;
+  readonly MAX_GLOBAL_CONCURRENT_STREAMS?: string;
+  readonly MAX_DO_STORAGE_BYTES?: string;
 }
 
 const PREVIEW_BRIDGE_PATHS = new Set([
@@ -97,6 +134,14 @@ function extractApiEnv(env: BoltCloudWorkerEnv, fallbackOrigin?: string): ApiEnv
     "STRIPE_PRICE_TOPUP_2500",
     "STRIPE_PRICE_TOPUP_10000",
     "STRIPE_PRICE_TOPUP_5000",
+    "VIBECLOUD_API_URL",
+    "PROJECT_DAILY_SPEND_CAP_CENTS",
+    "PROJECT_TOTAL_SPEND_CAP_CENTS",
+    "GLOBAL_AI_KILL_SWITCH",
+    "ENFORCE_NET_INFLOW_POOL",
+    "FREE_DAILY_TURN_CAP",
+    "MAX_GLOBAL_CONCURRENT_STREAMS",
+    "MAX_DO_STORAGE_BYTES",
   ];
   for (const key of keys) {
     const value = env[key];
@@ -212,6 +257,265 @@ function withSpaIsolationHeaders(
   });
 }
 
+function buildOAuthStateCookie(value: string, secure: boolean, maxAgeSeconds: number): string {
+  const flags = secure ? "HttpOnly; Secure; SameSite=Lax; Path=/" : "HttpOnly; SameSite=Lax; Path=/";
+  return `${OAUTH_STATE_COOKIE_NAME}=${encodeURIComponent(value)}; ${flags}; Max-Age=${String(maxAgeSeconds)}`;
+}
+
+function tryHandleStatelessAuthPath(
+  request: Request,
+  url: URL,
+  method: string,
+  apiEnv: ApiEnvMap,
+): Response | null {
+  const hasSessionCookie = extractRawSessionCookie(request) !== null;
+  if (url.pathname === "/api/auth/me") {
+    if (method !== "GET") {
+      return jsonResponse({ error: "Method not allowed", code: "METHOD_NOT_ALLOWED" }, 405, {
+        allow: "GET",
+      });
+    }
+    if (!hasSessionCookie) {
+      return jsonResponse(
+        {
+          authenticated: false,
+          user: null,
+          scopes: [],
+          hasContextScopes: false,
+          isDemo: false,
+          billing: null,
+        },
+        200,
+      );
+    }
+    return null;
+  }
+
+  if (url.pathname === "/api/auth/avatar") {
+    if (method !== "GET") {
+      return jsonResponse({ error: "Method not allowed", code: "METHOD_NOT_ALLOWED" }, 405, {
+        allow: "GET",
+      });
+    }
+    if (!hasSessionCookie) {
+      return new Response(renderInitialsAvatarSvg("User"), {
+        status: 200,
+        headers: {
+          "content-type": "image/svg+xml; charset=utf-8",
+          "cache-control": "private, max-age=3600",
+          "cross-origin-resource-policy": "same-origin",
+          "x-content-type-options": "nosniff",
+        },
+      });
+    }
+    return null;
+  }
+
+  if (url.pathname === "/api/auth/logout") {
+    if (method !== "POST") {
+      return jsonResponse({ error: "Method not allowed", code: "METHOD_NOT_ALLOWED" }, 405, {
+        allow: "POST",
+      });
+    }
+    if (!hasSessionCookie) {
+      return jsonResponse(
+        { ok: true },
+        200,
+        {
+          "set-cookie": buildClearSessionCookie(isSecureRequest(request)),
+          "clear-site-data": '"cookies", "storage", "cache"',
+        },
+      );
+    }
+    return null;
+  }
+
+  if (url.pathname === "/api/auth/demo") {
+    if (method !== "POST") {
+      return jsonResponse({ error: "Method not allowed", code: "METHOD_NOT_ALLOWED" }, 405, {
+        allow: "POST",
+      });
+    }
+    if (!resolveAllowDemoMode(apiEnv)) {
+      return jsonResponse(
+        {
+          error: "Demo mode is disabled in production. Sign in with Google to continue.",
+          code: "DEMO_DISABLED",
+        },
+        403,
+      );
+    }
+    return null;
+  }
+
+  const appBaseUrl = apiEnv.APP_BASE_URL?.trim() || url.origin;
+  const masterKey = apiEnv.MASTER_ENCRYPTION_KEY?.trim() || DEV_MASTER_KEY_FALLBACK;
+  const googleOAuth = resolveGoogleOAuthConfig(apiEnv, appBaseUrl, `${masterKey}:oauth-state`);
+
+  if (url.pathname === "/api/auth/google/start") {
+    if (method !== "GET") {
+      return jsonResponse({ error: "Method not allowed", code: "METHOD_NOT_ALLOWED" }, 405, {
+        allow: "GET",
+      });
+    }
+    if (!googleOAuth) {
+      return jsonResponse(
+        {
+          code: "GOOGLE_OAUTH_NOT_CONFIGURED",
+          error: "Google OAuth credentials are not configured on this server; use Interactive Demo mode.",
+          demoAvailable: true,
+        },
+        503,
+      );
+    }
+    const mode = url.searchParams.get("mode") === "connect_context" ? "connect_context" : "signin";
+    if (mode === "connect_context") {
+      if (!hasSessionCookie) {
+        return jsonResponse({ error: "Sign in before connecting Gmail & Calendar context" }, 401);
+      }
+      return null;
+    }
+    const pkce = generatePkcePair();
+    const state = randomBytes(24).toString("base64url");
+    const signed = signOAuthState(
+      {
+        state,
+        verifier: pkce.verifier,
+        mode: "signin",
+        userId: null,
+        issuedAt: Date.now(),
+      },
+      googleOAuth.stateSigningKey,
+    );
+    const redirectLocation = buildGoogleAuthUrl(googleOAuth, {
+      state,
+      codeChallenge: pkce.challenge,
+      mode: "signin",
+    });
+    return new Response(null, {
+      status: 302,
+      headers: {
+        location: redirectLocation,
+        "cache-control": "no-store",
+        "set-cookie": buildOAuthStateCookie(signed, isSecureRequest(request), 600),
+      },
+    });
+  }
+
+  if (url.pathname === "/api/auth/google/callback") {
+    if (method !== "GET") {
+      return jsonResponse({ error: "Method not allowed", code: "METHOD_NOT_ALLOWED" }, 405, {
+        allow: "GET",
+      });
+    }
+    if (!googleOAuth) {
+      return jsonResponse({ error: "Google OAuth is not configured" }, 503);
+    }
+    const secure = isSecureRequest(request);
+    const errorParam = url.searchParams.get("error");
+    if (errorParam) {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          location: `/?auth_error=${encodeURIComponent(errorParam)}`,
+          "set-cookie": buildOAuthStateCookie("", secure, 0),
+        },
+      });
+    }
+    const code = url.searchParams.get("code");
+    const stateParam = url.searchParams.get("state");
+    const cookies = parseCookies(request.headers.get("cookie"));
+    const verifiedState = verifyOAuthState(
+      cookies[OAUTH_STATE_COOKIE_NAME],
+      googleOAuth.stateSigningKey,
+    );
+    if (!code || !stateParam || !verifiedState || verifiedState.state !== stateParam) {
+      return jsonResponse({ error: "Invalid or expired OAuth state" }, 400, {
+        "set-cookie": buildOAuthStateCookie("", secure, 0),
+      });
+    }
+    return null;
+  }
+
+  return null;
+}
+
+async function handleApiWorkerRequest(
+  request: Request,
+  url: URL,
+  env: BoltCloudWorkerEnv,
+): Promise<Response> {
+  const method = request.method.toUpperCase();
+  const apiEnv = extractApiEnv(env, url.origin);
+
+  if (url.pathname === "/api/health") {
+    if (method !== "GET") {
+      return finalizeApiResponse(
+        request,
+        jsonResponse({ error: "Method not allowed", code: "METHOD_NOT_ALLOWED" }, 405, {
+          allow: "GET",
+        }),
+      );
+    }
+    return finalizeApiResponse(request, jsonResponse(computeApiHealthStatus(apiEnv), 200));
+  }
+
+  const fetchMetaError = checkFetchMetadata(request);
+  if (fetchMetaError) {
+    return finalizeApiResponse(request, fetchMetaError);
+  }
+
+  if (!isKnownApiPath(url.pathname)) {
+    return finalizeApiResponse(request, jsonResponse({ error: "Not found" }, 404));
+  }
+
+  const bodyCheck = await enforceRequestBodyCap(
+    request,
+    resolveMaxRequestBodyBytes(url.pathname),
+  );
+  if (!bodyCheck.ok) {
+    return finalizeApiResponse(request, bodyCheck.response);
+  }
+  const boundedRequest = bodyCheck.request;
+
+  if (url.pathname === "/api/billing/webhooks/stripe") {
+    if (method !== "POST") {
+      return finalizeApiResponse(
+        boundedRequest,
+        jsonResponse({ error: "Method not allowed", code: "METHOD_NOT_ALLOWED" }, 405, {
+          allow: "POST",
+        }),
+      );
+    }
+    if (!boundedRequest.headers.get("stripe-signature")?.trim()) {
+      return finalizeApiResponse(
+        boundedRequest,
+        jsonResponse(
+          {
+            error: "Stripe webhook signature header is required.",
+            code: "INVALID_WEBHOOK_SIGNATURE",
+          },
+          400,
+        ),
+      );
+    }
+  } else if (url.pathname.startsWith("/api/auth/")) {
+    const authShortcut = tryHandleStatelessAuthPath(boundedRequest, url, method, apiEnv);
+    if (authShortcut) {
+      return finalizeApiResponse(boundedRequest, authShortcut);
+    }
+  } else if (extractRawSessionCookie(boundedRequest) === null) {
+    return finalizeApiResponse(
+      boundedRequest,
+      jsonResponse({ error: "Authentication required" }, 401),
+    );
+  }
+
+  const id = env.BOLT_STATE.idFromName("primary");
+  const stub = env.BOLT_STATE.get(id);
+  return await stub.fetch(boundedRequest);
+}
+
 export class BoltCloudStateDO {
   private readonly state: DurableObjectStateLike;
   private readonly env: BoltCloudWorkerEnv;
@@ -228,6 +532,10 @@ export class BoltCloudStateDO {
       this.apiApp = createApiApp({
         db,
         env: extractApiEnv(this.env, requestOrigin),
+        getDatabaseSizeBytes: () =>
+          typeof this.state.storage.sql.databaseSize === "number"
+            ? this.state.storage.sql.databaseSize
+            : 0,
       });
     }
     return this.apiApp;
@@ -294,9 +602,7 @@ export default {
     }
 
     if (url.pathname.startsWith("/api/")) {
-      const id = env.BOLT_STATE.idFromName("primary");
-      const stub = env.BOLT_STATE.get(id);
-      return await stub.fetch(request);
+      return await handleApiWorkerRequest(request, url, env);
     }
 
     if (!env.ASSETS) {

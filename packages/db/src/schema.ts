@@ -23,6 +23,7 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions (user_id, expires_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions (expires_at)`,
   `CREATE TABLE IF NOT EXISTS oauth_tokens (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -101,6 +102,16 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_snapshots_ws_created ON workspace_snapshots (workspace_id, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_snapshots_blob_key ON workspace_snapshots (archive_blob_key)`,
+  `CREATE TRIGGER IF NOT EXISTS trg_workspace_snapshots_gc_blob
+   AFTER DELETE ON workspace_snapshots
+   BEGIN
+     DELETE FROM snapshot_blobs
+     WHERE blob_key = OLD.archive_blob_key
+       AND NOT EXISTS (
+         SELECT 1 FROM workspace_snapshots WHERE archive_blob_key = OLD.archive_blob_key
+       );
+   END`,
   `CREATE TABLE IF NOT EXISTS subscriptions (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
@@ -131,6 +142,12 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
     settled_at INTEGER
   )`,
   `CREATE INDEX IF NOT EXISTS idx_credit_holds_user_active ON credit_holds (user_id, settled_at, expires_at)`,
+  `CREATE TABLE IF NOT EXISTS free_inference_usage (
+    utc_day INTEGER NOT NULL,
+    user_id TEXT NOT NULL,
+    turns INTEGER NOT NULL,
+    PRIMARY KEY (utc_day, user_id)
+  )`,
   `CREATE TABLE IF NOT EXISTS credit_ledger (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

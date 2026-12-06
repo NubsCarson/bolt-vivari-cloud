@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import type { Providers } from "@alchemy.run/cloudflare/Providers";
@@ -10,8 +11,39 @@ import { hashAssetDirectory, resolveStage, verifyDeploymentEndpoints, workerOnly
 
 const distDir = path.resolve(import.meta.dirname, "../dist");
 const workerEntry = path.resolve(import.meta.dirname, "../../api/src/worker.ts");
+const alchemyConfigPath = path.resolve(import.meta.dirname, "../../../alchemy.run.ts");
 const stage = resolveStage({ mode: "test", cwd: path.resolve(import.meta.dirname, "..") }).stage;
 const providers = await workerOnlyProviders<Providers>({ from: import.meta.url });
+
+const WORKER_FIRST_ASSET_PATTERNS = [
+  "/api/*",
+  "/sw.js",
+  "/__vv-bridge.html",
+  "/__vv-preview-boot.html",
+  "/__vv-preview",
+  "/__vv-preview/*",
+  "/preview",
+  "/preview/*",
+];
+
+function assertAlchemyConfigParity(): void {
+  const alchemySource = fs.readFileSync(alchemyConfigPath, "utf8");
+  for (const pattern of WORKER_FIRST_ASSET_PATTERNS) {
+    expect(alchemySource).toContain(`"${pattern}"`);
+  }
+  for (const envKey of [
+    "PROJECT_DAILY_SPEND_CAP_CENTS",
+    "PROJECT_TOTAL_SPEND_CAP_CENTS",
+    "GLOBAL_AI_KILL_SWITCH",
+    "ENFORCE_NET_INFLOW_POOL",
+    "MAX_DO_STORAGE_BYTES",
+    "FREE_DAILY_TURN_CAP",
+    "MAX_GLOBAL_CONCURRENT_STREAMS",
+    "MANAGED_PROVISIONING_ENABLED",
+  ]) {
+    expect(alchemySource).toContain(`"${envKey}"`);
+  }
+}
 
 const AppStack = Alchemy.Stack(
   "BoltVivariCloudWorkerdTest",
@@ -31,7 +63,20 @@ const AppStack = Alchemy.Stack(
         directory: assets.directory,
         hash: assets.hash,
         notFoundHandling: "single-page-application",
-        runWorkerFirst: true,
+        runWorkerFirst: WORKER_FIRST_ASSET_PATTERNS,
+      },
+      limits: {
+        cpuMs: 500,
+      },
+      observability: {
+        enabled: false,
+        headSamplingRate: 0.05,
+        logs: {
+          enabled: false,
+          invocationLogs: false,
+          persist: false,
+          headSamplingRate: 0.05,
+        },
       },
       env: {
         BOLT_STATE: Workers.DurableObject("BoltCloudStateDO", {
@@ -133,17 +178,30 @@ test(
     expect(receipt.ok).toBe(true);
     expect(receipt.probes).toHaveLength(2);
 
+    assertAlchemyConfigParity();
+
     const vivariWorkerRes = yield* Effect.promise(() =>
       fetch(`${base}/assets/process-worker-BmvL8ir5.js`, { method: "HEAD" }),
     );
     expect(vivariWorkerRes.status).toBe(200);
     expect(vivariWorkerRes.headers.get("cross-origin-resource-policy")).toBe("same-origin");
+    expect(vivariWorkerRes.headers.get("cache-control")).toContain("immutable");
 
     const vendorPackRes = yield* Effect.promise(() =>
       fetch(`${base}/vendor/npm-pack.bin`, { method: "HEAD" }),
     );
     expect(vendorPackRes.status).toBe(200);
     expect(vendorPackRes.headers.get("cross-origin-resource-policy")).toBe("same-origin");
+    expect(vendorPackRes.headers.get("cache-control")).toContain("must-revalidate");
+    expect(vendorPackRes.headers.get("cache-control")).not.toContain("immutable");
+
+    const ogRes = yield* Effect.promise(() => fetch(`${base}/og.png`, { method: "HEAD" }));
+    expect(ogRes.status).toBe(200);
+    expect(ogRes.headers.get("cross-origin-resource-policy")).toBe("cross-origin");
+
+    const robotsRes = yield* Effect.promise(() => fetch(`${base}/robots.txt`));
+    expect(robotsRes.status).toBe(200);
+    expect(robotsRes.headers.get("cross-origin-resource-policy")).toBe("cross-origin");
 
     const healthRes = yield* Effect.promise(() => fetch(`${base}/api/health`));
     expect(healthRes.status).toBe(200);
@@ -155,6 +213,52 @@ test(
     expect(health.ok).toBe(true);
     expect(health.service).toBe("bolt-vivari-cloud-api");
     expect(health.demoMode).toBe(true);
+
+    const anonMeRes = yield* Effect.promise(() => fetch(`${base}/api/auth/me`));
+    expect(anonMeRes.status).toBe(200);
+    expect(yield* Effect.promise(() => anonMeRes.json())).toMatchObject({
+      authenticated: false,
+      user: null,
+    });
+
+    const anonAvatarRes = yield* Effect.promise(() => fetch(`${base}/api/auth/avatar`));
+    expect(anonAvatarRes.status).toBe(200);
+    expect(anonAvatarRes.headers.get("content-type")).toContain("image/svg+xml");
+
+    const anonLogoutRes = yield* Effect.promise(() =>
+      fetch(`${base}/api/auth/logout`, {
+        method: "POST",
+        headers: { "sec-fetch-site": "same-origin" },
+      }),
+    );
+    expect(anonLogoutRes.status).toBe(200);
+
+    const unauthWsRes = yield* Effect.promise(() => fetch(`${base}/api/workspaces`));
+    expect(unauthWsRes.status).toBe(401);
+
+    const unsignedWebhookRes = yield* Effect.promise(() =>
+      fetch(`${base}/api/billing/webhooks/stripe`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      }),
+    );
+    expect(unsignedWebhookRes.status).toBe(400);
+
+    const unknownApiRes = yield* Effect.promise(() => fetch(`${base}/api/nonexistent-probe`));
+    expect(unknownApiRes.status).toBe(404);
+
+    const oversizedApiRes = yield* Effect.promise(() =>
+      fetch(`${base}/api/workspaces`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "sec-fetch-site": "same-origin",
+        },
+        body: JSON.stringify({ title: "x".repeat(70_000) }),
+      }),
+    );
+    expect(oversizedApiRes.status).toBe(413);
 
     const demoRes = yield* Effect.promise(() =>
       fetch(`${base}/api/auth/demo`, {

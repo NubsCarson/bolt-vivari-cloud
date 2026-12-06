@@ -53,9 +53,10 @@ export function hashSessionToken(rawToken: string): string {
 }
 
 export function hashClientIp(request: Request): string | null {
+  const cfConnectingIp = request.headers.get("cf-connecting-ip")?.trim();
   const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
   const realIp = request.headers.get("x-real-ip")?.trim();
-  const raw = forwarded || realIp;
+  const raw = cfConnectingIp || forwarded || realIp;
   return raw ? createHash("sha256").update(raw, "utf8").digest("hex") : null;
 }
 

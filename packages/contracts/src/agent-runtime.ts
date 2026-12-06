@@ -68,6 +68,7 @@ export interface AgentUsageMetrics {
   readonly outputTokens: number;
   readonly cachedTokens?: number;
   readonly exactCostMicroUsd: number;
+  readonly providerReportedCost?: boolean;
 }
 
 export type AgentStreamEvent =
@@ -125,6 +126,7 @@ export interface ExtractContextProfileResult {
     readonly provider: string;
     readonly model: string;
     readonly exactCostMicroUsd: number;
+    readonly providerReportedCost?: boolean;
   };
 }
 

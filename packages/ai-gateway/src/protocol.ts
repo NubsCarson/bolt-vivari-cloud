@@ -1,5 +1,6 @@
 import type {
   AgentContextInput,
+  AgentMessage,
   AgentStreamEvent,
   BuildSuggestionDraft,
   EphemeralContextSignals,
@@ -7,6 +8,72 @@ import type {
   PlanRepairInput,
 } from "@repo/contracts";
 import { z } from "zod";
+
+export const MAX_HISTORY_CHARS = 48_000;
+export const MAX_REPAIR_FILES_CHARS = 48_000;
+export const MAX_SYSTEM_HINTS_CHARS = 8_000;
+
+export function boundAgentMessageHistory(
+  messages: readonly AgentMessage[],
+  maxHistoryChars = MAX_HISTORY_CHARS,
+): readonly AgentMessage[] {
+  if (messages.length === 0) {
+    return [];
+  }
+  const budget = Math.max(0, Math.floor(maxHistoryChars));
+  let currentTurnIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i]?.role === "user") {
+      currentTurnIdx = i;
+      break;
+    }
+  }
+  if (currentTurnIdx === -1) {
+    currentTurnIdx = messages.length - 1;
+  }
+
+  const keptReversed: AgentMessage[] = [];
+  let usedChars = 0;
+
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (!msg) {
+      continue;
+    }
+    const keepAttachments = i === currentTurnIdx && Boolean(msg.attachments && msg.attachments.length > 0);
+    const remaining = budget - usedChars;
+    if (remaining <= 0) {
+      if (i === currentTurnIdx && keepAttachments) {
+        keptReversed.push({
+          role: msg.role,
+          content: "",
+          ...(msg.attachments ? { attachments: msg.attachments } : {}),
+        });
+      }
+      continue;
+    }
+
+    if (msg.content.length <= remaining) {
+      usedChars += msg.content.length;
+      keptReversed.push({
+        role: msg.role,
+        content: msg.content,
+        ...(keepAttachments && msg.attachments ? { attachments: msg.attachments } : {}),
+      });
+    } else if (i === currentTurnIdx || keptReversed.length === 0) {
+      usedChars += remaining;
+      keptReversed.push({
+        role: msg.role,
+        content: msg.content.slice(0, remaining),
+        ...(keepAttachments && msg.attachments ? { attachments: msg.attachments } : {}),
+      });
+    } else {
+      break;
+    }
+  }
+
+  return keptReversed.reverse();
+}
 
 export const recurringWorkflowSignalSchema = z.object({
   id: z.string().min(1),
@@ -106,17 +173,30 @@ export function buildChatSystemPrompt(input: AgentContextInput): string {
   }
 
   if (input.systemHints) {
-    parts.push(input.systemHints);
+    parts.push(input.systemHints.slice(0, MAX_SYSTEM_HINTS_CHARS));
   }
 
   return parts.join("\n\n");
 }
 
 export function buildRepairSystemPrompt(input: PlanRepairInput): string {
-  const fileSections = Object.entries(input.relevantFiles)
-    .slice(0, 12)
-    .map(([filePath, content]) => `--- FILE: ${filePath} ---\n${content.slice(0, 8000)}`)
-    .join("\n\n");
+  const fileParts: string[] = [];
+  let usedFileChars = 0;
+  for (const [filePath, content] of Object.entries(input.relevantFiles).slice(0, 12)) {
+    const remaining = MAX_REPAIR_FILES_CHARS - usedFileChars;
+    if (remaining <= 0) {
+      break;
+    }
+    const header = `--- FILE: ${filePath} ---\n`;
+    const bodyBudget = Math.min(8000, Math.max(0, remaining - header.length));
+    if (bodyBudget <= 0) {
+      break;
+    }
+    const section = `${header}${content.slice(0, bodyBudget)}`;
+    fileParts.push(section);
+    usedFileChars += section.length;
+  }
+  const fileSections = fileParts.join("\n\n");
 
   return [
     `You are performing automated repair attempt ${String(input.attempt)} of 3 for workspace ${input.workspaceId}.`,

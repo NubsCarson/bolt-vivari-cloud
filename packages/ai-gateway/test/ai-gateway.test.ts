@@ -197,11 +197,12 @@ describe("@repo/ai-gateway", () => {
       outputTokens: 340,
       cachedTokens: 200,
       exactCostMicroUsd: 8750,
+      providerReportedCost: true,
     });
     expect(events[events.length - 1]).toEqual({ type: "done", finishReason: "stop" });
   });
 
-  test("PlatformGatewayAdapter fails over from OpenRouter 503 to direct Anthropic and honors Scale BYOK", async () => {
+  test("PlatformGatewayAdapter never double-dispatches after paid 503, routes direct Anthropic when primary, and honors Scale BYOK", async () => {
     const calledUrls: string[] = [];
     const mockFetch: typeof fetch = (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -215,11 +216,11 @@ describe("@repo/ai-gateway", () => {
         const sse = makeSseStream([
           `event: message_start\ndata: ${JSON.stringify({
             type: "message_start",
-            message: { model: "claude-sonnet-4-20250514", usage: { input_tokens: 500 } },
+            message: { model: "claude-sonnet-5.5", usage: { input_tokens: 500 } },
           })}\n\n`,
           `event: content_block_delta\ndata: ${JSON.stringify({
             type: "content_block_delta",
-            delta: { type: "text_delta", text: "Failover succeeded." },
+            delta: { type: "text_delta", text: "Direct Anthropic succeeded." },
           })}\n\n`,
           `event: message_delta\ndata: ${JSON.stringify({
             type: "message_delta",
@@ -245,7 +246,7 @@ describe("@repo/ai-gateway", () => {
       fetchFn: mockFetch,
     });
 
-    const failoverEvents = await collectEvents(
+    const failedEvents = await collectEvents(
       adapter.streamTurn({
         userId: "u1",
         workspaceId: "w1",
@@ -255,13 +256,29 @@ describe("@repo/ai-gateway", () => {
       }),
     );
 
-    expect(calledUrls).toEqual([
-      "https://openrouter.ai/api/v1/chat/completions",
-      "https://api.anthropic.com/v1/messages",
-    ]);
-    expect(failoverEvents.find((e) => e.type === "usage")).toMatchObject({
+    expect(calledUrls).toEqual(["https://openrouter.ai/api/v1/chat/completions"]);
+    expect(failedEvents.find((e) => e.type === "error")).toMatchObject({
+      code: "OPENROUTER_HTTP_503",
+      retryable: true,
+    });
+
+    const directAnthropic = new PlatformGatewayAdapter({
+      anthropicApiKey: "ant-key",
+      fetchFn: mockFetch,
+    });
+    const anthropicEvents = await collectEvents(
+      directAnthropic.streamTurn({
+        userId: "u1",
+        workspaceId: "w1",
+        tier: "pro",
+        lane: "frontier_code",
+        messages: [{ role: "user", content: "Hello" }],
+      }),
+    );
+    expect(calledUrls[1]).toBe("https://api.anthropic.com/v1/messages");
+    expect(anthropicEvents.find((e) => e.type === "usage")).toMatchObject({
       provider: "anthropic",
-      model: "claude-sonnet-4-20250514",
+      model: "claude-sonnet-5.5",
       inputTokens: 500,
       outputTokens: 100,
     });

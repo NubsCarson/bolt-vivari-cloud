@@ -1,4 +1,5 @@
 import type { AgentMessage, AgentUsageMetrics, ByokProvider } from "@repo/contracts";
+import type { WireMaxPrice } from "../models.ts";
 
 export type CloudProviderId = ByokProvider;
 
@@ -12,6 +13,8 @@ export interface ProviderCallRequest {
   readonly temperature?: number;
   readonly jsonMode?: boolean;
   readonly zeroDataRetention?: boolean;
+  readonly freeOnly?: boolean;
+  readonly wireMaxPrice?: WireMaxPrice;
   readonly appReferer?: string;
   readonly appTitle?: string;
   readonly baseUrl?: string;
