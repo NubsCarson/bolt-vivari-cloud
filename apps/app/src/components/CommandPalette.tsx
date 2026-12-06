@@ -96,8 +96,8 @@ export function CommandPalette({ snapshot, store }: CommandPaletteProps) {
     {
       id: "action-billing",
       group: "Actions",
-      label: "Plans & Credits",
-      hint: "Billing & BYOK",
+      label: "Plans & Billing",
+      hint: "Dollars-only & BYOK",
       icon: "billing",
       run: () => closeAnd(() => store.openModal("billing")),
     },

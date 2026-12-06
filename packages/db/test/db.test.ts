@@ -14,7 +14,7 @@ import {
 } from "../src/index.ts";
 
 describe("@repo/db", () => {
-  test("applies all 21 schema tables and runs typed repository CRUD + snapshot persistence", () => {
+  test("applies all 22 schema tables and runs typed repository CRUD + snapshot persistence", () => {
     const db = createNodeSqliteDbStore(":memory:");
     try {
       const tables = db
@@ -23,6 +23,7 @@ describe("@repo/db", () => {
         )
         .map((row) => row.name);
       expect(tables).toEqual([
+        "billing_spend_caps",
         "build_suggestions",
         "chat_messages",
         "cloud_connections",

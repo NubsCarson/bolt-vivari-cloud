@@ -209,6 +209,7 @@ export interface PlatformStore {
   readonly checkoutSubscription: (tier: Exclude<SubscriptionTier, "free">) => Promise<void>;
   readonly checkoutTopUp: (packId: TopUpPackId) => Promise<void>;
   readonly openBillingPortal: () => Promise<void>;
+  readonly setMonthlySpendCap: (monthlyCapCents: number | null) => Promise<void>;
   readonly refreshCloud: () => Promise<void>;
   readonly refreshByok: () => Promise<void>;
   readonly saveByokKey: (provider: ByokProvider, apiKey: string, label?: string) => Promise<void>;

@@ -35,7 +35,7 @@ Ensure root `.env` has permissions `0600` (gitignored) and populate the 4 requir
 # 1. Preview the 4 Stripe products & prices without mutating anything
 pnpm cli setup-stripe --dry-run
 
-# 2. Idempotently create/reuse Pro ($29/mo), Scale ($79/mo), +1,000 ($12), +5,000 ($50)
+# 2. Idempotently create/reuse Pro ($20/mo), Scale ($60/mo), and $10 / $25 / $100 wallet top-ups
 #    and write STRIPE_PRICE_* into .env (0600 perms, never prints STRIPE_SECRET_KEY)
 pnpm cli setup-stripe
 

@@ -4,7 +4,11 @@ import { describe, expect, test } from "vitest";
 import {
   BILLING_PERIOD_MS,
   BillingError,
+  calculateBillLine,
+  calculateCapAlertLevel,
   calculateCreditsFromMicroUsd,
+  calculateMarkupCents,
+  calculatePriceCents,
   calculateSettledCredits,
   createBillingService,
   DEFAULT_HOLD_TTL_MS,
@@ -42,29 +46,68 @@ function signStripeEvent(event: Record<string, unknown>, secret = TEST_WEBHOOK_S
 }
 
 describe("@repo/billing", () => {
-  test("catalog economics and margin-safe credit conversion match plan definitions", () => {
+  test("catalog economics and Shaw spec/billing/prices.md 20% floor-cent math match plan definitions", () => {
     const plans = listTierDefinitions();
     expect(plans.map((plan) => [plan.tier, plan.priceMonthlyUsdCents, plan.monthlyCredits])).toEqual([
       ["free", 0, 150],
-      ["pro", 2900, 2000],
-      ["scale", 7900, 6500],
+      ["pro", 2000, 2000],
+      ["scale", 6000, 6000],
     ]);
     expect(plans[0].dailyFrontierBuildCap).toBe(3);
     expect(plans[0].maxWorkspaces).toBe(3);
     expect(plans[1].allowTopUps).toBe(true);
     expect(plans[2].allowByok).toBe(true);
+    expect(plans[2].allowCustomDomains).toBe(true);
     expect(plans[2].allowedLanes).toContain("reasoning");
 
     const packs = listTopUpPacks();
     expect(packs.map((pack) => [pack.id, pack.credits, pack.priceUsdCents])).toEqual([
-      ["pack_1000", 1000, 1200],
-      ["pack_5000", 5000, 5000],
+      ["pack_1000", 1000, 1000],
+      ["pack_2500", 2500, 2500],
+      ["pack_10000", 10000, 10000],
     ]);
+
+    expect(calculateMarkupCents(0)).toBe(0);
+    expect(calculateMarkupCents(3)).toBe(0);
+    expect(calculateMarkupCents(100)).toBe(20);
+    expect(calculateMarkupCents(480)).toBe(96);
+    expect(calculateMarkupCents(2000)).toBe(400);
+    expect(calculateMarkupCents(2000, "OwnInference")).toBe(0);
+
+    expect(calculatePriceCents(3)).toBe(3);
+    expect(calculatePriceCents(100)).toBe(120);
+    expect(calculatePriceCents(480)).toBe(576);
+    expect(calculatePriceCents(2000)).toBe(2400);
+    expect(calculatePriceCents(2000, "OwnInference")).toBe(0);
+
+    expect(calculateBillLine(2000, "MeteredInference", 5000)).toEqual({
+      providerCents: 2000,
+      markupCents: 400,
+      totalCents: 2400,
+    });
+    expect(calculateBillLine(2000, "MeteredInference", 2100)).toEqual({
+      providerCents: 2000,
+      markupCents: 100,
+      totalCents: 2100,
+    });
+    expect(calculateBillLine(2000, "MeteredInference", 550)).toEqual({
+      providerCents: 550,
+      markupCents: 0,
+      totalCents: 550,
+    });
+
+    expect(calculateCapAlertLevel(0, 2000)).toBe(0);
+    expect(calculateCapAlertLevel(1000, 2000)).toBe(50);
+    expect(calculateCapAlertLevel(1600, 2000)).toBe(80);
+    expect(calculateCapAlertLevel(2000, 2000)).toBe(100);
+    expect(calculateCapAlertLevel(2500, null)).toBe(0);
 
     expect(calculateCreditsFromMicroUsd(0)).toBe(0);
     expect(calculateCreditsFromMicroUsd(100)).toBe(1);
-    expect(calculateCreditsFromMicroUsd(25_000)).toBe(5);
+    expect(calculateCreditsFromMicroUsd(500_000)).toBe(60);
+    expect(calculateCreditsFromMicroUsd(500_000, 1.2, "OwnInference")).toBe(0);
     expect(calculateSettledCredits(0)).toBe(1);
+    expect(calculateSettledCredits(0, 1.2, "OwnInference")).toBe(0);
     expect(calculateSettledCredits(60_000, 2.0)).toBe(12);
   });
 
@@ -155,14 +198,16 @@ describe("@repo/billing", () => {
         return;
       }
       const drainSettlement = billing.settleHold(drainHold.holdId, {
-        exactCostMicroUsd: 9_975_000,
+        exactCostMicroUsd: 16_620_000,
         provider: "openrouter",
         model: "anthropic/claude-sonnet-4.5",
       });
-      expect(drainSettlement.creditsCharged).toBe(1995);
-      expect(drainSettlement.monthlyDebited).toBe(1995);
+      expect(drainSettlement.providerCents).toBe(1662);
+      expect(drainSettlement.markupCents).toBe(332);
+      expect(drainSettlement.creditsCharged).toBe(1994);
+      expect(drainSettlement.monthlyDebited).toBe(1994);
       expect(drainSettlement.topupDebited).toBe(0);
-      expect(drainSettlement.summary.monthlyRemaining).toBe(5);
+      expect(drainSettlement.summary.monthlyRemaining).toBe(6);
       expect(drainSettlement.summary.topupRemaining).toBe(1000);
 
       const splitHold = billing.reserveHold("usr_pro", "ws_1", "frontier_code");
@@ -171,29 +216,31 @@ describe("@repo/billing", () => {
         return;
       }
       const splitSettlement = billing.settleHold(splitHold.holdId, {
-        exactCostMicroUsd: 60_000,
+        exactCostMicroUsd: 100_000,
         provider: "openrouter",
         model: "anthropic/claude-sonnet-4.5",
       });
+      expect(splitSettlement.providerCents).toBe(10);
+      expect(splitSettlement.markupCents).toBe(2);
       expect(splitSettlement.creditsCharged).toBe(12);
-      expect(splitSettlement.monthlyDebited).toBe(5);
-      expect(splitSettlement.topupDebited).toBe(7);
+      expect(splitSettlement.monthlyDebited).toBe(6);
+      expect(splitSettlement.topupDebited).toBe(6);
       expect(splitSettlement.summary.monthlyRemaining).toBe(0);
-      expect(splitSettlement.summary.topupRemaining).toBe(993);
+      expect(splitSettlement.summary.topupRemaining).toBe(994);
       expect(splitSettlement.ledgerEntries.map((entry) => [entry.bucket, entry.creditsDelta])).toEqual([
-        ["monthly", -5],
-        ["topup", -7],
+        ["monthly", -6],
+        ["topup", -6],
       ]);
 
       const replaySettlement = billing.settleHold(splitHold.holdId, {
-        exactCostMicroUsd: 60_000,
+        exactCostMicroUsd: 100_000,
         provider: "openrouter",
         model: "anthropic/claude-sonnet-4.5",
       });
       expect(replaySettlement.idempotentReplay).toBe(true);
       expect(replaySettlement.creditsCharged).toBe(12);
       expect(replaySettlement.summary.monthlyRemaining).toBe(0);
-      expect(replaySettlement.summary.topupRemaining).toBe(993);
+      expect(replaySettlement.summary.topupRemaining).toBe(994);
 
       const overflowHold = billing.reserveHold("usr_pro", "ws_1", "fast");
       expect(overflowHold.ok).toBe(true);
@@ -205,8 +252,10 @@ describe("@repo/billing", () => {
         provider: "openrouter",
         model: "anthropic/claude-sonnet-4.5",
       });
-      expect(overflowSettlement.creditsCharged).toBe(993);
-      expect(overflowSettlement.uncollectedCredits).toBe(3007);
+      expect(overflowSettlement.providerCents).toBe(994);
+      expect(overflowSettlement.markupCents).toBe(0);
+      expect(overflowSettlement.creditsCharged).toBe(994);
+      expect(overflowSettlement.uncollectedCredits).toBe(1406);
       expect(overflowSettlement.summary.monthlyRemaining).toBe(0);
       expect(overflowSettlement.summary.topupRemaining).toBe(0);
       expect(overflowSettlement.summary.availableCredits).toBe(0);
@@ -272,6 +321,8 @@ describe("@repo/billing", () => {
           proMonthly: "price_pro_live",
           scaleMonthly: "price_scale_live",
           topup1000: "price_topup_1000",
+          topup2500: "price_topup_2500",
+          topup10000: "price_topup_10000",
           topup5000: "price_topup_5000",
         },
       });
@@ -346,7 +397,7 @@ describe("@repo/billing", () => {
       if (hold.ok) {
         billing.settleHold(hold.holdId, { exactCostMicroUsd: 500_000 });
       }
-      expect(billing.getBillingSummary("usr_stripe").monthlyRemaining).toBe(1900);
+      expect(billing.getBillingSummary("usr_stripe").monthlyRemaining).toBe(1940);
 
       currentTime += BILLING_PERIOD_MS;
       const renewalStartSec = Math.floor(currentTime / 1000);
@@ -416,7 +467,7 @@ describe("@repo/billing", () => {
       expect(billing.handleStripeWebhook(signStripeEvent(subUpdatedEvent)).handled).toBe(true);
       const afterScale = billing.getBillingSummary("usr_stripe");
       expect(afterScale.tier).toBe("scale");
-      expect(afterScale.monthlyRemaining).toBe(6500);
+      expect(afterScale.monthlyRemaining).toBe(6000);
       expect(afterScale.topupRemaining).toBe(5000);
       expect(afterScale.subscription.seatCount).toBe(3);
       expect(afterScale.subscription.cancelAtPeriodEnd).toBe(true);
@@ -556,6 +607,8 @@ describe("@repo/billing", () => {
           proMonthly: "price_pro_live",
           scaleMonthly: "price_scale_live",
           topup1000: "price_topup_1000",
+          topup2500: "price_topup_2500",
+          topup10000: "price_topup_10000",
           topup5000: "price_topup_5000",
         },
       });
@@ -597,9 +650,110 @@ describe("@repo/billing", () => {
       if (freeHold.ok) {
         liveBilling.settleHold(freeHold.holdId, { exactCostMicroUsd: 50_000 });
       }
-      expect(liveBilling.getBillingSummary("usr_live").monthlyRemaining).toBe(140);
+      expect(liveBilling.getBillingSummary("usr_live").monthlyRemaining).toBe(144);
       currentTime += BILLING_PERIOD_MS + 1;
       expect(liveBilling.getBillingSummary("usr_live").monthlyRemaining).toBe(150);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("enforces hard monthly spend cap alerts/blocking and $0 OwnInference BYOK receipts", async () => {
+    const db = createNodeSqliteDbStore(":memory:");
+    const currentTime = Date.UTC(2026, 11, 5, 15, 0, 0);
+    try {
+      createTestUser(db, "usr_cap", "cap@example.com", true);
+      const billing = createBillingService(db, { now: () => currentTime });
+
+      await billing.createCheckoutSession({
+        userId: "usr_cap",
+        email: "cap@example.com",
+        kind: "subscription",
+        targetId: "scale",
+        successUrl: "http://localhost:5173/billing/return",
+        cancelUrl: "http://localhost:5173/billing/return",
+        isDemo: true,
+      });
+      await billing.createCheckoutSession({
+        userId: "usr_cap",
+        email: "cap@example.com",
+        kind: "topup",
+        targetId: "pack_2500",
+        successUrl: "http://localhost:5173/billing/return",
+        cancelUrl: "http://localhost:5173/billing/return",
+        isDemo: true,
+      });
+
+      const capView = billing.setMonthlySpendCap("usr_cap", 200);
+      expect(capView.summary.monthlySpendCapCents).toBe(200);
+      expect(capView.summary.capAlertLevel).toBe(0);
+      expect(capView.summary.walletBalanceCents).toBe(2500);
+
+      const h1 = billing.reserveHold("usr_cap", "ws_cap", "frontier_code");
+      expect(h1.ok).toBe(true);
+      if (h1.ok) {
+        const s1 = billing.settleHold(h1.holdId, {
+          exactCostMicroUsd: 1_000_000,
+          provider: "openrouter",
+          model: "anthropic/claude-sonnet-4.5",
+        });
+        expect(s1.providerCents).toBe(100);
+        expect(s1.markupCents).toBe(20);
+        expect(s1.totalCents).toBe(120);
+        expect(s1.summary.capAlertLevel).toBe(50);
+      }
+
+      const h2 = billing.reserveHold("usr_cap", "ws_cap", "frontier_code");
+      expect(h2.ok).toBe(true);
+      if (h2.ok) {
+        const s2 = billing.settleHold(h2.holdId, {
+          exactCostMicroUsd: 500_000,
+          provider: "openrouter",
+          model: "anthropic/claude-sonnet-4.5",
+        });
+        expect(s2.totalCents).toBe(60);
+        expect(s2.summary.monthlySpendCents).toBe(180);
+        expect(s2.summary.capAlertLevel).toBe(80);
+      }
+
+      const blockedByCap = billing.reserveHold("usr_cap", "ws_cap", "reasoning");
+      expect(blockedByCap.ok).toBe(false);
+      if (!blockedByCap.ok) {
+        expect(blockedByCap.code).toBe("QUOTA_EXCEEDED");
+        expect(blockedByCap.reason).toBe("SPEND_CAP_REACHED");
+      }
+
+      const byokHold = billing.reserveHold("usr_cap", "ws_cap", "reasoning", {
+        meter: "OwnInference",
+      });
+      expect(byokHold.ok).toBe(true);
+      if (byokHold.ok) {
+        expect(byokHold.reservedCredits).toBe(0);
+        const byokSettled = billing.settleHold(byokHold.holdId, {
+          exactCostMicroUsd: 2_500_000,
+          provider: "anthropic",
+          model: "claude-opus-4",
+          meter: "OwnInference",
+        });
+        expect(byokSettled.providerCents).toBe(0);
+        expect(byokSettled.markupCents).toBe(0);
+        expect(byokSettled.totalCents).toBe(0);
+        expect(byokSettled.creditsCharged).toBe(0);
+        expect(byokSettled.meter).toBe("OwnInference");
+      }
+
+      const raised = billing.setMonthlySpendCap("usr_cap", 5000);
+      expect(raised.summary.capAlertLevel).toBe(0);
+      expect(raised.usageTotals.providerCents).toBe(150);
+      expect(raised.usageTotals.markupCents).toBe(30);
+      expect(raised.usageTotals.totalCents).toBe(180);
+      expect(raised.usageTotals.ownInferenceTurns).toBe(1);
+      expect(raised.receipts.some((line) => line.meter === "OwnInference" && line.totalCents === 0)).toBe(
+        true,
+      );
+
+      const unblocked = billing.reserveHold("usr_cap", "ws_cap", "reasoning");
+      expect(unblocked.ok).toBe(true);
     } finally {
       db.close();
     }

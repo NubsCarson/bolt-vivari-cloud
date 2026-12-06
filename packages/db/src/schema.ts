@@ -150,6 +150,11 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
     type TEXT NOT NULL,
     processed_at INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS billing_spend_caps (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    monthly_cap_cents INTEGER,
+    updated_at INTEGER NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS cloud_connections (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

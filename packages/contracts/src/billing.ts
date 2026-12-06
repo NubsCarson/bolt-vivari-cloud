@@ -13,9 +13,15 @@ export type CreditLedgerEntryType =
   | "refund"
   | "adjustment";
 
-export type TopUpPackId = "pack_1000" | "pack_5000";
+export type UsageMeter = "Building" | "Production" | "MeteredInference" | "OwnInference";
+
+export type CapAlertLevel = 0 | 50 | 80 | 100;
+
+export type TopUpPackId = "pack_1000" | "pack_2500" | "pack_10000" | "pack_5000";
 
 export type BillingMode = "stripe_live" | "demo_sandbox";
+
+export const MARKUP_PERCENT = 20;
 
 export interface TopUpPack {
   readonly id: TopUpPackId;
@@ -30,11 +36,13 @@ export interface TierDefinition {
   readonly displayName: string;
   readonly priceMonthlyUsdCents: number;
   readonly monthlyCredits: number;
+  readonly includedUsageCents?: number;
   readonly maxWorkspaces: number;
   readonly dailyFrontierBuildCap: number | null;
   readonly allowedLanes: readonly ModelLane[];
   readonly allowByok: boolean;
   readonly allowCloudDeploy: boolean;
+  readonly allowCustomDomains?: boolean;
   readonly allowContextSync: boolean;
   readonly allowTopUps: boolean;
   readonly stripePriceEnvKey: string | null;
@@ -46,11 +54,13 @@ export const TIER_DEFINITIONS: Readonly<Record<SubscriptionTier, TierDefinition>
     displayName: "Free",
     priceMonthlyUsdCents: 0,
     monthlyCredits: 150,
+    includedUsageCents: 150,
     maxWorkspaces: 3,
     dailyFrontierBuildCap: 3,
     allowedLanes: ["fast", "frontier_code"],
     allowByok: false,
     allowCloudDeploy: false,
+    allowCustomDomains: false,
     allowContextSync: true,
     allowTopUps: false,
     stripePriceEnvKey: null,
@@ -58,13 +68,15 @@ export const TIER_DEFINITIONS: Readonly<Record<SubscriptionTier, TierDefinition>
   pro: {
     tier: "pro",
     displayName: "Pro",
-    priceMonthlyUsdCents: 2900,
+    priceMonthlyUsdCents: 2000,
     monthlyCredits: 2000,
+    includedUsageCents: 2000,
     maxWorkspaces: 50,
     dailyFrontierBuildCap: null,
     allowedLanes: ["fast", "frontier_code"],
     allowByok: false,
     allowCloudDeploy: true,
+    allowCustomDomains: false,
     allowContextSync: true,
     allowTopUps: true,
     stripePriceEnvKey: "STRIPE_PRICE_PRO_MONTHLY",
@@ -72,13 +84,15 @@ export const TIER_DEFINITIONS: Readonly<Record<SubscriptionTier, TierDefinition>
   scale: {
     tier: "scale",
     displayName: "Scale",
-    priceMonthlyUsdCents: 7900,
-    monthlyCredits: 6500,
+    priceMonthlyUsdCents: 6000,
+    monthlyCredits: 6000,
+    includedUsageCents: 6000,
     maxWorkspaces: 500,
     dailyFrontierBuildCap: null,
     allowedLanes: ["fast", "frontier_code", "reasoning"],
     allowByok: true,
     allowCloudDeploy: true,
+    allowCustomDomains: true,
     allowContextSync: true,
     allowTopUps: true,
     stripePriceEnvKey: "STRIPE_PRICE_SCALE_MONTHLY",
@@ -88,17 +102,24 @@ export const TIER_DEFINITIONS: Readonly<Record<SubscriptionTier, TierDefinition>
 export const TOP_UP_PACKS: readonly TopUpPack[] = [
   {
     id: "pack_1000",
-    name: "1,000 Build Credits",
+    name: "$10 Wallet Top-Up",
     credits: 1000,
-    priceUsdCents: 1200,
+    priceUsdCents: 1000,
     stripePriceEnvKey: "STRIPE_PRICE_TOPUP_1000",
   },
   {
-    id: "pack_5000",
-    name: "5,000 Build Credits",
-    credits: 5000,
-    priceUsdCents: 5000,
-    stripePriceEnvKey: "STRIPE_PRICE_TOPUP_5000",
+    id: "pack_2500",
+    name: "$25 Wallet Top-Up",
+    credits: 2500,
+    priceUsdCents: 2500,
+    stripePriceEnvKey: "STRIPE_PRICE_TOPUP_2500",
+  },
+  {
+    id: "pack_10000",
+    name: "$100 Wallet Top-Up",
+    credits: 10000,
+    priceUsdCents: 10000,
+    stripePriceEnvKey: "STRIPE_PRICE_TOPUP_10000",
   },
 ];
 
@@ -110,7 +131,7 @@ export const LANE_RESERVATION_FLOOR_CREDITS: Readonly<Record<ModelLane, number>>
 
 export const CREDIT_MICRO_USD_UNIT = 10_000;
 
-export const DEFAULT_MARGIN_MULTIPLIER = 2.0;
+export const DEFAULT_MARGIN_MULTIPLIER = 1.2;
 
 export interface SubscriptionRecord {
   readonly id: string;
@@ -158,6 +179,32 @@ export interface CreditLedgerEntry {
   readonly createdAt: number;
 }
 
+export interface BillingReceiptLine {
+  readonly id: string;
+  readonly createdAt: number;
+  readonly entryType: CreditLedgerEntryType;
+  readonly meter: UsageMeter;
+  readonly label: string;
+  readonly modelId: string | null;
+  readonly provider: string | null;
+  readonly bucket: CreditBucket;
+  readonly providerCents: number;
+  readonly markupCents: number;
+  readonly totalCents: number;
+  readonly creditsDelta: number;
+}
+
+export interface BillingUsageTotals {
+  readonly providerCents: number;
+  readonly markupCents: number;
+  readonly totalCents: number;
+  readonly ownInferenceTurns: number;
+}
+
+export interface SpendCapUpdateRequest {
+  readonly monthlyCapCents: number | null;
+}
+
 export interface CreditSummary {
   readonly tier: SubscriptionTier;
   readonly status: SubscriptionStatus;
@@ -171,12 +218,23 @@ export interface CreditSummary {
   readonly resetAt: number;
   readonly billingMode: BillingMode;
   readonly cancelAtPeriodEnd: boolean;
+  readonly includedUsageCents?: number;
+  readonly includedUsedCents?: number;
+  readonly includedRemainingCents?: number;
+  readonly walletBalanceCents?: number;
+  readonly availableBalanceCents?: number;
+  readonly monthlySpendCents?: number;
+  readonly monthlySpendCapCents?: number | null;
+  readonly capAlertLevel?: CapAlertLevel;
+  readonly markupPercent?: number;
 }
 
 export interface BillingSummaryResponse {
   readonly summary: CreditSummary;
   readonly subscription: SubscriptionRecord;
   readonly ledger: readonly CreditLedgerEntry[];
+  readonly receipts?: readonly BillingReceiptLine[];
+  readonly usageTotals?: BillingUsageTotals;
   readonly plans: readonly TierDefinition[];
   readonly topUpPacks: readonly TopUpPack[];
 }

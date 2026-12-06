@@ -270,7 +270,8 @@ function buildApiChatRoutes(params: {
     getPersonalContext: (userId) => repos.contextProfiles.getByUserId(userId)?.profile ?? null,
     getByokCredentials: (userId, provider) => resolveByokCredentials(userId, provider, repos, cipher),
     billing: {
-      reserveHold: (userId, workspaceId, lane) => billingService.reserveHold(userId, workspaceId, lane),
+      reserveHold: (userId, workspaceId, lane, options) =>
+        billingService.reserveHold(userId, workspaceId, lane, options),
       settleHold: (holdId, usage) => billingService.settleHold(holdId, usage),
       releaseHold: (holdId) => billingService.releaseHold(holdId),
       getUserTier: resolveTier,

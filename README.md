@@ -42,7 +42,7 @@ Copy `.env.example` to `.env` and populate the credentials you want live:
 1. **VibeCloud Control Plane & R2 Cache**: `VIBECLOUD_API_URL` (defaults to `http://127.0.0.1:4326` in local dev) for live 1-click deploys and Turborepo R2 Cache v8 status probes.
 2. **Google SSO & Opt-In Context**: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` (`openid email profile` at sign-in; `gmail.readonly` & `calendar.readonly` only on explicit opt-in).
 3. **Hosted Cloud Models**: `OPENROUTER_API_KEY` (recommended primary router) and/or `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`.
-4. **Stripe Billing**: `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, and the four price IDs (`STRIPE_PRICE_PRO_MONTHLY`, `STRIPE_PRICE_SCALE_MONTHLY`, `STRIPE_PRICE_TOPUP_1000`, `STRIPE_PRICE_TOPUP_5000`).
+4. **Stripe Billing (Unified Dollars-Only)**: `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, and the five price IDs (`STRIPE_PRICE_PRO_MONTHLY` $20/mo, `STRIPE_PRICE_SCALE_MONTHLY` $60/mo, `STRIPE_PRICE_TOPUP_1000` $10, `STRIPE_PRICE_TOPUP_2500` $25, `STRIPE_PRICE_TOPUP_10000` $100).
 5. **Encryption**: Set a 32+ character `MASTER_ENCRYPTION_KEY` for AES-256-GCM + HKDF encryption of OAuth and cloud tokens.
 
 ## Production Deployment (Cloudflare Workers + SQLite Durable Object)

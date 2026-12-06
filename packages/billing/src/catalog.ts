@@ -2,13 +2,16 @@ import {
   CREDIT_MICRO_USD_UNIT,
   DEFAULT_MARGIN_MULTIPLIER,
   LANE_RESERVATION_FLOOR_CREDITS,
+  MARKUP_PERCENT,
   TIER_DEFINITIONS,
   TOP_UP_PACKS,
+  type CapAlertLevel,
   type ModelLane,
   type SubscriptionTier,
   type TierDefinition,
   type TopUpPack,
   type TopUpPackId,
+  type UsageMeter,
 } from "@repo/contracts";
 
 export const DEFAULT_HOLD_TTL_MS = 5 * 60 * 1000;
@@ -26,24 +29,126 @@ export interface UpgradeOptions {
   readonly topUpPacks: readonly TopUpPack[];
 }
 
+export interface BillLineBreakdown {
+  readonly providerCents: number;
+  readonly markupCents: number;
+  readonly totalCents: number;
+}
+
+const LEGACY_TOPUP_5000_PACK: TopUpPack = {
+  id: "pack_5000",
+  name: "$50 Wallet Top-Up",
+  credits: 5000,
+  priceUsdCents: 5000,
+  stripePriceEnvKey: "STRIPE_PRICE_TOPUP_5000",
+};
+
+export function formatUsdCents(cents: number): string {
+  const safe = Number.isFinite(cents) ? Math.round(cents) : 0;
+  const sign = safe < 0 ? "-" : "";
+  const abs = Math.abs(safe);
+  return `${sign}$${(abs / 100).toFixed(2)}`;
+}
+
+export function calculateMarkupCents(
+  providerCents: number,
+  meter: UsageMeter = "MeteredInference",
+): number {
+  if (meter === "OwnInference" || !Number.isFinite(providerCents) || providerCents <= 0) {
+    return 0;
+  }
+  const wholeCents = Math.floor(providerCents);
+  return Math.floor((wholeCents * MARKUP_PERCENT) / 100);
+}
+
+export function calculatePriceCents(
+  providerCents: number,
+  meter: UsageMeter = "MeteredInference",
+): number {
+  if (meter === "OwnInference" || !Number.isFinite(providerCents) || providerCents <= 0) {
+    return 0;
+  }
+  const wholeCents = Math.floor(providerCents);
+  return wholeCents + calculateMarkupCents(wholeCents, meter);
+}
+
+export function calculateBillLine(
+  providerCents: number,
+  meter: UsageMeter,
+  heldCents: number,
+): BillLineBreakdown {
+  const total = calculatePriceCents(providerCents, meter);
+  const fullMarkup = calculateMarkupCents(providerCents, meter);
+  const safeHeld = Number.isFinite(heldCents) && heldCents > 0 ? Math.floor(heldCents) : 0;
+  const taken = Math.min(total, safeHeld);
+  const toProvider = Math.min(taken, total - fullMarkup);
+  return {
+    providerCents: toProvider,
+    markupCents: taken - toProvider,
+    totalCents: taken,
+  };
+}
+
+export function calculateCapAlertLevel(
+  spentCents: number,
+  capCents: number | null,
+): CapAlertLevel {
+  if (capCents === null || !Number.isFinite(capCents) || capCents < 0) {
+    return 0;
+  }
+  const safeSpent = Number.isFinite(spentCents) && spentCents > 0 ? Math.floor(spentCents) : 0;
+  const safeCap = Math.floor(capCents);
+  if (safeSpent >= safeCap) {
+    return 100;
+  }
+  if (safeSpent * 5 >= safeCap * 4) {
+    return 80;
+  }
+  if (safeSpent * 2 >= safeCap) {
+    return 50;
+  }
+  return 0;
+}
+
+export function convertMicroUsdToProviderCents(
+  costMicroUsd: number,
+  meter: UsageMeter = "MeteredInference",
+): number {
+  if (meter === "OwnInference" || !Number.isFinite(costMicroUsd) || costMicroUsd <= 0) {
+    return 0;
+  }
+  const floored = Math.floor(costMicroUsd / CREDIT_MICRO_USD_UNIT);
+  return Math.max(1, floored);
+}
+
 export function calculateCreditsFromMicroUsd(
   costMicroUsd: number,
   marginMultiplier = DEFAULT_MARGIN_MULTIPLIER,
+  meter: UsageMeter = "MeteredInference",
 ): number {
-  if (!Number.isFinite(costMicroUsd) || costMicroUsd <= 0) {
+  if (meter === "OwnInference" || !Number.isFinite(costMicroUsd) || costMicroUsd <= 0) {
     return 0;
   }
-  const safeMultiplier = Number.isFinite(marginMultiplier) && marginMultiplier > 0
-    ? marginMultiplier
-    : DEFAULT_MARGIN_MULTIPLIER;
+  const safeMultiplier =
+    Number.isFinite(marginMultiplier) && marginMultiplier > 0
+      ? marginMultiplier
+      : DEFAULT_MARGIN_MULTIPLIER;
+  if (Math.abs(safeMultiplier - DEFAULT_MARGIN_MULTIPLIER) < 1e-9) {
+    const providerCents = convertMicroUsdToProviderCents(costMicroUsd, meter);
+    return calculatePriceCents(providerCents, meter);
+  }
   return Math.max(1, Math.ceil((costMicroUsd * safeMultiplier) / CREDIT_MICRO_USD_UNIT));
 }
 
 export function calculateSettledCredits(
   costMicroUsd: number,
   marginMultiplier = DEFAULT_MARGIN_MULTIPLIER,
+  meter: UsageMeter = "MeteredInference",
 ): number {
-  const computed = calculateCreditsFromMicroUsd(costMicroUsd, marginMultiplier);
+  if (meter === "OwnInference") {
+    return 0;
+  }
+  const computed = calculateCreditsFromMicroUsd(costMicroUsd, marginMultiplier, meter);
   return Math.max(1, computed);
 }
 
@@ -56,7 +161,12 @@ export function isPaidSubscriptionTier(value: unknown): value is PaidSubscriptio
 }
 
 export function isTopUpPackId(value: unknown): value is TopUpPackId {
-  return value === "pack_1000" || value === "pack_5000";
+  return (
+    value === "pack_1000" ||
+    value === "pack_2500" ||
+    value === "pack_10000" ||
+    value === "pack_5000"
+  );
 }
 
 export function getTierDefinition(tier: SubscriptionTier): TierDefinition {
@@ -68,6 +178,9 @@ export function listTierDefinitions(): readonly TierDefinition[] {
 }
 
 export function getTopUpPack(packId: TopUpPackId): TopUpPack {
+  if (packId === "pack_5000") {
+    return LEGACY_TOPUP_5000_PACK;
+  }
   const match = TOP_UP_PACKS.find((pack) => pack.id === packId);
   if (!match) {
     return TOP_UP_PACKS[0];
@@ -115,6 +228,7 @@ export {
   CREDIT_MICRO_USD_UNIT,
   DEFAULT_MARGIN_MULTIPLIER,
   LANE_RESERVATION_FLOOR_CREDITS,
+  MARKUP_PERCENT,
   TIER_DEFINITIONS,
   TOP_UP_PACKS,
 };
