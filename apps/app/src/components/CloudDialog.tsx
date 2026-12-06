@@ -14,8 +14,8 @@ export function CloudDialog({ snapshot, store }: CloudDialogProps) {
     <NativeDialog
       open={open}
       onOpenChange={(next) => store.openModal(next ? "cloud" : null)}
-      title="Cloud Integrations & Deploy"
-      description="Connect Supabase & Vercel for 1-click full-stack deployment, or inspect our Phase 2 Eliza Cloud seam."
+      title="Cloud Deploy & Integrations"
+      description="Deploy 1-click to VibeCloud with R2 Turbo Cache v8, connect Supabase or Vercel, or inspect our Phase 2 Eliza Cloud seam."
       className="w-[min(94vw,50rem)]"
     >
       <CloudPanel snapshot={snapshot} store={store} />

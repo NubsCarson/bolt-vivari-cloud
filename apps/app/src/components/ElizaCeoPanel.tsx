@@ -96,8 +96,8 @@ function GoalLauncherCard({
 
       <Alert variant="info">
         <p className="text-xs leading-relaxed">
-          Type <span className="font-mono">/goal &lt;objective&gt;</span> anywhere in chat or
-          launch below. External posts, outreach, hackathon submissions, and investor calls are
+          Type <span className="font-mono">/goal &lt;objective&gt;</span> anywhere in vibecel chat
+          or launch below. External posts, outreach, hackathon submissions, and investor calls are
           strictly Human Airgap gated and never auto-send without your approval.
         </p>
       </Alert>

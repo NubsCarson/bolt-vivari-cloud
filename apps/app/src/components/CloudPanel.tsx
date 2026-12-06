@@ -9,6 +9,7 @@ import {
   Play,
   PlugZap,
   Rocket,
+  Server,
   Shield,
   Sparkles,
 } from "lucide-react";
@@ -28,6 +29,7 @@ import {
   Textarea,
 } from "@repo/ui";
 import type { PlatformSnapshot, PlatformStore } from "../state/platform-store.ts";
+import { VibeCloudTabSection } from "./VibeCloudTabSection.tsx";
 
 export interface CloudPanelProps {
   readonly snapshot: PlatformSnapshot;
@@ -46,7 +48,7 @@ function SupabaseTabSection({ snapshot, store }: CloudPanelProps) {
   const supabaseConn = cloud.connections.find((c) => c.provider === "supabase" && c.connected);
   const [supabaseToken, setSupabaseToken] = useState("");
   const [newDbName, setNewDbName] = useState(
-    (activeWorkspace?.title ?? "vivari-app").toLowerCase().replace(/[^a-z0-9-]+/g, "-").slice(0, 28),
+    (activeWorkspace?.title ?? "vibecel-app").toLowerCase().replace(/[^a-z0-9-]+/g, "-").slice(0, 28),
   );
   const [newDbRegion, setNewDbRegion] = useState("us-east-1");
   const [migrationSql, setMigrationSql] = useState(DEFAULT_SQL_MIGRATION);
@@ -216,7 +218,7 @@ function VercelTabSection({ snapshot, store }: CloudPanelProps) {
   const vercelConn = cloud.connections.find((c) => c.provider === "vercel" && c.connected);
   const [vercelToken, setVercelToken] = useState("");
   const [vercelProjectName, setVercelProjectName] = useState(
-    (activeWorkspace?.title ?? "vivari-app").toLowerCase().replace(/[^a-z0-9-]+/g, "-").slice(0, 32),
+    (activeWorkspace?.title ?? "vibecel-app").toLowerCase().replace(/[^a-z0-9-]+/g, "-").slice(0, 32),
   );
 
   return (
@@ -274,13 +276,13 @@ function VercelTabSection({ snapshot, store }: CloudPanelProps) {
             id="vercel-project-input"
             value={vercelProjectName}
             onChange={(event) => setVercelProjectName(event.target.value)}
-            placeholder="my-vivari-app"
+            placeholder="my-vibecel-app"
           />
           <Button
             variant="primary"
             size="sm"
             loading={cloud.busy}
-            onClick={() => void store.deployToVercel(vercelProjectName.trim() || "vivari-app")}
+            onClick={() => void store.deployToVercel(vercelProjectName.trim() || "vibecel-app")}
           >
             <CloudUpload className="size-3.5" aria-hidden="true" />
             <span>Deploy to Vercel</span>
@@ -376,9 +378,13 @@ function ElizaRoadmapTabSection() {
 
 export function CloudPanel({ snapshot, store }: CloudPanelProps) {
   return (
-    <Tabs defaultValue="supabase" className="flex h-full flex-col gap-3">
+    <Tabs defaultValue="vibecloud" className="flex h-full flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <TabsList>
+          <TabsTrigger value="vibecloud">
+            <Server className="size-3.5" aria-hidden="true" />
+            <span>VibeCloud</span>
+          </TabsTrigger>
           <TabsTrigger value="supabase">
             <Database className="size-3.5" aria-hidden="true" />
             <span>Supabase</span>
@@ -389,11 +395,15 @@ export function CloudPanel({ snapshot, store }: CloudPanelProps) {
           </TabsTrigger>
           <TabsTrigger value="eliza">
             <Bot className="size-3.5" aria-hidden="true" />
-            <span>Eliza Cloud (Phase 2)</span>
+            <span>Eliza Cloud</span>
           </TabsTrigger>
         </TabsList>
         {snapshot.cloud.demoMode && <Badge variant="info">Demo Cloud Sandbox</Badge>}
       </div>
+
+      <TabsContent value="vibecloud" className="overflow-y-auto pr-1">
+        <VibeCloudTabSection snapshot={snapshot} store={store} />
+      </TabsContent>
 
       <TabsContent value="supabase" className="overflow-y-auto pr-1">
         <SupabaseTabSection snapshot={snapshot} store={store} />

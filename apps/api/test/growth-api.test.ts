@@ -154,7 +154,7 @@ describe("Growth Loop, Viral OG/Ref Edge Routes, and Eliza CEO /goal API", () =>
       expect(viralPayload.result.fileOps.length).toBeGreaterThanOrEqual(2);
       expect(viralPayload.result.updatedFiles["index.html"]).toContain("og:image");
       expect(viralPayload.result.updatedFiles["index.html"]).toContain(
-        "Built with Vivari Cloud · Join the Network",
+        "Built with vibecel · Join the Network",
       );
 
       const injectStripeRes = await app.handle(

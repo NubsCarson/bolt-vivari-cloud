@@ -1,6 +1,7 @@
-export type CloudAdapterId = "supabase_vercel" | "eliza_cloud" | "demo_cloud";
+export type CloudAdapterId = "supabase_vercel" | "eliza_cloud" | "demo_cloud" | "vibecloud";
 
 export type CloudConnectionProvider =
+  | "vibecloud"
   | "supabase"
   | "vercel"
   | "byok_openrouter"
@@ -8,7 +9,7 @@ export type CloudConnectionProvider =
   | "byok_openai"
   | "byok_gemini";
 
-export type DeploymentProvider = "vercel" | "supabase" | "eliza_cloud" | "demo";
+export type DeploymentProvider = "vibecloud" | "vercel" | "supabase" | "eliza_cloud" | "demo";
 
 export type DeploymentStatus = "queued" | "building" | "ready" | "error";
 
@@ -137,4 +138,36 @@ export interface ElizaCloudConfig {
 export interface ElizaCloudAdapterContract extends ManagedCloudAdapter {
   readonly id: "eliza_cloud";
   provisionHostedAgent(input: HostedAgentProvisionInput): Promise<HostedAgentProvisionResult>;
+}
+
+export type VibeCloudMode = "live" | "sandbox";
+
+export interface VibeCloudProbeStatus {
+  readonly reachable: boolean;
+  readonly mode: VibeCloudMode;
+  readonly apiUrl: string;
+  readonly cacheEnabled: boolean;
+  readonly cacheQuotaGb: number;
+  readonly checkedAt: number;
+  readonly error?: string;
+}
+
+export interface VibeCloudEstimatedMonthlyUsd {
+  readonly provider: string;
+  readonly markup: string;
+  readonly total: string;
+}
+
+export interface VibeCloudDeployResult {
+  readonly mode: VibeCloudMode;
+  readonly projectId: string;
+  readonly projectSlug: string;
+  readonly deployId: string;
+  readonly status: DeploymentStatus;
+  readonly liveUrl: string;
+  readonly dashboardUrl: string;
+  readonly apiUrl: string;
+  readonly estimatedMonthlyUsd: VibeCloudEstimatedMonthlyUsd;
+  readonly cacheStatus: "r2_v8_ready" | "local_sandbox";
+  readonly logs: readonly string[];
 }

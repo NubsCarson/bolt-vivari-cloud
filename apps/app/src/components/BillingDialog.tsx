@@ -130,8 +130,8 @@ function PlansCreditsPanel({ snapshot, store }: BillingDialogProps) {
                     <Check className="size-3.5 text-ok" aria-hidden="true" />
                     <span>
                       {def.allowCloudDeploy
-                        ? "1-click Supabase + Vercel deploy"
-                        : "In-browser Vivari live studio"}
+                        ? "1-click VibeCloud, Supabase & Vercel deploy"
+                        : "In-browser vibecel live studio"}
                     </span>
                   </li>
                   {def.allowByok && (
@@ -239,8 +239,8 @@ export function BillingDialog({ snapshot, store }: BillingDialogProps) {
     <NativeDialog
       open={open}
       onOpenChange={(next) => store.openModal(next ? "billing" : null)}
-      title="Plans, Credits & Cloud Models"
-      description="Hosted frontier cloud models with margin-safe credit metering, rollover top-ups, and optional encrypted BYOK."
+      title="vibecel Plans, Credits & Cloud Models"
+      description="Hosted frontier cloud models with margin-safe credit metering, VibeCloud dollars-only hosting, rollover top-ups, and optional encrypted BYOK."
       className="w-[min(94vw,54rem)]"
     >
       <Tabs defaultValue="plans" className="flex flex-col gap-4">

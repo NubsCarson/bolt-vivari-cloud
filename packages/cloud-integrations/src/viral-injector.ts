@@ -150,15 +150,15 @@ export function renderViralOgCardSvg(cfg: ViralGrowthConfig): string {
   const palette = OG_ACCENT_PALETTES[cfg.ogAccent] ?? OG_ACCENT_PALETTES.cobalt;
   const titleLines = wrapTextLines(cfg.ogTitle || "Untitled App", 26, 2);
   const taglineLines = wrapTextLines(
-    cfg.ogTagline || "Shipped live from prompt to revenue on Vivari Cloud",
+    cfg.ogTagline || "Shipped live from prompt to revenue on vibecel",
     54,
     2,
   );
-  const badgeText = cfg.metricBadge?.trim() || (cfg.networkOptIn ? "Live on Vivari Network" : "Live Preview");
+  const badgeText = cfg.metricBadge?.trim() || (cfg.networkOptIn ? "Live on vibecel Network" : "Live Preview");
   const footerText = cfg.attributionEnabled
-    ? "Built with Vivari Cloud · Join the Network"
-    : "Built with Vivari Cloud";
-  const refLabel = cfg.referralCode.trim() ? `ref/${cfg.referralCode.trim()}` : "vivari.cloud";
+    ? "Built with vibecel · Join the Network"
+    : "Built with vibecel";
+  const refLabel = cfg.referralCode.trim() ? `ref/${cfg.referralCode.trim()}` : "vibecel.app";
   const titleSvg = titleLines
     .map(
       (line, index) =>
@@ -175,7 +175,7 @@ export function renderViralOgCardSvg(cfg: ViralGrowthConfig): string {
   const badgeWidth = Math.min(540, Math.max(180, badgeText.length * 13 + 52));
 
   return [
-    `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-label="${escapeXml(cfg.ogTitle || "Vivari Cloud App")}">`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-label="${escapeXml(cfg.ogTitle || "vibecel App")}">`,
     "<defs>",
     `<linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">`,
     `<stop offset="0%" stop-color="${palette.bgStart}"/>`,
@@ -228,9 +228,9 @@ function replaceOrInsertBlock(
 }
 
 function buildHtmlOgBlock(cfg: ViralGrowthConfig, ogImageUrl: string): string {
-  const title = escapeHtmlAttr(cfg.ogTitle || "Vivari Cloud App");
+  const title = escapeHtmlAttr(cfg.ogTitle || "vibecel App");
   const description = escapeHtmlAttr(
-    cfg.ogTagline || "Built and launched with Vivari Cloud",
+    cfg.ogTagline || "Built and launched with vibecel",
   );
   const image = escapeHtmlAttr(ogImageUrl);
   return [
@@ -256,15 +256,15 @@ function buildHtmlBadgeBlock(cfg: ViralGrowthConfig, referralUrl: string): strin
   const href = escapeHtmlAttr(referralUrl);
   return [
     BADGE_BODY_START,
-    `    <a data-vivari-network-badge="true" href="${href}" target="_blank" rel="noopener noreferrer" style="position:fixed;right:16px;bottom:16px;z-index:2147483000;display:inline-flex;align-items:center;gap:8px;padding:8px 14px;border-radius:9999px;background:rgba(15,23,42,0.92);color:#f8fafc;border:1px solid rgba(148,163,184,0.32);font:600 12px/1.2 Inter,-apple-system,BlinkMacSystemFont,sans-serif;text-decoration:none;box-shadow:0 8px 24px rgba(15,23,42,0.24);backdrop-filter:blur(8px);">Built with Vivari Cloud · Join the Network</a>`,
+    `    <a data-vivari-network-badge="true" href="${href}" target="_blank" rel="noopener noreferrer" style="position:fixed;right:16px;bottom:16px;z-index:2147483000;display:inline-flex;align-items:center;gap:8px;padding:8px 14px;border-radius:9999px;background:rgba(15,23,42,0.92);color:#f8fafc;border:1px solid rgba(148,163,184,0.32);font:600 12px/1.2 Inter,-apple-system,BlinkMacSystemFont,sans-serif;text-decoration:none;box-shadow:0 8px 24px rgba(15,23,42,0.24);backdrop-filter:blur(8px);">Built with vibecel · Join the Network</a>`,
     `    ${BADGE_BODY_END}`,
   ].join("\n");
 }
 
 function buildNextMetadataModule(cfg: ViralGrowthConfig, ogImageUrl: string): string {
-  const title = JSON.stringify(cfg.ogTitle || "Vivari Cloud App");
+  const title = JSON.stringify(cfg.ogTitle || "vibecel App");
   const description = JSON.stringify(
-    cfg.ogTagline || "Built and launched with Vivari Cloud",
+    cfg.ogTagline || "Built and launched with vibecel",
   );
   const image = JSON.stringify(ogImageUrl);
   return [
@@ -332,7 +332,7 @@ function buildNextBadgeComponent(cfg: ViralGrowthConfig, referralUrl: string): s
     '        boxShadow: "0 8px 24px rgba(15, 23, 42, 0.24)",',
     "      }}",
     "    >",
-    "      Built with Vivari Cloud · Join the Network",
+    "      Built with vibecel · Join the Network",
     "    </a>",
     "  );",
     "}",
@@ -459,7 +459,7 @@ export function injectViralGrowthAssets(
         "  <head>",
         '    <meta charset="UTF-8" />',
         '    <meta name="viewport" content="width=device-width, initial-scale=1.0" />',
-        `    <title>${escapeXml(cfg.ogTitle || "Vivari Cloud App")}</title>`,
+        `    <title>${escapeXml(cfg.ogTitle || "vibecel App")}</title>`,
         "  </head>",
         "  <body>",
         '    <div id="root"></div>',

@@ -1,6 +1,7 @@
 import type { CloudAdapterId } from "@repo/contracts";
 
 export const SUPPORTED_CLOUD_ADAPTERS: readonly CloudAdapterId[] = [
+  "vibecloud",
   "supabase_vercel",
   "eliza_cloud",
   "demo_cloud",
@@ -88,3 +89,18 @@ export {
 } from "./viral-injector.ts";
 
 export { injectStripePaywallKit } from "./stripe-kit.ts";
+
+export {
+  createVibeCloudBridgeAdapter,
+  DEFAULT_VIBECLOUD_API_URL,
+  DEFAULT_VIBECLOUD_APP_URL,
+  deployToVibeCloud,
+  probeVibeCloud,
+  resolveVibeCloudApiUrl,
+  resolveVibeCloudAppUrl,
+  VIBECLOUD_DEFAULT_CACHE_QUOTA_GB,
+  VIBECLOUD_DEFAULT_ESTIMATE,
+  VibeCloudBridgeAdapter,
+  type DeployToVibeCloudInput,
+  type VibeCloudBridgeAdapterOptions,
+} from "./vibecloud-bridge.ts";

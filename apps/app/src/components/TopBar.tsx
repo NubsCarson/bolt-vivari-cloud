@@ -48,8 +48,12 @@ export function TopBar({ snapshot, store }: TopBarProps) {
           <span className="inline-flex size-6 items-center justify-center rounded-md bg-primary text-primary-foreground shadow-sm">
             <Sparkles className="size-3.5" aria-hidden="true" />
           </span>
-          <span>Vivari Cloud</span>
+          <span>vibecel</span>
         </button>
+
+        <Badge variant="outline" className="hidden font-normal text-muted-foreground md:inline-flex">
+          powered by VibeCloud
+        </Badge>
 
         {auth.authenticated && (
           <Popover

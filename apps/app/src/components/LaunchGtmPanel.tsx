@@ -99,7 +99,7 @@ function ViralOgKitCard({ snapshot, store }: LaunchGtmPanelProps) {
   const [draftNetworkOptIn, setDraftNetworkOptIn] = useState<boolean | null>(null);
   const [copiedRef, setCopiedRef] = useState(false);
 
-  const ogTitle = draftTitle ?? config?.ogTitle ?? activeWorkspace?.title ?? "My Vivari App";
+  const ogTitle = draftTitle ?? config?.ogTitle ?? activeWorkspace?.title ?? "My vibecel App";
   const ogTagline =
     draftTagline ?? config?.ogTagline ?? "Shipped live with built-in referral growth & Stripe";
   const ogAccent: ViralOgAccent = draftAccent ?? config?.ogAccent ?? "cobalt";
@@ -199,7 +199,7 @@ function ViralOgKitCard({ snapshot, store }: LaunchGtmPanelProps) {
 
           <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2">
             <Label htmlFor="viral-attribution-switch" className="text-xs font-medium">
-              Built with Vivari Cloud · Join the Network badge
+              Built with vibecel · Join the Network badge
             </Label>
             <Switch
               id="viral-attribution-switch"
@@ -264,7 +264,7 @@ function ViralOgKitCard({ snapshot, store }: LaunchGtmPanelProps) {
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span>
               Injected {growth.lastViralResult.fileOps.length} viral growth file updates (
-              {growth.lastViralResult.framework}) into Vivari Studio:{" "}
+              {growth.lastViralResult.framework}) into vibecel Studio:{" "}
               <span className="font-mono">
                 {Object.keys(growth.lastViralResult.updatedFiles).join(", ")}
               </span>

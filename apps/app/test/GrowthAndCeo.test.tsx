@@ -791,6 +791,7 @@ describe("Growth Loop, Launch GTM, Portfolio Radar & Eliza CEO UI", () => {
     expect(store.getSnapshot().route.kind).toBe("studio");
     expect(store.getSnapshot().activeTab).toBe("launch");
     expect(container.textContent).toContain("Viral OG Social Card");
+    expect(container.textContent).toContain("Built with vibecel · Join the Network badge");
     expect(container.querySelector('img[src*="/api/growth/og/ws-retainer.svg"]')).not.toBeNull();
   });
 

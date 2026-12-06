@@ -5,7 +5,7 @@ import type {
   SubscriptionTier,
   TopUpPackId,
 } from "@repo/contracts";
-import type { PlatformApiClient } from "../api/client.ts";
+import type { PlatformApiClient, VibeCloudConnectInput } from "../api/client.ts";
 import type { StoreKernel } from "./types.ts";
 
 function createBillingActions(api: PlatformApiClient, kernel: StoreKernel) {
@@ -96,21 +96,201 @@ function createBillingActions(api: PlatformApiClient, kernel: StoreKernel) {
   return { refreshBilling, checkoutSubscription, checkoutTopUp, openBillingPortal };
 }
 
+function createVibeCloudActions(
+  api: PlatformApiClient,
+  kernel: StoreKernel,
+  refreshCloud: () => Promise<void>,
+) {
+  const refreshVibeCloud = async (): Promise<void> => {
+    if (!kernel.getState().auth.authenticated || !api.getVibeCloudStatus) return;
+    kernel.setState({
+      cloud: {
+        ...kernel.getState().cloud,
+        vibecloud: { ...kernel.getState().cloud.vibecloud, busy: true },
+      },
+    });
+    try {
+      const data = await api.getVibeCloudStatus();
+      const cur = kernel.getState().cloud;
+      kernel.setState({
+        cloud: {
+          ...cur,
+          vibecloud: {
+            ...cur.vibecloud,
+            status: data.probe,
+            connection: data.connection,
+            busy: false,
+          },
+        },
+      });
+    } catch {
+      const cur = kernel.getState().cloud;
+      kernel.setState({
+        cloud: {
+          ...cur,
+          vibecloud: { ...cur.vibecloud, busy: false },
+        },
+      });
+    }
+  };
+
+  const connectVibeCloud = async (input: VibeCloudConnectInput): Promise<void> => {
+    if (!api.connectVibeCloud) return;
+    const cur = kernel.getState().cloud;
+    kernel.setState({
+      cloud: { ...cur, vibecloud: { ...cur.vibecloud, busy: true, deployError: null } },
+      urgentAlert: null,
+    });
+    try {
+      const res = await api.connectVibeCloud(input);
+      const after = kernel.getState().cloud;
+      kernel.setState({
+        cloud: {
+          ...after,
+          vibecloud: {
+            ...after.vibecloud,
+            connection: res.connection,
+            status: res.probe ?? after.vibecloud.status,
+            busy: false,
+          },
+        },
+        announcement: "Connected VibeCloud control plane.",
+      });
+      await refreshCloud();
+    } catch (err) {
+      const after = kernel.getState().cloud;
+      kernel.setState({
+        cloud: { ...after, vibecloud: { ...after.vibecloud, busy: false } },
+        urgentAlert: err instanceof Error ? err.message : "Failed to connect VibeCloud.",
+      });
+    }
+  };
+
+  const disconnectVibeCloud = async (): Promise<void> => {
+    if (!api.disconnectVibeCloud) return;
+    const cur = kernel.getState().cloud;
+    kernel.setState({
+      cloud: { ...cur, vibecloud: { ...cur.vibecloud, busy: true } },
+    });
+    try {
+      await api.disconnectVibeCloud();
+      const after = kernel.getState().cloud;
+      kernel.setState({
+        cloud: {
+          ...after,
+          vibecloud: { ...after.vibecloud, connection: null, busy: false },
+        },
+        announcement: "Disconnected VibeCloud token.",
+      });
+      await refreshCloud();
+    } catch {
+      const after = kernel.getState().cloud;
+      kernel.setState({
+        cloud: { ...after, vibecloud: { ...after.vibecloud, busy: false } },
+      });
+    }
+  };
+
+  const deployToVibeCloud = async (
+    projectName: string,
+    includeSupabaseEnv = true,
+  ): Promise<void> => {
+    if (!api.deployVibeCloud) return;
+    const snap = kernel.getState();
+    const workspaceId = snap.activeWorkspace?.id ?? "sandbox";
+    kernel.setState({
+      viewState: snap.route.kind === "studio" ? "CLOUD_DEPLOYING" : snap.viewState,
+      cloud: {
+        ...snap.cloud,
+        vibecloud: {
+          ...snap.cloud.vibecloud,
+          busy: true,
+          deployError: null,
+        },
+      },
+    });
+    try {
+      const controller = kernel.getStudioController();
+      const files = controller ? (await controller.exportSnapshot()).files : kernel.getState().files;
+      const binding = kernel.getState().cloud.activeDbBinding;
+      const env = includeSupabaseEnv ? (binding?.publicEnv ?? {}) : {};
+      const { result } = await api.deployVibeCloud({
+        workspaceId,
+        projectName,
+        files,
+        includeSupabaseEnv,
+        ...(includeSupabaseEnv && binding ? { supabaseProjectId: binding.projectId } : {}),
+        env,
+      });
+      const current = kernel.getState();
+      kernel.setState({
+        cloud: {
+          ...current.cloud,
+          vibecloud: {
+            ...current.cloud.vibecloud,
+            lastDeploy: result,
+            deployError: null,
+            busy: false,
+          },
+        },
+        viewState:
+          result.status === "ready" && current.route.kind === "studio"
+            ? "STUDIO_DEPLOYED"
+            : current.viewState,
+        announcement: `Deployed to VibeCloud: ${result.liveUrl}`,
+      });
+    } catch (err) {
+      const current = kernel.getState();
+      const message = err instanceof Error ? err.message : "VibeCloud deployment failed.";
+      kernel.setState({
+        cloud: {
+          ...current.cloud,
+          vibecloud: {
+            ...current.cloud.vibecloud,
+            busy: false,
+            deployError: message,
+          },
+        },
+        viewState: current.route.kind === "studio" ? "STUDIO_READY" : current.viewState,
+      });
+    }
+  };
+
+  return {
+    refreshVibeCloud,
+    connectVibeCloud,
+    disconnectVibeCloud,
+    deployToVibeCloud,
+  };
+}
+
 function createCloudActions(api: PlatformApiClient, kernel: StoreKernel) {
   const refreshCloud = async (): Promise<void> => {
     if (!kernel.getState().auth.authenticated) return;
     kernel.setState({ cloud: { ...kernel.getState().cloud, busy: true } });
     try {
-      const [status, projects] = await Promise.all([
+      const [status, projects, vibecloudStatus] = await Promise.all([
         api.getCloudStatus(),
         api.listSupabaseProjects().catch(() => [] as readonly DatabaseSummary[]),
+        api.getVibeCloudStatus
+          ? api.getVibeCloudStatus().catch(() => null)
+          : Promise.resolve(null),
       ]);
+      const cur = kernel.getState().cloud;
       kernel.setState({
         cloud: {
-          ...kernel.getState().cloud,
+          ...cur,
           connections: status.connections,
           demoMode: status.demoMode,
           supabaseProjects: projects,
+          vibecloud: vibecloudStatus
+            ? {
+                ...cur.vibecloud,
+                status: vibecloudStatus.probe,
+                connection: vibecloudStatus.connection,
+                busy: false,
+              }
+            : cur.vibecloud,
           busy: false,
         },
       });
@@ -282,6 +462,8 @@ function createCloudActions(api: PlatformApiClient, kernel: StoreKernel) {
     }
   };
 
+  const vibeCloudActions = createVibeCloudActions(api, kernel, refreshCloud);
+
   return {
     refreshCloud,
     connectSupabase,
@@ -292,6 +474,7 @@ function createCloudActions(api: PlatformApiClient, kernel: StoreKernel) {
     connectVercel,
     disconnectVercel,
     deployToVercel,
+    ...vibeCloudActions,
   };
 }
 

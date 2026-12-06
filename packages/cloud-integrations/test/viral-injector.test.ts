@@ -24,7 +24,7 @@ describe("renderViralOgCardSvg", () => {
     expect(svg).toContain("&lt;script&gt;");
     expect(svg).toContain("&amp; Billing");
     expect(svg).toContain("2.4x WoW · 4-wk doubling");
-    expect(svg).toContain("Built with Vivari Cloud · Join the Network");
+    expect(svg).toContain("Built with vibecel · Join the Network");
     expect(svg).toContain("ref/maya42");
   });
 
@@ -39,7 +39,7 @@ describe("renderViralOgCardSvg", () => {
       referralCode: "quiet",
     });
 
-    expect(svg).toContain("Built with Vivari Cloud");
+    expect(svg).toContain("Built with vibecel");
     expect(svg).not.toContain("Join the Network");
   });
 });
@@ -81,7 +81,7 @@ describe("injectViralGrowthAssets", () => {
     expect(firstHtml).toContain('property="og:title" content="Retainer Cockpit"');
     expect(firstHtml).toContain('property="og:image" content="/api/growth/og/ws_vite_1.svg"');
     expect(firstHtml).toContain('name="twitter:card" content="summary_large_image"');
-    expect(firstHtml).toContain("Built with Vivari Cloud · Join the Network");
+    expect(firstHtml).toContain("Built with vibecel · Join the Network");
     expect(firstHtml).toContain('href="/api/growth/ref/ws_vite_1?src=badge&amp;ref=maya-v1"');
 
     const second = injectViralGrowthAssets(first.updatedFiles, {

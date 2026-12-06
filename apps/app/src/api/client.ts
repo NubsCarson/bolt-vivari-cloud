@@ -34,8 +34,11 @@ import type {
   UpdateContextProfileInput,
   UpdateGrowthConfigRequest,
   UpsertTractionWeekRequest,
+  VibeCloudDeployResult,
+  VibeCloudProbeStatus,
   ViralInjectionResult,
   Workspace,
+  WorkspaceDeploymentRecord,
   WorkspaceDetailResponse,
   WorkspaceGrowthConfigRecord,
   WorkspaceGrowthOverviewResponse,
@@ -56,6 +59,38 @@ export interface UpsertTractionWeekResponse {
 export interface CloudStatusResponse {
   readonly connections: readonly CloudConnectionSummary[];
   readonly demoMode: boolean;
+}
+
+export interface VibeCloudStatusResponse {
+  readonly probe: VibeCloudProbeStatus;
+  readonly connection: CloudConnectionSummary | null;
+}
+
+export interface VibeCloudConnectInput {
+  readonly apiUrl?: string;
+  readonly token?: string;
+  readonly label?: string;
+}
+
+export interface VibeCloudConnectResponse {
+  readonly connection: CloudConnectionSummary;
+  readonly probe?: VibeCloudProbeStatus;
+  readonly status?: VibeCloudProbeStatus;
+}
+
+export interface VibeCloudDeployInput {
+  readonly workspaceId: string;
+  readonly projectName: string;
+  readonly files?: Readonly<Record<string, string>>;
+  readonly includeSupabaseEnv?: boolean;
+  readonly supabaseProjectId?: string;
+  readonly apiUrl?: string;
+  readonly env?: Readonly<Record<string, string>>;
+}
+
+export interface VibeCloudDeployResponse {
+  readonly deployment: WorkspaceDeploymentRecord | null;
+  readonly result: VibeCloudDeployResult;
 }
 
 export interface ApiHealthResponse {
@@ -151,6 +186,10 @@ export interface PlatformApiClient {
     readonly env: Readonly<Record<string, string>>;
   }): Promise<DeployWorkspaceResult>;
   streamVercelDeployment(deployId: string, signal?: AbortSignal): AsyncIterable<DeploymentEvent>;
+  getVibeCloudStatus?(): Promise<VibeCloudStatusResponse>;
+  connectVibeCloud?(input: VibeCloudConnectInput): Promise<VibeCloudConnectResponse>;
+  disconnectVibeCloud?(): Promise<void>;
+  deployVibeCloud?(input: VibeCloudDeployInput): Promise<VibeCloudDeployResponse>;
   getPortfolioSummary?(): Promise<PortfolioSummaryResponse>;
   getWorkspaceGrowth?(workspaceId: string): Promise<WorkspaceGrowthOverviewResponse>;
   updateGrowthConfig?(
@@ -575,6 +614,69 @@ export function createPlatformApiClient(fetchFn: typeof fetch = fetch): Platform
         `/api/cloud/vercel/deployments/${encodeURIComponent(deployId)}/events`,
         { method: "GET", signal },
       ),
+    getVibeCloudStatus: async () => {
+      const data = await requestJson<
+        | VibeCloudStatusResponse
+        | (VibeCloudProbeStatus & {
+            readonly status?: VibeCloudProbeStatus;
+            readonly connection?: CloudConnectionSummary | null;
+          })
+      >(fetchFn, "/api/cloud/vibecloud/status");
+      if ("probe" in data && data.probe) {
+        return { probe: data.probe, connection: data.connection ?? null };
+      }
+      if ("status" in data && data.status) {
+        return { probe: data.status, connection: data.connection ?? null };
+      }
+      const flat = data as VibeCloudProbeStatus & {
+        readonly connection?: CloudConnectionSummary | null;
+      };
+      return {
+        probe: {
+          reachable: flat.reachable,
+          mode: flat.mode,
+          apiUrl: flat.apiUrl,
+          cacheEnabled: flat.cacheEnabled,
+          cacheQuotaGb: flat.cacheQuotaGb,
+          checkedAt: flat.checkedAt,
+          ...(flat.error ? { error: flat.error } : {}),
+        },
+        connection: flat.connection ?? null,
+      };
+    },
+    connectVibeCloud: async (input) => {
+      const data = await requestJson<
+        VibeCloudConnectResponse | CloudConnectionSummary
+      >(fetchFn, "/api/cloud/vibecloud/connect", {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+      if ("connection" in data) {
+        const probe = data.probe ?? data.status;
+        return {
+          connection: data.connection,
+          ...(probe ? { probe } : {}),
+        };
+      }
+      return { connection: data };
+    },
+    disconnectVibeCloud: () =>
+      requestJson<void>(fetchFn, "/api/cloud/vibecloud", { method: "DELETE" }),
+    deployVibeCloud: async (input) => {
+      const data = await requestJson<
+        VibeCloudDeployResponse | VibeCloudDeployResult
+      >(fetchFn, "/api/cloud/vibecloud/deploy", {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+      if ("result" in data) {
+        return {
+          deployment: data.deployment ?? null,
+          result: data.result,
+        };
+      }
+      return { deployment: null, result: data };
+    },
     ...createGrowthApiClient(fetchFn),
   };
 }
