@@ -1,0 +1,265 @@
+// @vitest-environment happy-dom
+import { describe, expect, it } from "vitest";
+import type { Workspace } from "@repo/contracts";
+import { createPlatformApiClient, type PlatformApiClient } from "../src/api/client.ts";
+import { createPlatformStore } from "../src/state/platform-store.ts";
+import { createTestStudioController, type VivariStudioController } from "../src/vivari/bridge.ts";
+
+interface RecordedShellCall {
+  readonly command: string;
+  readonly cwd?: string;
+  readonly background?: boolean;
+}
+
+function createColdPreviewTestController(options?: {
+  readonly initiallyRunningPreview?: boolean;
+}): {
+  readonly controller: VivariStudioController;
+  readonly shellCalls: RecordedShellCall[];
+} {
+  const base = createTestStudioController();
+  const listeners = new Set<() => void>();
+  const shellCalls: RecordedShellCall[] = [];
+  let previewUrl: string | null = options?.initiallyRunningPreview
+    ? "https://preview.vibecel.dev/preview/5173/"
+    : null;
+
+  const notify = () => {
+    for (const listener of listeners) {
+      listener();
+    }
+  };
+
+  base.subscribe(notify);
+
+  const controller: VivariStudioController = {
+    ...base,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getSnapshot() {
+      const snap = base.getSnapshot();
+      return {
+        ...snap,
+        previews: previewUrl
+          ? [
+              {
+                port: 5173,
+                baseUrl: previewUrl,
+                ready: true,
+                crashed: false,
+                reloadNonce: 0,
+                lastError: null,
+              },
+            ]
+          : [],
+        activePreviewPort: previewUrl ? 5173 : null,
+        activePreview: previewUrl
+          ? {
+              port: 5173,
+              baseUrl: previewUrl,
+              ready: true,
+              crashed: false,
+              reloadNonce: 0,
+              lastError: null,
+            }
+          : null,
+        activePreviewUrl: previewUrl,
+      };
+    },
+    async runShell(command, runOptions) {
+      shellCalls.push({
+        command,
+        ...(runOptions?.cwd ? { cwd: runOptions.cwd } : {}),
+        ...(runOptions?.background !== undefined ? { background: runOptions.background } : {}),
+      });
+      const res = await base.runShell(command, runOptions);
+      if (command === "npm run dev" || command === "npm start" || command === "npm run preview") {
+        previewUrl = "https://preview.vibecel.dev/preview/5173/";
+        notify();
+      }
+      return res;
+    },
+  };
+
+  return { controller, shellCalls };
+}
+
+function makeWorkspace(id: string, title: string): Workspace {
+  return {
+    id,
+    userId: "user-1",
+    orgId: null,
+    title,
+    mode: "studio",
+    templateId: null,
+    runtimeAdapter: "platform_gateway",
+    cloudAdapter: "supabase_vercel",
+    previewStatus: "ready",
+    lastSnapshotId: "snap-1",
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+}
+
+function makeSavedWorkspaceApi(
+  workspace: Workspace,
+  snapshotFiles: Readonly<Record<string, string>>,
+): PlatformApiClient {
+  const base = createPlatformApiClient();
+  return {
+    ...base,
+    getWorkspace: () => Promise.resolve({ workspace, messages: [], latestSnapshot: null }),
+    getLatestSnapshot: () => Promise.resolve({ files: snapshotFiles }),
+    listSnapshots: () => Promise.resolve({ workspaceId: workspace.id, snapshots: [] }),
+    restoreSnapshot: () =>
+      Promise.resolve({
+        workspace,
+        snapshot: {
+          id: "snap-restored",
+          workspaceId: workspace.id,
+          version: 2,
+          label: "v2",
+          fileCount: Object.keys(snapshotFiles).length,
+          createdAt: Date.now(),
+          isLatest: true,
+        },
+        files: snapshotFiles,
+        restoredFromSnapshotId: "snap-1",
+      }),
+    getVibeCloudBackendOverview: () =>
+      Promise.resolve({ provisioned: false, backend: null, overview: null }),
+  };
+}
+
+describe("Saved workspace preview auto-boot", () => {
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("runs npm install and launches npm run dev in background when opening a saved workspace with package.json and no active preview", async () => {
+    const workspace = makeWorkspace("ws-saved-1", "Saved Invoice Tracker");
+    const snapshotFiles = {
+      "package.json": JSON.stringify({
+        name: "saved-invoice-tracker",
+        scripts: { dev: "vite" },
+        dependencies: { react: "^19.0.0" },
+      }),
+      "src/App.tsx": "export function App() { return <h1>Saved Invoice Tracker</h1>; }\n",
+    };
+
+    const { controller, shellCalls } = createColdPreviewTestController();
+    const store = createPlatformStore(makeSavedWorkspaceApi(workspace, snapshotFiles), {
+      autoHydrate: false,
+      controllerFactory: () => controller,
+    });
+
+    await store.openWorkspace(workspace.id);
+
+    expect(shellCalls).toEqual([
+      { command: "npm install", cwd: "." },
+      { command: "npm run dev", cwd: ".", background: true },
+    ]);
+    expect(store.getSnapshot().activePreviewUrl).toBe("https://preview.vibecel.dev/preview/5173/");
+    expect(store.getSnapshot().files["package.json"]).toContain("saved-invoice-tracker");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("skips duplicate install and dev server launch when preview is already active or package.json is absent", async () => {
+    const workspace = makeWorkspace("ws-running-1", "Already Running App");
+    const snapshotFiles = {
+      "package.json": JSON.stringify({
+        name: "already-running",
+        scripts: { dev: "vite" },
+      }),
+      "src/App.tsx": "export function App() { return <main>Ready</main>; }\n",
+    };
+
+    const running = createColdPreviewTestController({ initiallyRunningPreview: true });
+    const storeWithActivePreview = createPlatformStore(
+      makeSavedWorkspaceApi(workspace, snapshotFiles),
+      {
+        autoHydrate: false,
+        controllerFactory: () => running.controller,
+      },
+    );
+
+    await storeWithActivePreview.openWorkspace(workspace.id);
+    expect(running.shellCalls).toEqual([]);
+
+    const noPkg = createColdPreviewTestController();
+    const storeWithoutPkg = createPlatformStore(
+      makeSavedWorkspaceApi(workspace, { "README.md": "# Notes\n" }),
+      {
+        autoHydrate: false,
+        controllerFactory: () => noPkg.controller,
+      },
+    );
+
+    await storeWithoutPkg.openWorkspace(workspace.id);
+    expect(noPkg.shellCalls).toEqual([]);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("boots the dev server after restoreSnapshot when no preview server is running yet", async () => {
+    const workspace = makeWorkspace("ws-restore-1", "Restored Studio App");
+    const restoredFiles = {
+      "package.json": JSON.stringify({
+        name: "restored-app",
+        scripts: { start: "vite" },
+      }),
+      "src/App.tsx": "export function App() { return <h1>Restored</h1>; }\n",
+    };
+
+    const { controller, shellCalls } = createColdPreviewTestController();
+    const store = createPlatformStore(makeSavedWorkspaceApi(workspace, restoredFiles), {
+      autoHydrate: false,
+      controllerFactory: () => controller,
+    });
+
+    await store.openWorkspace(workspace.id);
+    expect(shellCalls).toEqual([
+      { command: "npm install", cwd: "." },
+      { command: "npm start", cwd: ".", background: true },
+    ]);
+
+    const coldRestore = createColdPreviewTestController();
+    const api = makeSavedWorkspaceApi(workspace, { "README.md": "empty" });
+    const restoreStore = createPlatformStore(
+      {
+        ...api,
+        restoreSnapshot: () =>
+          Promise.resolve({
+            workspace,
+            snapshot: {
+              id: "snap-v2",
+              workspaceId: workspace.id,
+              version: 2,
+              label: "v2",
+              fileCount: 2,
+              createdAt: Date.now(),
+              isLatest: true,
+            },
+            files: restoredFiles,
+            restoredFromSnapshotId: "snap-1",
+          }),
+      },
+      {
+        autoHydrate: false,
+        controllerFactory: () => coldRestore.controller,
+      },
+    );
+
+    await restoreStore.openWorkspace(workspace.id);
+    expect(coldRestore.shellCalls).toEqual([]);
+
+    await restoreStore.restoreSnapshot("snap-v2");
+    expect(coldRestore.shellCalls).toEqual([
+      { command: "npm install", cwd: "." },
+      { command: "npm start", cwd: ".", background: true },
+    ]);
+    expect(restoreStore.getSnapshot().activePreviewUrl).toBe(
+      "https://preview.vibecel.dev/preview/5173/",
+    );
+  });
+});

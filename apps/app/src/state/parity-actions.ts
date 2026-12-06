@@ -1,5 +1,5 @@
 import type { PlatformApiClient } from "../api/client.ts";
-import { buildLocalFileTree } from "../vivari/bridge.ts";
+import { buildLocalFileTree, type VivariStudioController } from "../vivari/bridge.ts";
 import {
   DEFAULT_REPAIR,
   DEFAULT_SNAPSHOT_HISTORY,
@@ -7,11 +7,86 @@ import {
   type StudioTab,
 } from "./types.ts";
 
+function resolveDevServerCommand(files: Readonly<Record<string, string>>): string | null {
+  const rawPkg = files["package.json"];
+  if (typeof rawPkg !== "string" || !rawPkg.trim()) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(rawPkg) as {
+      readonly scripts?: Readonly<Record<string, unknown>>;
+    };
+    const scripts = parsed.scripts;
+    if (scripts && typeof scripts === "object") {
+      if (typeof scripts.dev === "string" && scripts.dev.trim().length > 0) {
+        return "npm run dev";
+      }
+      if (typeof scripts.start === "string" && scripts.start.trim().length > 0) {
+        return "npm start";
+      }
+      if (typeof scripts.preview === "string" && scripts.preview.trim().length > 0) {
+        return "npm run preview";
+      }
+    }
+  } catch {
+    return "npm run dev";
+  }
+  return "npm run dev";
+}
+
 export function createWorkspaceParityActions(
   api: PlatformApiClient,
   kernel: StoreKernel,
   onWorkspaceOpened?: (workspaceId: string) => Promise<void>,
 ) {
+  let previewBootAbort: AbortController | null = null;
+  let bootingWorkspaceId: string | null = null;
+
+  const ensureWorkspacePreviewRunning = async (
+    controller: VivariStudioController,
+    workspaceId: string,
+    files: Readonly<Record<string, string>>,
+  ): Promise<void> => {
+    const devCommand = resolveDevServerCommand(files);
+    if (!devCommand || controller.getSnapshot().activePreviewUrl) {
+      return;
+    }
+    if (bootingWorkspaceId === workspaceId && previewBootAbort && !previewBootAbort.signal.aborted) {
+      return;
+    }
+    previewBootAbort?.abort();
+    const abort = new AbortController();
+    previewBootAbort = abort;
+    bootingWorkspaceId = workspaceId;
+
+    try {
+      await controller.runShell("npm install", {
+        cwd: ".",
+        signal: abort.signal,
+      });
+      if (abort.signal.aborted || kernel.getState().activeWorkspace?.id !== workspaceId) {
+        return;
+      }
+      if (controller.getSnapshot().activePreviewUrl) {
+        return;
+      }
+      await controller.runShell(devCommand, {
+        cwd: ".",
+        background: true,
+        signal: abort.signal,
+      });
+    } catch {
+      if (!abort.signal.aborted && kernel.getState().activeWorkspace?.id === workspaceId) {
+        kernel.setState({
+          announcement: "Mounted workspace files; run npm run dev in Console if preview did not start.",
+        });
+      }
+    } finally {
+      if (bootingWorkspaceId === workspaceId) {
+        bootingWorkspaceId = null;
+      }
+    }
+  };
   const refreshSnapshots = async (): Promise<void> => {
     const state = kernel.getState();
     const workspaceId = state.activeWorkspace?.id;
@@ -88,6 +163,7 @@ export function createWorkspaceParityActions(
         },
         announcement: `Restored workspace to ${restored.snapshot.label}.`,
       });
+      await ensureWorkspacePreviewRunning(controller, workspaceId, exported.files);
     } catch (err) {
       const cur = kernel.getState();
       kernel.setState({
@@ -135,7 +211,9 @@ export function createWorkspaceParityActions(
           : Promise.resolve(null),
       ]);
       const controller = await kernel.ensureStudioController();
-      if (snapshot && Object.keys(snapshot.files).length > 0) await controller.mountFiles(snapshot.files);
+      if (snapshot && Object.keys(snapshot.files).length > 0) {
+        await controller.mountFiles(snapshot.files, { replace: true, reloadPreview: true });
+      }
       const files = snapshot?.files ?? kernel.getState().files;
       const curCloud = kernel.getState().cloud;
       kernel.setState({
@@ -165,6 +243,7 @@ export function createWorkspaceParityActions(
       if (onWorkspaceOpened) {
         void onWorkspaceOpened(workspaceId);
       }
+      await ensureWorkspacePreviewRunning(controller, detail.workspace.id, files);
     } catch (err) {
       kernel.setState({
         urgentAlert: err instanceof Error ? err.message : "Could not open workspace.",

@@ -1,12 +1,15 @@
 export {
   DEMO_FALLBACK_PROFILE,
   DEMO_FALLBACK_SUGGESTIONS,
+  DEMO_SANDBOX_DOMAIN,
+  DEMO_SANDBOX_NAME,
   DEMO_USER_EMAIL,
   DEMO_USER_ID,
   DEMO_USER_NAME,
   ensureInitialUserBilling,
   renderInitialsAvatarSvg,
   seedDemoAccount,
+  type SeedDemoAccountOptions,
 } from "./demo-seed.ts";
 export {
   buildGoogleAuthUrl,

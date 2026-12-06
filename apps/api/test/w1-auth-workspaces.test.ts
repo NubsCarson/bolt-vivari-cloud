@@ -272,6 +272,52 @@ describe("W1 auth, security middleware, and workspaces routes", () => {
       expect(await latestRes?.json()).toMatchObject({
         files: { "index.html": "<h1>Hello</h1>" },
       });
+
+      const visitorTwoDemo = await auth.handle(
+        new Request("http://localhost:4325/api/auth/demo", { method: "POST" }),
+      );
+      expect(visitorTwoDemo?.status).toBe(200);
+      const visitorTwoBody = (await visitorTwoDemo?.json()) as {
+        readonly isDemo: boolean;
+        readonly user: { readonly id: string; readonly email: string; readonly name: string } | null;
+        readonly billing: { readonly monthlyRemaining: number; readonly availableCredits: number } | null;
+      };
+      expect(visitorTwoBody.isDemo).toBe(true);
+      expect(visitorTwoBody.user?.id).not.toBe(session!.user.id);
+      expect(visitorTwoBody.user?.email).toMatch(/^demo_[a-f0-9]{12}@sandbox\.vibecel\.dev$/);
+      expect(visitorTwoBody.user?.email).not.toBe(session!.user.email);
+      expect(visitorTwoBody.user?.name).toBe("Maya Lin (Sandbox)");
+      expect(visitorTwoBody.billing?.monthlyRemaining).toBe(150);
+      expect(visitorTwoBody.billing?.availableCredits).toBe(150);
+
+      const tokenTwo = extractCookieValue(
+        visitorTwoDemo?.headers.get("set-cookie") ?? null,
+        SESSION_COOKIE_LOCAL,
+      );
+      const sessionTwo = resolveSession(
+        new Request("http://localhost:4325/api/workspaces", {
+          headers: { cookie: `${SESSION_COOKIE_LOCAL}=${encodeURIComponent(tokenTwo)}` },
+        }),
+        repos,
+      );
+      expect(sessionTwo).not.toBeNull();
+
+      const listTwoRes = await wsRoutes.handle(
+        new Request("http://localhost:4325/api/workspaces"),
+        sessionTwo!,
+      );
+      expect(listTwoRes?.status).toBe(200);
+      expect(await listTwoRes?.json()).toEqual({ workspaces: [] });
+
+      const visitorTwoWsRes = await wsRoutes.handle(
+        new Request("http://localhost:4325/api/workspaces", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ title: "Visitor Two Fresh App", seedPrompt: "Build a fresh app" }),
+        }),
+        sessionTwo!,
+      );
+      expect(visitorTwoWsRes?.status).toBe(201);
     } finally {
       db.close();
     }

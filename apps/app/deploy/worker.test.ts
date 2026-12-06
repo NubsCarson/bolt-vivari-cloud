@@ -178,7 +178,7 @@ test(
     };
     expect(demoBody.authenticated).toBe(true);
     expect(demoBody.isDemo).toBe(true);
-    expect(demoBody.user?.email).toBe("maya.lin@northstarstudio.demo");
+    expect(demoBody.user?.email).toMatch(/^demo_[a-f0-9]{12}@sandbox\.vibecel\.dev$/);
     expect(demoBody.billing?.monthlyRemaining).toBe(150);
 
     const meRes = yield* Effect.promise(() =>
@@ -192,7 +192,7 @@ test(
       readonly user: { readonly email: string } | null;
     };
     expect(meBody.authenticated).toBe(true);
-    expect(meBody.user?.email).toBe("maya.lin@northstarstudio.demo");
+    expect(meBody.user?.email).toBe(demoBody.user?.email);
 
     const portfolioRes = yield* Effect.promise(() =>
       fetch(`${base}/api/growth/portfolio`, {

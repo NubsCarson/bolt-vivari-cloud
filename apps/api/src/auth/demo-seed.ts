@@ -11,6 +11,15 @@ import type { DbRepositories, DbStore } from "@repo/db";
 export const DEMO_USER_ID = "usr_demo_maya_lin";
 export const DEMO_USER_EMAIL = "maya.lin@northstarstudio.demo";
 export const DEMO_USER_NAME = "Maya Lin";
+export const DEMO_SANDBOX_NAME = "Maya Lin (Sandbox)";
+export const DEMO_SANDBOX_DOMAIN = "sandbox.vibecel.dev";
+
+export interface SeedDemoAccountOptions {
+  readonly id?: string;
+  readonly email?: string;
+  readonly name?: string;
+  readonly isolated?: boolean;
+}
 
 const MONTH_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -163,12 +172,17 @@ export function seedDemoAccount(
   db: DbStore,
   repos: DbRepositories,
   tier: SubscriptionTier = "free",
+  options: SeedDemoAccountOptions = {},
 ): UserProfile {
   const now = Date.now();
+  const suffix = options.isolated ? randomUUID().replace(/-/g, "").slice(0, 12) : null;
+  const userId = options.id ?? (suffix ? `usr_demo_${suffix}` : DEMO_USER_ID);
+  const email = options.email ?? (suffix ? `demo_${suffix}@${DEMO_SANDBOX_DOMAIN}` : DEMO_USER_EMAIL);
+  const name = options.name ?? (suffix ? DEMO_SANDBOX_NAME : DEMO_USER_NAME);
   const user = repos.users.upsertDemoUser({
-    id: DEMO_USER_ID,
-    email: DEMO_USER_EMAIL,
-    name: DEMO_USER_NAME,
+    id: userId,
+    email,
+    name,
     avatarUrl: "/api/auth/avatar",
   });
   ensureInitialUserBilling(db, user.id, tier, now);
