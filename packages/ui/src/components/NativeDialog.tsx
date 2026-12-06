@@ -105,7 +105,7 @@ export function NativeDialog({
       aria-describedby={description ? descriptionId : undefined}
       {...({ closedby: "any" } as Record<string, string>)}
       className={cn(
-        "m-auto w-[min(92vw,42rem)] max-h-[88dvh] overflow-y-auto rounded-xl border border-border bg-popover p-6 text-popover-foreground shadow-lg backdrop:bg-foreground/45 backdrop:backdrop-blur-xs",
+        "m-auto w-[min(92vw,42rem)] max-h-[88dvh] overflow-y-auto rounded-xl border border-border bg-popover p-6 text-popover-foreground shadow-lg backdrop:bg-foreground/40 backdrop:backdrop-blur-xs dark:backdrop:bg-background/80",
         className,
       )}
     >

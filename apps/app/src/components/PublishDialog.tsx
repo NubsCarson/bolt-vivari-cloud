@@ -1,0 +1,527 @@
+import { useState } from "react";
+import {
+  ChevronRight,
+  CloudUpload,
+  Database,
+  ExternalLink,
+  Play,
+  Rocket,
+} from "lucide-react";
+import {
+  Alert,
+  Button,
+  Input,
+  Label,
+  NativeDialog,
+  Select,
+  Separator,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+  Textarea,
+} from "@repo/ui";
+import type { PlatformSnapshot, PlatformStore } from "../state/platform-store.ts";
+
+export interface PublishDialogProps {
+  readonly snapshot: PlatformSnapshot;
+  readonly store: PlatformStore;
+}
+
+const DEFAULT_SQL_MIGRATION = `create table if not exists public.items (
+  id uuid primary key default gen_random_uuid(),
+  title text not null,
+  status text not null default 'open',
+  created_at timestamptz not null default now()
+);`;
+
+function defaultProjectSlug(title: string | undefined): string {
+  return (
+    (title ?? "vibecel-app")
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 32) || "vibecel-app"
+  );
+}
+
+function VibeCloudPrimaryTab({ snapshot, store }: PublishDialogProps) {
+  const { cloud, activeWorkspace } = snapshot;
+  const vibe = cloud.vibecloud;
+  const probe = vibe.status;
+  const storedConn =
+    vibe.connection ?? cloud.connections.find((c) => c.provider === "vibecloud" && c.connected) ?? null;
+
+  const [projectName, setProjectName] = useState(() => defaultProjectSlug(activeWorkspace?.title));
+  const [apiUrl, setApiUrl] = useState(probe?.apiUrl ?? "http://127.0.0.1:4326");
+  const [token, setToken] = useState("");
+
+  const isLive = Boolean(probe?.reachable && probe.mode === "live");
+  const cacheQuotaGb = probe?.cacheQuotaGb ?? 20;
+  const estimate = vibe.lastDeploy?.estimatedMonthlyUsd ?? {
+    provider: "$0.10",
+    markup: "$0.02",
+    total: "$0.12",
+  };
+  const lastDeploy = vibe.lastDeploy;
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-2">
+        <Label htmlFor="publish-slug-input" className="text-xs text-muted-foreground">
+          App slug
+        </Label>
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <Input
+            id="publish-slug-input"
+            value={projectName}
+            onChange={(event) => setProjectName(event.target.value)}
+            placeholder="my-vibecel-app"
+            className="font-mono text-xs"
+          />
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            loading={vibe.busy}
+            onClick={() =>
+              void store.deployToVibeCloud(
+                projectName.trim() || defaultProjectSlug(activeWorkspace?.title),
+                Boolean(cloud.activeDbBinding),
+              )
+            }
+            className="shrink-0 px-4"
+          >
+            <CloudUpload className="size-3.5" aria-hidden="true" />
+            <span>Publish to VibeCloud</span>
+          </Button>
+        </div>
+      </div>
+
+      <details className="group rounded-xl border border-border bg-card px-3.5 py-2.5 text-xs">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-muted-foreground transition-colors hover:text-foreground">
+          <span className="inline-flex items-center gap-2">
+            <span className={`size-2 rounded-full ${isLive ? "bg-ok" : "bg-muted-foreground"}`} />
+            <span className="font-medium text-foreground">
+              {isLive ? "VibeCloud ready" : "VibeCloud sandbox"}
+            </span>
+            <span>· ~{estimate.total}/mo ($0 in browser)</span>
+          </span>
+          <ChevronRight
+            className="size-3.5 transition-transform group-open:rotate-90"
+            aria-hidden="true"
+          />
+        </summary>
+        <div className="mt-2.5 flex flex-col gap-1.5 border-t border-border pt-2.5 text-muted-foreground">
+          <div className="flex items-center justify-between gap-2 font-mono tabular-nums">
+            <span>Hosting estimate</span>
+            <span>
+              Provider {estimate.provider} + 20% {estimate.markup} = {estimate.total}/mo
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2 font-mono">
+            <span>Build cache</span>
+            <span>R2 Turbo Cache v8 · {cacheQuotaGb} GB</span>
+          </div>
+          {probe?.apiUrl && (
+            <div className="flex items-center justify-between gap-2 font-mono">
+              <span>Endpoint</span>
+              <span className="truncate">{probe.apiUrl}</span>
+            </div>
+          )}
+        </div>
+      </details>
+
+      {vibe.deployError && <Alert variant="destructive">{vibe.deployError}</Alert>}
+
+      {lastDeploy && (
+        <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs">
+              <span className="size-2 rounded-full bg-ok" />
+              <span className="font-medium text-foreground">
+                {lastDeploy.mode === "live" ? "Live on VibeCloud" : "Sandbox preview ready"}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button variant="primary" size="sm" asChild className="h-7 px-2.5 text-xs">
+                <a href={lastDeploy.liveUrl} target="_blank" rel="noopener noreferrer">
+                  <span>Open Live App</span>
+                  <ExternalLink className="size-3" aria-hidden="true" />
+                </a>
+              </Button>
+              <Button variant="outline" size="sm" asChild className="h-7 px-2.5 text-xs">
+                <a href={lastDeploy.dashboardUrl} target="_blank" rel="noopener noreferrer">
+                  <span>Dashboard</span>
+                  <ExternalLink className="size-3" aria-hidden="true" />
+                </a>
+              </Button>
+            </div>
+          </div>
+          <p className="truncate font-mono text-xs text-muted-foreground">{lastDeploy.liveUrl}</p>
+          {lastDeploy.logs.length > 0 && (
+            <details className="text-xs">
+              <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
+                Build logs ({lastDeploy.logs.length})
+              </summary>
+              <pre className="mt-2 max-h-36 overflow-y-auto rounded-lg border border-border bg-muted/40 p-2.5 font-mono text-xs text-muted-foreground">
+                {lastDeploy.logs.join("\n")}
+              </pre>
+            </details>
+          )}
+        </div>
+      )}
+
+      <details className="group rounded-xl border border-border/80 bg-muted/20 px-3.5 py-2.5 text-xs">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-muted-foreground transition-colors hover:text-foreground">
+          <span>Custom Server / Token</span>
+          <ChevronRight
+            className="size-3.5 transition-transform group-open:rotate-90"
+            aria-hidden="true"
+          />
+        </summary>
+        <form
+          className="mt-3 flex flex-col gap-2 border-t border-border pt-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const trimmedUrl = apiUrl.trim();
+            const trimmedToken = token.trim();
+            void store.connectVibeCloud({
+              ...(trimmedUrl ? { apiUrl: trimmedUrl } : {}),
+              ...(trimmedToken ? { token: trimmedToken } : {}),
+            });
+            setToken("");
+          }}
+        >
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <Input
+              aria-label="VibeCloud API URL"
+              placeholder="http://127.0.0.1:4326"
+              value={apiUrl}
+              onChange={(event) => setApiUrl(event.target.value)}
+              className="h-8 font-mono text-xs"
+            />
+            <Input
+              type="password"
+              aria-label="VibeCloud API Token"
+              placeholder="Optional token (encrypted server-side)"
+              value={token}
+              onChange={(event) => setToken(event.target.value)}
+              className="h-8 text-xs"
+            />
+          </div>
+          <div className="flex items-center justify-end gap-2">
+            {storedConn && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={vibe.busy}
+                onClick={() => void store.disconnectVibeCloud()}
+                className="h-7 text-xs"
+              >
+                Disconnect
+              </Button>
+            )}
+            <Button type="submit" variant="outline" size="sm" loading={vibe.busy} className="h-7 text-xs">
+              {storedConn ? "Update connection" : "Save connection"}
+            </Button>
+          </div>
+        </form>
+      </details>
+    </div>
+  );
+}
+
+function IntegrationsSecondaryTab({ snapshot, store }: PublishDialogProps) {
+  const { cloud, activeWorkspace } = snapshot;
+  const supabaseConn = cloud.connections.find((c) => c.provider === "supabase" && c.connected);
+  const vercelConn = cloud.connections.find((c) => c.provider === "vercel" && c.connected);
+
+  const [supabaseToken, setSupabaseToken] = useState("");
+  const [newDbName, setNewDbName] = useState(() => defaultProjectSlug(activeWorkspace?.title));
+  const [newDbRegion, setNewDbRegion] = useState("us-east-1");
+  const [migrationSql, setMigrationSql] = useState(DEFAULT_SQL_MIGRATION);
+  const [migrationConfirmed, setMigrationConfirmed] = useState(false);
+
+  const [vercelToken, setVercelToken] = useState("");
+  const [vercelProjectName, setVercelProjectName] = useState(() => defaultProjectSlug(activeWorkspace?.title));
+
+  return (
+    <div className="flex flex-col gap-4">
+      <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+            <Database className="size-4 text-muted-foreground" aria-hidden="true" />
+            <span>Supabase</span>
+          </div>
+          <span className="text-xs text-muted-foreground">
+            {supabaseConn ? supabaseConn.accountLabel : cloud.demoMode ? "Sandbox" : "Not connected"}
+          </span>
+        </div>
+
+        {!supabaseConn ? (
+          <form
+            className="flex flex-col gap-2 sm:flex-row"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!supabaseToken.trim()) return;
+              void store.connectSupabase(supabaseToken.trim());
+              setSupabaseToken("");
+            }}
+          >
+            <Input
+              type="password"
+              aria-label="Supabase Personal Access Token"
+              placeholder="sbp_... (encrypted server-side)"
+              value={supabaseToken}
+              onChange={(event) => setSupabaseToken(event.target.value)}
+              className="h-8 text-xs"
+            />
+            <Button type="submit" variant="outline" size="sm" loading={cloud.busy} disabled={!supabaseToken.trim()}>
+              Connect
+            </Button>
+          </form>
+        ) : (
+          <div className="flex justify-end">
+            <Button variant="ghost" size="sm" onClick={() => void store.disconnectSupabase()}>
+              Disconnect
+            </Button>
+          </div>
+        )}
+
+        {cloud.supabaseProjects.length > 0 && (
+          <ul className="flex flex-col gap-1.5">
+            {cloud.supabaseProjects.map((project) => {
+              const isBound = cloud.activeDbBinding?.projectId === project.id;
+              return (
+                <li
+                  key={project.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs"
+                >
+                  <div className="flex flex-col">
+                    <span className="font-medium text-foreground">{project.name}</span>
+                    <span className="font-mono text-muted-foreground">
+                      {project.id} · {project.region}
+                    </span>
+                  </div>
+                  <Button
+                    variant={isBound ? "secondary" : "outline"}
+                    size="sm"
+                    loading={cloud.busy}
+                    onClick={() => void store.bindSupabase(project.id)}
+                    className="h-7 text-xs"
+                  >
+                    {isBound ? "Synced" : "Bind .env.local"}
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        <form
+          className="grid gap-2 sm:grid-cols-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!newDbName.trim()) return;
+            void store.provisionSupabase(newDbName.trim(), newDbRegion);
+          }}
+        >
+          <Input
+            aria-label="New Supabase project name"
+            placeholder="new-project-name"
+            value={newDbName}
+            onChange={(event) => setNewDbName(event.target.value)}
+            className="h-8 text-xs"
+          />
+          <Select
+            aria-label="Database region"
+            value={newDbRegion}
+            onChange={(event) => setNewDbRegion(event.target.value)}
+          >
+            <option value="us-east-1">us-east-1</option>
+            <option value="us-west-1">us-west-1</option>
+            <option value="eu-central-1">eu-central-1</option>
+            <option value="ap-southeast-1">ap-southeast-1</option>
+          </Select>
+          <Button type="submit" variant="outline" size="sm" loading={cloud.busy} className="h-8 text-xs">
+            Provision DB
+          </Button>
+        </form>
+
+        {cloud.activeDbBinding && (
+          <div className="flex flex-col gap-2 border-t border-border pt-3">
+            <Label htmlFor="sql-migration-editor" className="text-xs text-muted-foreground">
+              SQL migration ({cloud.activeDbBinding.projectName})
+            </Label>
+            <Textarea
+              id="sql-migration-editor"
+              rows={4}
+              value={migrationSql}
+              onChange={(event) => {
+                setMigrationSql(event.target.value);
+                setMigrationConfirmed(false);
+              }}
+              className="font-mono text-xs"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setMigrationConfirmed((prev) => !prev)}
+                className="h-7 text-xs"
+              >
+                {migrationConfirmed ? "Confirmed" : "Confirm SQL"}
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={!migrationConfirmed || !migrationSql.trim()}
+                loading={cloud.busy}
+                onClick={() =>
+                  void store.applyMigrations([
+                    { name: `migration_${Date.now()}.sql`, sql: migrationSql },
+                  ])
+                }
+                className="h-7 text-xs"
+              >
+                <Play className="size-3" aria-hidden="true" />
+                <span>Apply migration</span>
+              </Button>
+            </div>
+            {cloud.migrationResult && (
+              <Alert variant={cloud.migrationResult.error ? "destructive" : "ok"}>
+                {cloud.migrationResult.error
+                  ? cloud.migrationResult.error
+                  : `Applied: ${cloud.migrationResult.applied.join(", ")}`}
+              </Alert>
+            )}
+          </div>
+        )}
+      </section>
+
+      <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+            <Rocket className="size-4 text-muted-foreground" aria-hidden="true" />
+            <span>Vercel</span>
+          </div>
+          <span className="text-xs text-muted-foreground">
+            {vercelConn ? vercelConn.accountLabel : cloud.demoMode ? "Sandbox" : "Not connected"}
+          </span>
+        </div>
+
+        {!vercelConn ? (
+          <form
+            className="flex flex-col gap-2 sm:flex-row"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!vercelToken.trim()) return;
+              void store.connectVercel(vercelToken.trim());
+              setVercelToken("");
+            }}
+          >
+            <Input
+              type="password"
+              aria-label="Vercel API Token"
+              placeholder="Vercel token (encrypted server-side)"
+              value={vercelToken}
+              onChange={(event) => setVercelToken(event.target.value)}
+              className="h-8 text-xs"
+            />
+            <Button type="submit" variant="outline" size="sm" loading={cloud.busy} disabled={!vercelToken.trim()}>
+              Connect
+            </Button>
+          </form>
+        ) : (
+          <div className="flex justify-end">
+            <Button variant="ghost" size="sm" onClick={() => void store.disconnectVercel()}>
+              Disconnect
+            </Button>
+          </div>
+        )}
+
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <Input
+            aria-label="Vercel project name"
+            value={vercelProjectName}
+            onChange={(event) => setVercelProjectName(event.target.value)}
+            placeholder="my-vibecel-app"
+            className="h-8 font-mono text-xs"
+          />
+          <Button
+            variant="outline"
+            size="sm"
+            loading={cloud.busy}
+            onClick={() => void store.deployToVercel(vercelProjectName.trim() || "vibecel-app")}
+            className="h-8 shrink-0 text-xs"
+          >
+            Deploy to Vercel
+          </Button>
+        </div>
+
+        {cloud.deployStatus && (
+          <div className="flex flex-col gap-2 rounded-lg border border-border bg-muted/30 p-3 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-mono text-foreground">Status: {cloud.deployStatus}</span>
+              {cloud.liveUrl && (
+                <a
+                  href={cloud.liveUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-foreground underline underline-offset-4"
+                >
+                  <span>Open</span>
+                  <ExternalLink className="size-3" aria-hidden="true" />
+                </a>
+              )}
+            </div>
+            {cloud.deployError && <Alert variant="destructive">{cloud.deployError}</Alert>}
+          </div>
+        )}
+      </section>
+
+      <Separator />
+
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        Phase 2 seam: <span className="font-mono text-foreground">ElizaOS</span> &amp;{" "}
+        <span className="font-mono text-foreground">Eliza Cloud</span> plug into the same runtime
+        and managed-cloud adapters with zero UI rewrite.
+      </p>
+    </div>
+  );
+}
+
+export function PublishDialog({ snapshot, store }: PublishDialogProps) {
+  const open = snapshot.openModal === "publish";
+
+  return (
+    <NativeDialog
+      open={open}
+      onOpenChange={(next) => store.openModal(next ? "publish" : null)}
+      title="Publish"
+      description="Ship your live workspace to VibeCloud or connect external cloud providers."
+      className="w-[min(94vw,44rem)]"
+    >
+      <Tabs defaultValue="vibecloud" className="flex flex-col gap-4">
+        <TabsList className="w-fit">
+          <TabsTrigger value="vibecloud" className="text-xs">
+            VibeCloud
+          </TabsTrigger>
+          <TabsTrigger value="integrations" className="text-xs">
+            Integrations
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="vibecloud">
+          <VibeCloudPrimaryTab snapshot={snapshot} store={store} />
+        </TabsContent>
+
+        <TabsContent value="integrations">
+          <IntegrationsSecondaryTab snapshot={snapshot} store={store} />
+        </TabsContent>
+      </Tabs>
+    </NativeDialog>
+  );
+}

@@ -1,5 +1,6 @@
 import { calculateCostMicroUsd } from "../models.ts";
 import { parseSseStream } from "../sse.ts";
+import { toAnthropicMessageContent, type AnthropicContentBlock } from "./multimodal.ts";
 import {
   ProviderHttpError,
   isRetryableHttpStatus,
@@ -43,16 +44,22 @@ interface AnthropicResponsePayload {
 
 function buildAnthropicMessages(req: ProviderCallRequest): {
   readonly system: string;
-  readonly messages: readonly { readonly role: "user" | "assistant"; readonly content: string }[];
+  readonly messages: readonly {
+    readonly role: "user" | "assistant";
+    readonly content: string | readonly AnthropicContentBlock[];
+  }[];
 } {
   const systemParts: string[] = [req.systemPrompt];
-  const conversation: { readonly role: "user" | "assistant"; readonly content: string }[] = [];
+  const conversation: {
+    readonly role: "user" | "assistant";
+    readonly content: string | readonly AnthropicContentBlock[];
+  }[] = [];
 
   for (const msg of req.messages) {
     if (msg.role === "system") {
       systemParts.push(msg.content);
     } else {
-      conversation.push({ role: msg.role, content: msg.content });
+      conversation.push({ role: msg.role, content: toAnthropicMessageContent(msg) });
     }
   }
 

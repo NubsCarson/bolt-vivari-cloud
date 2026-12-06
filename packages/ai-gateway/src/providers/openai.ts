@@ -1,5 +1,6 @@
 import { calculateCostMicroUsd } from "../models.ts";
 import { parseSseStream } from "../sse.ts";
+import { toOpenAiMessageContent } from "./multimodal.ts";
 import {
   ProviderHttpError,
   isRetryableHttpStatus,
@@ -40,7 +41,7 @@ function buildOpenAiBody(req: ProviderCallRequest, stream: boolean): Record<stri
     { role: reasoning ? "developer" : "system", content: req.systemPrompt },
     ...req.messages.map((msg) => ({
       role: reasoning && msg.role === "system" ? "developer" : msg.role,
-      content: msg.content,
+      content: toOpenAiMessageContent(msg),
     })),
   ];
 

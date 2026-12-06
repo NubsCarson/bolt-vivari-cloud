@@ -12,12 +12,14 @@ import {
 } from "../vivari/bridge.ts";
 import { createChatAndRepairActions } from "./chat-actions.ts";
 import { createCloudAndBillingActions } from "./cloud-billing-actions.ts";
+import { createWorkspaceParityActions } from "./parity-actions.ts";
 import {
   DEFAULT_AUTH,
   DEFAULT_BYOK,
   DEFAULT_CLOUD,
   DEFAULT_CONTEXT,
   DEFAULT_REPAIR,
+  DEFAULT_SNAPSHOT_HISTORY,
   type PlatformSnapshot,
   type PlatformStore,
   type StoreKernel,
@@ -33,6 +35,7 @@ export type {
   PlatformSnapshot,
   PlatformStore,
   PreviewViewport,
+  SnapshotHistoryState,
   StreamingAssistantDraft,
   StudioTab,
   ThemePreference,
@@ -44,15 +47,14 @@ function computeResolvedTheme(pref: ThemePreference): "light" | "dark" {
   if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
     return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   }
-  return "light";
+  return "dark";
 }
 
 function applyThemeToDocument(pref: ThemePreference): "light" | "dark" {
   const resolved = computeResolvedTheme(pref);
   if (typeof document !== "undefined") {
     document.documentElement.classList.remove("light", "dark");
-    if (pref === "light") document.documentElement.classList.add("light");
-    if (pref === "dark") document.documentElement.classList.add("dark");
+    document.documentElement.classList.add(resolved);
   }
   return resolved;
 }
@@ -112,12 +114,13 @@ function pushBrowserPath(path: string): void {
 function createInitialSnapshot(): PlatformSnapshot {
   const savedTheme = typeof window !== "undefined" ? window.localStorage.getItem("vivari_theme") : null;
   const initialTheme: ThemePreference =
-    savedTheme === "light" || savedTheme === "dark" ? savedTheme : "system";
+    savedTheme === "light" || savedTheme === "dark" || savedTheme === "system" ? savedTheme : "dark";
   return {
     initialized: false,
     busyAuth: false,
     busyContext: false,
     busyChat: false,
+    busyEnhance: false,
     busyBilling: false,
     viewState: "ANON_HOME",
     route: parseRouteFromLocation(),
@@ -131,12 +134,14 @@ function createInitialSnapshot(): PlatformSnapshot {
     activeTab: "preview",
     previewViewport: "desktop",
     files: {},
+    envVars: {},
     fileTree: [],
     selectedFilePath: null,
     terminal: [],
     previewState: null,
     activePreviewUrl: null,
     runtimeStatus: "idle",
+    snapshotHistory: DEFAULT_SNAPSHOT_HISTORY,
     autoRepair: DEFAULT_REPAIR,
     billing: null,
     quotaBlocked: null,
@@ -360,6 +365,7 @@ function syncControllerSnapshot(
   const previewCrashed = snap.activePreview?.crashed && snap.activePreview.lastError;
   setState({
     files: snap.files,
+    envVars: snap.envVars,
     fileTree: snap.fileTree,
     selectedFilePath,
     terminal: snap.terminalChunks,
@@ -449,12 +455,13 @@ export function createPlatformStore(
     transitionToStudio,
     applyEnvToWorkspace: async (env) => {
       const controller = await ensureStudioController();
-      await controller.setEnvVars(env);
+      await controller.setEnvVars(env, { reloadPreview: true });
       const snap = await controller.exportSnapshot();
       setState({
         files: snap.files,
+        envVars: controller.getEnvVars(),
         fileTree: buildLocalFileTree(snap.files),
-        announcement: "Injected Supabase environment variables into .env.local.",
+        announcement: "Synced environment variables into .env.local.",
       });
     },
   };
@@ -462,33 +469,7 @@ export function createPlatformStore(
   const chatActions = createChatAndRepairActions(api, kernel);
   const cloudBillingActions = createCloudAndBillingActions(api, kernel);
   const contextActions = createContextActions(api, () => state, setState);
-
-  const openWorkspace = async (workspaceId: string): Promise<void> => {
-    transitionToStudio(workspaceId, "STUDIO_BOOTING");
-    setState({ autoRepair: DEFAULT_REPAIR });
-    try {
-      const [detail, snapshot] = await Promise.all([
-        api.getWorkspace(workspaceId),
-        api.getLatestSnapshot(workspaceId),
-      ]);
-      const controller = await ensureStudioController();
-      if (snapshot && Object.keys(snapshot.files).length > 0) await controller.mountFiles(snapshot.files);
-      const files = snapshot?.files ?? state.files;
-      setState({
-        activeWorkspace: detail.workspace,
-        messages: detail.messages,
-        files,
-        fileTree: buildLocalFileTree(files),
-        selectedFilePath: Object.keys(files)[0] ?? null,
-        viewState: "STUDIO_READY",
-      });
-    } catch (err) {
-      setState({
-        urgentAlert: err instanceof Error ? err.message : "Could not open workspace.",
-        viewState: "STUDIO_READY",
-      });
-    }
-  };
+  const parityActions = createWorkspaceParityActions(api, kernel);
 
   const hydrate = async (): Promise<void> => {
     try {
@@ -501,7 +482,7 @@ export function createPlatformStore(
       });
       if (auth.authenticated) {
         await fetchAuthenticatedData(api, () => state, setState);
-        if (state.route.kind === "studio") await openWorkspace(state.route.workspaceId);
+        if (state.route.kind === "studio") await parityActions.openWorkspace(state.route.workspaceId);
       }
     } catch {
       setState({ initialized: true, auth: DEFAULT_AUTH, viewState: "ANON_HOME" });
@@ -517,10 +498,19 @@ export function createPlatformStore(
         if (nextRoute.kind === "home") {
           setState({ route: nextRoute, viewState: deriveHomeViewState(state.auth, state.context) });
         } else {
-          void openWorkspace(nextRoute.workspaceId);
+          void parityActions.openWorkspace(nextRoute.workspaceId);
         }
       };
-      if (isFirst && typeof window !== "undefined") window.addEventListener("popstate", onPopState);
+      const onKeyDown = (event: KeyboardEvent) => {
+        if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+          event.preventDefault();
+          setState({ openModal: state.openModal === "command" ? null : "command" });
+        }
+      };
+      if (isFirst && typeof window !== "undefined") {
+        window.addEventListener("popstate", onPopState);
+        window.addEventListener("keydown", onKeyDown);
+      }
       if (!hydrated && options?.autoHydrate !== false) {
         hydrated = true;
         void hydrate();
@@ -529,6 +519,7 @@ export function createPlatformStore(
         listeners.delete(listener);
         if (listeners.size === 0 && typeof window !== "undefined") {
           window.removeEventListener("popstate", onPopState);
+          window.removeEventListener("keydown", onKeyDown);
         }
       };
     },
@@ -557,7 +548,6 @@ export function createPlatformStore(
     setLane: (lane) => setState({ selectedLane: lane }),
     setActiveTab: (tab) => {
       setState({ activeTab: tab });
-      if (tab === "cloud") void cloudBillingActions.refreshCloud();
     },
     setPreviewViewport: (viewport) => setState({ previewViewport: viewport }),
     selectFile: (filePath) => {
@@ -581,7 +571,7 @@ export function createPlatformStore(
         void cloudBillingActions.refreshBilling();
         void cloudBillingActions.refreshByok();
       }
-      if (modal === "cloud") void cloudBillingActions.refreshCloud();
+      if (modal === "publish") void cloudBillingActions.refreshCloud();
     },
     clearAlert: () => setState({ urgentAlert: null, quotaBlocked: null }),
     returnHome: () => {
@@ -594,7 +584,7 @@ export function createPlatformStore(
         });
       }, "home-heading");
     },
-    openWorkspace,
+    ...parityActions,
     attachPreviewIframe: (frame) => {
       attachedIframe = frame;
       detachIframeFromController?.();

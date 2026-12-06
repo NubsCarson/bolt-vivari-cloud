@@ -257,12 +257,15 @@ export class MockDemoRuntimeAdapter implements AgentRuntimeAdapter {
 
     const lastUserMessage = [...input.messages].reverse().find((msg) => msg.role === "user");
     const prompt = (lastUserMessage?.content ?? "").trim();
+    const attachments = lastUserMessage?.attachments ?? [];
     const detected = detectBuildIntent(
       input.messages,
       (input.workspaceSummary?.files.length ?? 0) > 0,
     );
 
-    const forceBuild = input.lane === "frontier_code" && prompt.length > 0 && detected.mode === "build_app";
+    const forceBuild =
+      attachments.length > 0 ||
+      (input.lane === "frontier_code" && prompt.length > 0 && detected.mode === "build_app");
     const mode = forceBuild ? "build_app" : detected.mode;
     const events: AgentStreamEvent[] = [
       {
@@ -290,10 +293,17 @@ export class MockDemoRuntimeAdapter implements AgentRuntimeAdapter {
       return toAsyncEventStream(events, input.signal);
     }
 
-    const bundle = selectDemoAppBundle(prompt);
-    events.push({ type: "text_delta", delta: `${bundle.introText}\n\n` });
+    const attachmentNames = attachments.map((item) => item.name).filter(Boolean);
+    const visualContextPrompt =
+      attachmentNames.length > 0 ? `${prompt} ${attachmentNames.join(" ")}`.trim() : prompt;
+    const bundle = selectDemoAppBundle(visualContextPrompt);
+    const visualPrefix =
+      attachments.length > 0
+        ? `Analyzed ${String(attachments.length)} reference image${attachments.length === 1 ? "" : "s"} (${attachmentNames.join(", ") || "screenshot"}). Translating visual hierarchy and layout into interactive components.\n\n`
+        : "";
+    events.push({ type: "text_delta", delta: `${visualPrefix}${bundle.introText}\n\n` });
 
-    let totalOutputChars = bundle.introText.length + bundle.summaryText.length;
+    let totalOutputChars = visualPrefix.length + bundle.introText.length + bundle.summaryText.length;
     for (const [filePath, content] of Object.entries(bundle.files)) {
       totalOutputChars += content.length;
       events.push({

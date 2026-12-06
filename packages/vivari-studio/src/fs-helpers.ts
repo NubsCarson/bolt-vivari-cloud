@@ -205,10 +205,46 @@ export function applyTextPatch(content: string, patch: FilePatchInput): string {
 }
 
 export function formatEnvFile(vars: Readonly<Record<string, string>>): string {
-  return `${Object.entries(vars)
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
-    .join("\n")}\n`;
+  const entries = Object.entries(vars)
+    .map(([key, value]) => [key.trim(), value] as const)
+    .filter(([key]) => key.length > 0)
+    .sort(([a], [b]) => a.localeCompare(b));
+  if (entries.length === 0) {
+    return "";
+  }
+  return `${entries.map(([key, value]) => `${key}=${JSON.stringify(value)}`).join("\n")}\n`;
+}
+
+export function parseEnvFile(content: string): Readonly<Record<string, string>> {
+  const parsed: Record<string, string> = {};
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) {
+      continue;
+    }
+    const eqIndex = line.indexOf("=");
+    if (eqIndex <= 0) {
+      continue;
+    }
+    const key = line.slice(0, eqIndex).trim();
+    const rawValue = line.slice(eqIndex + 1).trim();
+    if (!key) {
+      continue;
+    }
+    if (rawValue.startsWith('"') && rawValue.endsWith('"')) {
+      try {
+        const decoded: unknown = JSON.parse(rawValue);
+        parsed[key] = typeof decoded === "string" ? decoded : rawValue.slice(1, -1);
+      } catch {
+        parsed[key] = rawValue.slice(1, -1);
+      }
+    } else if (rawValue.startsWith("'") && rawValue.endsWith("'")) {
+      parsed[key] = rawValue.slice(1, -1);
+    } else {
+      parsed[key] = rawValue;
+    }
+  }
+  return parsed;
 }
 
 export function inferProjectCommands(files: Readonly<Record<string, string>>): InferredProjectCommands {

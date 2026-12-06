@@ -1,4 +1,4 @@
-import { detectBuildIntent } from "@repo/ai-gateway";
+import { detectBuildIntent, enhancePrompt, validateImageAttachments } from "@repo/ai-gateway";
 import {
   LANE_RESERVATION_FLOOR_CREDITS,
   TIER_DEFINITIONS,
@@ -14,6 +14,8 @@ import {
   type ChatMessageContent,
   type ChatShellAction,
   type CreditSummary,
+  type EnhancePromptResponse,
+  type ImageAttachment,
   type ModelLane,
   type PersonalContextProfile,
   type QuotaExceededPayload,
@@ -21,6 +23,7 @@ import {
   type UserProfile,
   type Workspace,
   type WorkspaceMode,
+  type WorkspaceSnapshotSummary,
   type WorkspaceSseEvent,
 } from "@repo/contracts";
 import { z } from "zod";
@@ -112,6 +115,22 @@ export interface ChatRouteDeps {
     workspaceId: string,
     mode: WorkspaceMode,
   ) => void | Promise<void>;
+  readonly persistWorkspaceFileOps?: (
+    userId: string,
+    workspaceId: string,
+    fileOps: readonly ChatFileAction[],
+  ) => WorkspaceSnapshotSummary | null | Promise<WorkspaceSnapshotSummary | null>;
+  readonly getWorkspaceFiles?: (
+    workspaceId: string,
+  ) => readonly string[] | Promise<readonly string[]>;
+  readonly enhancePromptFn?: (input: {
+    readonly prompt: string;
+    readonly stack?: string;
+    readonly workspaceTitle?: string;
+    readonly existingFiles?: readonly string[];
+    readonly isDemo: boolean;
+    readonly signal?: AbortSignal;
+  }) => Promise<EnhancePromptResponse>;
   readonly getPersonalContext?: (
     userId: string,
   ) => PersonalContextProfile | null | Promise<PersonalContextProfile | null>;
@@ -130,7 +149,15 @@ export interface ChatRoutesHandler {
   handle(request: Request, session?: ChatRouteSession | null): Promise<Response | null>;
   handleChat(request: Request, workspaceId: string, session: ChatRouteSession): Promise<Response>;
   handleRepair(request: Request, workspaceId: string, session: ChatRouteSession): Promise<Response>;
+  handleEnhance(request: Request, session: ChatRouteSession): Promise<Response>;
 }
+
+const imageAttachmentSchema = z.object({
+  id: z.string().trim().min(1).max(120).optional(),
+  name: z.string().trim().min(1).max(200),
+  mediaType: z.string().trim().min(1).max(64),
+  dataUrl: z.string().min(1).max(3_200_000),
+});
 
 const chatRequestSchema = z.object({
   prompt: z.string().trim().min(1).max(32_000),
@@ -144,6 +171,13 @@ const chatRequestSchema = z.object({
     })
     .optional(),
   preferByokProvider: z.enum(["openrouter", "anthropic", "openai", "gemini"]).optional(),
+  attachments: z.array(imageAttachmentSchema).optional(),
+});
+
+const enhanceRequestSchema = z.object({
+  prompt: z.string().trim().min(1).max(8_000),
+  workspaceId: z.string().trim().min(1).max(120).optional(),
+  stack: z.string().trim().min(1).max(120).optional(),
 });
 
 const repairRequestSchema = z.object({
@@ -153,6 +187,7 @@ const repairRequestSchema = z.object({
   previewUrl: z.string().max(2048).optional(),
 });
 
+const CHAT_ENHANCE_PATH = "/api/chat/enhance";
 const WORKSPACE_CHAT_PATTERN = /^\/api\/workspaces\/([^/]+)\/chat$/;
 const WORKSPACE_REPAIR_PATTERN = /^\/api\/workspaces\/([^/]+)\/repair$/;
 
@@ -196,16 +231,40 @@ function buildQuotaExceededPayload(
   };
 }
 
-function toAgentHistory(messages: readonly ChatMessage[], currentPrompt: string): readonly AgentMessage[] {
+function toAgentHistory(
+  messages: readonly ChatMessage[],
+  currentPrompt: string,
+  currentAttachments?: readonly ImageAttachment[],
+): readonly AgentMessage[] {
   const history: AgentMessage[] = [];
   for (const msg of messages.slice(-20)) {
     if (msg.role === "user" || msg.role === "assistant" || msg.role === "system") {
-      history.push({ role: msg.role, content: msg.content.text });
+      const msgAttachments = msg.content.attachments;
+      history.push({
+        role: msg.role,
+        content: msg.content.text,
+        ...(msgAttachments && msgAttachments.length > 0 ? { attachments: msgAttachments } : {}),
+      });
     }
   }
   const last = history[history.length - 1];
   if (!last || last.role !== "user" || last.content !== currentPrompt) {
-    history.push({ role: "user", content: currentPrompt });
+    history.push({
+      role: "user",
+      content: currentPrompt,
+      ...(currentAttachments && currentAttachments.length > 0
+        ? { attachments: currentAttachments }
+        : {}),
+    });
+  } else if (
+    currentAttachments &&
+    currentAttachments.length > 0 &&
+    (!last.attachments || last.attachments.length === 0)
+  ) {
+    history[history.length - 1] = {
+      ...last,
+      attachments: currentAttachments,
+    };
   }
   return history;
 }
@@ -237,6 +296,7 @@ function mapAgentEventToSse(event: AgentStreamEvent): WorkspaceSseEvent | null {
 
 interface StreamExecutionParams {
   readonly requestSignal: AbortSignal;
+  readonly userId: string;
   readonly workspaceId: string;
   readonly holdId: string;
   readonly lane: ModelLane;
@@ -245,6 +305,7 @@ interface StreamExecutionParams {
   readonly billing: ChatBillingPort;
   readonly appendChatMessage?: ChatRouteDeps["appendChatMessage"];
   readonly updateWorkspaceMode?: ChatRouteDeps["updateWorkspaceMode"];
+  readonly persistWorkspaceFileOps?: ChatRouteDeps["persistWorkspaceFileOps"];
 }
 
 function createMeteredSseResponse(params: StreamExecutionParams): Response {
@@ -371,6 +432,17 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
           });
         }
 
+        if (fileOps.length > 0 && params.persistWorkspaceFileOps) {
+          const savedSnapshot = await params.persistWorkspaceFileOps(
+            params.userId,
+            params.workspaceId,
+            fileOps,
+          );
+          if (savedSnapshot) {
+            enqueue({ type: "snapshot_saved", snapshot: savedSnapshot });
+          }
+        }
+
         enqueue({
           type: "credits_updated",
           creditsCharged: settled.creditsCharged,
@@ -406,6 +478,55 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
       "x-content-type-options": "nosniff",
     },
   });
+}
+
+async function executeEnhanceRequest(
+  deps: ChatRouteDeps,
+  request: Request,
+  session: ChatRouteSession,
+): Promise<Response> {
+  const rawBody: unknown = await request.json().catch(() => null);
+  const parsed = enhanceRequestSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return jsonResponse(
+      { code: "INVALID_ENHANCE_REQUEST", error: "Provide a non-empty prompt to enhance." },
+      400,
+    );
+  }
+
+  const { prompt, workspaceId, stack } = parsed.data;
+  let workspaceTitle: string | undefined;
+  let existingFiles: readonly string[] | undefined;
+
+  if (workspaceId) {
+    const workspace = await deps.getWorkspaceForUser(session.user.id, workspaceId);
+    if (workspace) {
+      workspaceTitle = workspace.title;
+      if (deps.getWorkspaceFiles) {
+        existingFiles = await deps.getWorkspaceFiles(workspace.id);
+      }
+    }
+  }
+
+  const result = deps.enhancePromptFn
+    ? await deps.enhancePromptFn({
+        prompt,
+        ...(stack ? { stack } : {}),
+        ...(workspaceTitle ? { workspaceTitle } : {}),
+        ...(existingFiles && existingFiles.length > 0 ? { existingFiles } : {}),
+        isDemo: session.user.isDemo,
+        signal: request.signal,
+      })
+    : await enhancePrompt({
+        prompt,
+        ...(stack ? { stack } : {}),
+        ...(workspaceTitle ? { workspaceTitle } : {}),
+        ...(existingFiles && existingFiles.length > 0 ? { existingFiles } : {}),
+        forceDemo: true,
+        signal: request.signal,
+      });
+
+  return jsonResponse(result, 200);
 }
 
 export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
@@ -448,10 +569,39 @@ export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
       );
     }
 
-    const { prompt, lane: requestedLane, mode, workspaceSummary, preferByokProvider } = parsed.data;
+    const {
+      prompt,
+      lane: requestedLane,
+      mode,
+      workspaceSummary,
+      preferByokProvider,
+      attachments: rawAttachments,
+    } = parsed.data;
+
+    let verifiedAttachments: readonly ImageAttachment[] | undefined;
+    if (rawAttachments && rawAttachments.length > 0) {
+      const attachmentCheck = validateImageAttachments(rawAttachments as readonly ImageAttachment[]);
+      if (!attachmentCheck.ok) {
+        return jsonResponse(
+          { code: "INVALID_IMAGE_ATTACHMENT", error: attachmentCheck.message },
+          400,
+        );
+      }
+      verifiedAttachments = rawAttachments as readonly ImageAttachment[];
+    }
+
     const tier = await resolveTier(session.user.id);
     const hasFiles = (workspaceSummary?.files.length ?? 0) > 0 || workspace.mode === "studio";
-    const inferredIntent = detectBuildIntent([{ role: "user", content: prompt }], hasFiles);
+    const inferredIntent = detectBuildIntent(
+      [
+        {
+          role: "user",
+          content: prompt,
+          ...(verifiedAttachments ? { attachments: verifiedAttachments } : {}),
+        },
+      ],
+      hasFiles,
+    );
     const lane: ModelLane =
       requestedLane ?? (mode === "studio" ? "frontier_code" : inferredIntent.recommendedLane);
 
@@ -482,7 +632,10 @@ export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
       await deps.appendChatMessage({
         workspaceId: workspace.id,
         role: "user",
-        content: { text: prompt },
+        content: {
+          text: prompt,
+          ...(verifiedAttachments ? { attachments: verifiedAttachments } : {}),
+        },
         modelId: null,
         lane,
         inputTokens: 0,
@@ -505,13 +658,14 @@ export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
       lane,
       personalContext,
       ...(workspaceSummary ? { workspaceSummary } : {}),
-      messages: toAgentHistory(history, prompt),
+      messages: toAgentHistory(history, prompt, verifiedAttachments),
       byok,
       signal: request.signal,
     });
 
     return createMeteredSseResponse({
       requestSignal: request.signal,
+      userId: session.user.id,
       workspaceId: workspace.id,
       holdId: hold.holdId,
       lane,
@@ -519,6 +673,7 @@ export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
       billing: deps.billing,
       appendChatMessage: deps.appendChatMessage,
       updateWorkspaceMode: deps.updateWorkspaceMode,
+      persistWorkspaceFileOps: deps.persistWorkspaceFileOps,
     });
   }
 
@@ -571,6 +726,7 @@ export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
 
     return createMeteredSseResponse({
       requestSignal: request.signal,
+      userId: session.user.id,
       workspaceId: workspace.id,
       holdId: hold.holdId,
       lane: "frontier_code",
@@ -578,7 +734,15 @@ export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
       sourceStream,
       billing: deps.billing,
       appendChatMessage: deps.appendChatMessage,
+      persistWorkspaceFileOps: deps.persistWorkspaceFileOps,
     });
+  }
+
+  async function handleEnhance(
+    request: Request,
+    session: ChatRouteSession,
+  ): Promise<Response> {
+    return executeEnhanceRequest(deps, request, session);
   }
 
   async function handle(
@@ -589,10 +753,11 @@ export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
     const pathname = url.pathname;
     const method = request.method.toUpperCase();
 
+    const isEnhance = pathname === CHAT_ENHANCE_PATH;
     const chatMatch = WORKSPACE_CHAT_PATTERN.exec(pathname);
     const repairMatch = WORKSPACE_REPAIR_PATTERN.exec(pathname);
 
-    if (!chatMatch && !repairMatch) {
+    if (!isEnhance && !chatMatch && !repairMatch) {
       return null;
     }
 
@@ -609,6 +774,9 @@ export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
       return jsonResponse({ code: "UNAUTHORIZED", error: "Authentication required." }, 401);
     }
 
+    if (isEnhance) {
+      return handleEnhance(request, session);
+    }
     if (chatMatch && chatMatch[1]) {
       return handleChat(request, decodeURIComponent(chatMatch[1]), session);
     }
@@ -622,5 +790,6 @@ export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
     handle,
     handleChat,
     handleRepair,
+    handleEnhance,
   };
 }

@@ -24,6 +24,7 @@ import {
   formatEnvFile,
   isIgnoredWorkspacePath,
   normalizeProjectPath,
+  parseEnvFile,
   type FilePatchInput,
 } from "./fs-helpers.ts";
 import { createProjectToolExecutor, type ProjectToolName, type ProjectToolResult } from "./mcp-tools.ts";
@@ -49,6 +50,7 @@ export interface VivariStudioSnapshot {
   readonly error: string | null;
   readonly previewOrigin: string | null;
   readonly files: Readonly<Record<string, string>>;
+  readonly envVars: Readonly<Record<string, string>>;
   readonly fileTree: readonly VivariFileNode[];
   readonly activeFilePath: string | null;
   readonly previews: readonly VivariPreviewState[];
@@ -92,6 +94,21 @@ export interface CheckPreviewOptions {
   readonly signal?: AbortSignal;
 }
 
+export interface MountFilesOptions {
+  readonly replace?: boolean;
+  readonly reloadPreview?: boolean;
+}
+
+export interface SetEnvVarsOptions {
+  readonly replace?: boolean;
+  readonly reloadPreview?: boolean;
+}
+
+export interface RestoreSnapshotOptions {
+  readonly preserveEnvVars?: boolean;
+  readonly reloadPreview?: boolean;
+}
+
 export interface VivariStudioControllerOptions extends PreviewOriginOptions {
   readonly workdir?: string;
   readonly maxRepairAttempts?: number;
@@ -113,7 +130,8 @@ export interface VivariStudioController {
   subscribe(listener: () => void): () => void;
   getSnapshot(): VivariStudioSnapshot;
   boot(signal?: AbortSignal): Promise<void>;
-  mountFiles(files: Readonly<Record<string, string>>): Promise<void>;
+  mountFiles(files: Readonly<Record<string, string>>, options?: MountFilesOptions): Promise<void>;
+  restoreSnapshot(files: Readonly<Record<string, string>>, options?: RestoreSnapshotOptions): Promise<void>;
   applyFileOps(ops: readonly ChatFileAction[]): Promise<readonly string[]>;
   readFile(path: string): Promise<string>;
   writeFile(path: string, content: string): Promise<void>;
@@ -125,7 +143,8 @@ export interface VivariStudioController {
   attachVisiblePreviewIframe(frame: HTMLIFrameElement | null): () => void;
   syncPreviewTheme(theme: "light" | "dark"): void;
   runShell(command: string, options?: RunShellOptions): Promise<ShellRunResult>;
-  setEnvVars(vars: Readonly<Record<string, string>>): Promise<void>;
+  getEnvVars(): Readonly<Record<string, string>>;
+  setEnvVars(vars: Readonly<Record<string, string>>, options?: SetEnvVarsOptions): Promise<void>;
   checkPreview(options?: CheckPreviewOptions): Promise<VivariPreviewCheckResult>;
   reloadVisiblePreview(port?: number): void;
   reportPreviewError(port: number, message: string, stack?: string): void;
@@ -248,6 +267,10 @@ function createCoreState(options: VivariStudioControllerOptions): ControllerCore
       }
     }
   }
+  const initialEnvVars =
+    typeof initialCleanFiles[".env.local"] === "string"
+      ? { ...parseEnvFile(initialCleanFiles[".env.local"]) }
+      : {};
   return {
     workdir,
     maxRepairAttempts,
@@ -260,13 +283,14 @@ function createCoreState(options: VivariStudioControllerOptions): ControllerCore
     bootPromise: null,
     visibleIframe: null,
     detachRuntimeIframe: null,
-    customEnvVars: {},
+    customEnvVars: initialEnvVars,
     disposed: false,
     snapshot: {
       status: "idle",
       error: null,
       previewOrigin: null,
       files: initialCleanFiles,
+      envVars: { ...initialEnvVars },
       fileTree: buildFileTree(initialCleanFiles),
       activeFilePath: selectInitialActiveFile(initialCleanFiles, null),
       previews: [],
@@ -289,12 +313,24 @@ async function syncFsChange(core: ControllerCoreState, absolutePath: string): Pr
   try {
     const content = await core.runtime.readFile(relative);
     if (core.snapshot.files[relative] === content) return;
-    emitSnapshot(core, { files: { ...core.snapshot.files, [relative]: content } });
+    if (relative === ".env.local") {
+      core.customEnvVars = { ...parseEnvFile(content) };
+    }
+    emitSnapshot(core, {
+      files: { ...core.snapshot.files, [relative]: content },
+      ...(relative === ".env.local" ? { envVars: { ...core.customEnvVars } } : {}),
+    });
   } catch {
     if (relative in core.snapshot.files) {
       const nextFiles = { ...core.snapshot.files };
       delete nextFiles[relative];
-      emitSnapshot(core, { files: nextFiles });
+      if (relative === ".env.local") {
+        core.customEnvVars = {};
+      }
+      emitSnapshot(core, {
+        files: nextFiles,
+        ...(relative === ".env.local" ? { envVars: {} } : {}),
+      });
     }
   }
 }
@@ -649,6 +685,61 @@ function attachIframeToCore(core: ControllerCoreState, frame: HTMLIFrameElement 
   };
 }
 
+function reloadActivePreviewInCore(core: ControllerCoreState, port?: number): void {
+  const targetPort = port ?? core.snapshot.activePreviewPort;
+  if (targetPort === null) {
+    return;
+  }
+  updatePreview(core, targetPort, (entry) => ({
+    ...entry,
+    crashed: false,
+    lastError: null,
+    reloadNonce: entry.reloadNonce + 1,
+  }));
+}
+
+async function mountFilesInCore(
+  core: ControllerCoreState,
+  files: Readonly<Record<string, string>>,
+  mountOptions?: MountFilesOptions,
+): Promise<void> {
+  const cleaned: Record<string, string> = {};
+  for (const [rawPath, content] of Object.entries(files)) {
+    const clean = normalizeProjectPath(rawPath, core.workdir);
+    if (!isIgnoredWorkspacePath(clean)) {
+      cleaned[clean] = content;
+    }
+  }
+
+  if (mountOptions?.replace && core.runtime) {
+    for (const existingPath of Object.keys(core.snapshot.files)) {
+      if (!(existingPath in cleaned)) {
+        await core.runtime.rm(existingPath, { recursive: true, force: true });
+      }
+    }
+  }
+
+  if (core.runtime && Object.keys(cleaned).length > 0) {
+    await core.runtime.mount(filesRecordToTree(cleaned));
+  }
+
+  const nextFiles = mountOptions?.replace ? cleaned : { ...core.snapshot.files, ...cleaned };
+  if (".env.local" in nextFiles) {
+    core.customEnvVars = { ...parseEnvFile(nextFiles[".env.local"] ?? "") };
+  } else if (mountOptions?.replace) {
+    core.customEnvVars = {};
+  }
+
+  emitSnapshot(core, {
+    files: nextFiles,
+    envVars: { ...core.customEnvVars },
+  });
+
+  if (mountOptions?.reloadPreview) {
+    reloadActivePreviewInCore(core);
+  }
+}
+
 export function createVivariStudioController(options: VivariStudioControllerOptions = {}): VivariStudioController {
   const core = createCoreState(options);
 
@@ -656,7 +747,13 @@ export function createVivariStudioController(options: VivariStudioControllerOpti
     const clean = normalizeProjectPath(filePath, core.workdir);
     if (core.runtime) await core.runtime.writeFile(clean, content);
     if (!isIgnoredWorkspacePath(clean)) {
-      emitSnapshot(core, { files: { ...core.snapshot.files, [clean]: content } });
+      if (clean === ".env.local") {
+        core.customEnvVars = { ...parseEnvFile(content) };
+      }
+      emitSnapshot(core, {
+        files: { ...core.snapshot.files, [clean]: content },
+        ...(clean === ".env.local" ? { envVars: { ...core.customEnvVars } } : {}),
+      });
     }
   };
 
@@ -692,7 +789,13 @@ export function createVivariStudioController(options: VivariStudioControllerOpti
     if (clean in core.snapshot.files) {
       const nextFiles = { ...core.snapshot.files };
       delete nextFiles[clean];
-      emitSnapshot(core, { files: nextFiles });
+      if (clean === ".env.local") {
+        core.customEnvVars = {};
+      }
+      emitSnapshot(core, {
+        files: nextFiles,
+        ...(clean === ".env.local" ? { envVars: {} } : {}),
+      });
     }
   };
 
@@ -719,6 +822,43 @@ export function createVivariStudioController(options: VivariStudioControllerOpti
     checkPreview: (checkOpts) => checkAndRecoverPreview(core, checkOpts),
   });
 
+  const mountFiles = (files: Readonly<Record<string, string>>, mountOptions?: MountFilesOptions): Promise<void> =>
+    mountFilesInCore(core, files, mountOptions);
+
+  const restoreSnapshot = async (
+    files: Readonly<Record<string, string>>,
+    restoreOptions?: RestoreSnapshotOptions,
+  ): Promise<void> => {
+    const preserveEnv = restoreOptions?.preserveEnvVars ?? true;
+    const nextFiles: Record<string, string> = { ...files };
+    if (preserveEnv && !(".env.local" in nextFiles) && Object.keys(core.customEnvVars).length > 0) {
+      nextFiles[".env.local"] = formatEnvFile(core.customEnvVars);
+    }
+    await mountFilesInCore(core, nextFiles, {
+      replace: true,
+      reloadPreview: restoreOptions?.reloadPreview ?? true,
+    });
+  };
+
+  const setEnvVars = async (
+    vars: Readonly<Record<string, string>>,
+    envOptions?: SetEnvVarsOptions,
+  ): Promise<void> => {
+    const sanitized: Record<string, string> = {};
+    for (const [rawKey, value] of Object.entries(vars)) {
+      const key = rawKey.trim();
+      if (key.length > 0) {
+        sanitized[key] = value;
+      }
+    }
+    const nextEnv = envOptions?.replace ? sanitized : { ...core.customEnvVars, ...sanitized };
+    core.customEnvVars = nextEnv;
+    await writeFile(".env.local", formatEnvFile(nextEnv));
+    if (envOptions?.reloadPreview ?? true) {
+      reloadActivePreviewInCore(core);
+    }
+  };
+
   return {
     subscribe: (listener) => {
       core.listeners.add(listener);
@@ -728,15 +868,8 @@ export function createVivariStudioController(options: VivariStudioControllerOpti
     },
     getSnapshot: () => core.snapshot,
     boot: (signal) => bootCore(core, signal),
-    mountFiles: async (files) => {
-      const cleaned: Record<string, string> = {};
-      for (const [rawPath, content] of Object.entries(files)) {
-        const clean = normalizeProjectPath(rawPath, core.workdir);
-        if (!isIgnoredWorkspacePath(clean)) cleaned[clean] = content;
-      }
-      if (core.runtime) await core.runtime.mount(filesRecordToTree(cleaned));
-      emitSnapshot(core, { files: { ...core.snapshot.files, ...cleaned } });
-    },
+    mountFiles,
+    restoreSnapshot,
     applyFileOps: async (ops) => {
       const touched: string[] = [];
       for (const op of ops) {
@@ -764,20 +897,11 @@ export function createVivariStudioController(options: VivariStudioControllerOpti
       if (origin && core.visibleIframe) sendPreviewTheme(core.visibleIframe, origin, theme);
     },
     runShell: (command, shellOpts) => runShellInCore(core, command, shellOpts),
-    setEnvVars: async (vars) => {
-      core.customEnvVars = { ...core.customEnvVars, ...vars };
-      await writeFile(".env.local", formatEnvFile(core.customEnvVars));
-    },
+    getEnvVars: () => ({ ...core.customEnvVars }),
+    setEnvVars,
     checkPreview: (checkOpts) => checkAndRecoverPreview(core, checkOpts),
     reloadVisiblePreview: (port) => {
-      const targetPort = port ?? core.snapshot.activePreviewPort;
-      if (targetPort === null) return;
-      updatePreview(core, targetPort, (entry) => ({
-        ...entry,
-        crashed: false,
-        lastError: null,
-        reloadNonce: entry.reloadNonce + 1,
-      }));
+      reloadActivePreviewInCore(core, port);
     },
     reportPreviewError: (port, message, stack) => {
       const formatted = stack ? `${message}\n${stack}` : message;

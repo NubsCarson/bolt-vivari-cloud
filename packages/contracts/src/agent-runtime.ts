@@ -1,5 +1,25 @@
 import type { CreditSummary, SubscriptionTier } from "./billing.ts";
 import type { BuildSuggestionDraft, EphemeralContextSignals, PersonalContextProfile } from "./context.ts";
+import type { WorkspaceSnapshotSummary } from "./workspace.ts";
+
+export const ALLOWED_IMAGE_ATTACHMENT_MEDIA_TYPES = [
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+] as const;
+
+export type ImageAttachmentMediaType = (typeof ALLOWED_IMAGE_ATTACHMENT_MEDIA_TYPES)[number];
+
+export const MAX_CHAT_IMAGE_ATTACHMENTS = 3;
+
+export const MAX_IMAGE_ATTACHMENT_BYTES = 2 * 1024 * 1024;
+
+export interface ImageAttachment {
+  readonly id?: string;
+  readonly name: string;
+  readonly mediaType: ImageAttachmentMediaType;
+  readonly dataUrl: string;
+}
 
 export type ModelLane = "fast" | "frontier_code" | "reasoning";
 
@@ -16,6 +36,7 @@ export interface WorkspaceSummaryInput {
 export interface AgentMessage {
   readonly role: "user" | "assistant" | "system";
   readonly content: string;
+  readonly attachments?: readonly ImageAttachment[];
 }
 
 export interface AgentByokCredentials {
@@ -83,6 +104,7 @@ export type WorkspaceSseEvent =
     }
   | ({ readonly type: "usage" } & AgentUsageMetrics)
   | { readonly type: "credits_updated"; readonly creditsCharged: number; readonly summary: CreditSummary }
+  | { readonly type: "snapshot_saved"; readonly snapshot: WorkspaceSnapshotSummary }
   | { readonly type: "error"; readonly code: string; readonly message: string; readonly retryable: boolean }
   | { readonly type: "done"; readonly finishReason: "stop" | "length" | "tool" | "aborted" };
 

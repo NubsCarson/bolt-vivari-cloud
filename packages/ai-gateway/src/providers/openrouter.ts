@@ -1,5 +1,6 @@
 import { calculateCostMicroUsd } from "../models.ts";
 import { parseSseStream } from "../sse.ts";
+import { toOpenAiMessageContent } from "./multimodal.ts";
 import {
   ProviderHttpError,
   isRetryableHttpStatus,
@@ -42,7 +43,7 @@ function buildOpenRouterHeaders(req: ProviderCallRequest): Record<string, string
 function buildOpenRouterBody(req: ProviderCallRequest, stream: boolean): Record<string, unknown> {
   const messages = [
     { role: "system", content: req.systemPrompt },
-    ...req.messages.map((msg) => ({ role: msg.role, content: msg.content })),
+    ...req.messages.map((msg) => ({ role: msg.role, content: toOpenAiMessageContent(msg) })),
   ];
   const models =
     req.fallbackModels && req.fallbackModels.length > 0

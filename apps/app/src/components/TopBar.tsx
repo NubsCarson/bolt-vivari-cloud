@@ -1,18 +1,21 @@
 import {
-  Cloud,
+  ChevronDown,
   CreditCard,
-  FolderGit2,
+  Download,
+  KeyRound,
   LogOut,
   Monitor,
   Moon,
   Plus,
+  Search,
   ShieldCheck,
-  Sparkles,
   Sun,
+  Upload,
   User,
 } from "lucide-react";
-import { Badge, Button, Popover, Separator } from "@repo/ui";
+import { Button, Kbd, Popover, Separator } from "@repo/ui";
 import type { PlatformSnapshot, PlatformStore, ThemePreference } from "../state/platform-store.ts";
+import { VersionHistoryPopover } from "./VersionHistoryPopover.tsx";
 
 export interface TopBarProps {
   readonly snapshot: PlatformSnapshot;
@@ -20,50 +23,168 @@ export interface TopBarProps {
 }
 
 function nextTheme(current: ThemePreference): ThemePreference {
-  if (current === "system") return "light";
-  if (current === "light") return "dark";
-  return "system";
+  if (current === "dark") return "light";
+  if (current === "light") return "system";
+  return "dark";
 }
 
 function themeLabel(current: ThemePreference): string {
-  if (current === "light") return "Light theme (switch to dark)";
-  if (current === "dark") return "Dark theme (switch to system)";
-  return "System theme (switch to light)";
+  if (current === "light") return "Light theme (switch to system)";
+  if (current === "dark") return "Dark theme (switch to light)";
+  return "System theme (switch to dark)";
 }
 
-export function TopBar({ snapshot, store }: TopBarProps) {
-  const { auth, workspaces, activeWorkspace, theme } = snapshot;
+function Wordmark({ onClick }: { readonly onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="inline-flex items-center rounded-lg px-1.5 py-1 font-mono text-sm font-semibold tracking-tight text-foreground transition-colors hover:bg-accent"
+    >
+      <span className="text-muted-foreground">&lt;</span>
+      <span>vibecel</span>
+      <span className="text-muted-foreground">/&gt;</span>
+    </button>
+  );
+}
+
+function ThemeToggleButton({
+  theme,
+  onToggle,
+}: {
+  readonly theme: ThemePreference;
+  readonly onToggle: () => void;
+}) {
+  return (
+    <Button
+      variant="ghost"
+      size="icon"
+      aria-label={themeLabel(theme)}
+      onClick={onToggle}
+      className="size-8 text-muted-foreground hover:text-foreground"
+    >
+      {theme === "light" ? (
+        <Sun className="size-4" aria-hidden="true" />
+      ) : theme === "dark" ? (
+        <Moon className="size-4" aria-hidden="true" />
+      ) : (
+        <Monitor className="size-4" aria-hidden="true" />
+      )}
+    </Button>
+  );
+}
+
+function AccountMenu({ snapshot, store }: TopBarProps) {
+  const { auth } = snapshot;
   const billing = auth.billing;
   const tierLabel = billing ? billing.tier.charAt(0).toUpperCase() + billing.tier.slice(1) : "Free";
   const creditsLabel = billing ? `${billing.availableCredits.toLocaleString()} cr` : "150 cr";
 
   return (
-    <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-border bg-background/85 px-4 backdrop-blur-md">
-      <div className="flex min-w-0 items-center gap-2.5">
-        <button
-          type="button"
-          onClick={() => store.returnHome()}
-          className="inline-flex items-center gap-2 rounded-md px-1.5 py-1 text-sm font-semibold tracking-tight text-foreground transition-colors hover:bg-accent"
-        >
-          <span className="inline-flex size-6 items-center justify-center rounded-md bg-primary text-primary-foreground shadow-sm">
-            <Sparkles className="size-3.5" aria-hidden="true" />
+    <Popover
+      triggerLabel="Account menu"
+      triggerClassName="h-8 rounded-lg border-border/80 bg-transparent px-2 text-xs text-foreground"
+      trigger={
+        <>
+          {auth.user?.avatarUrl ? (
+            <img
+              src="/api/auth/avatar"
+              alt=""
+              width={18}
+              height={18}
+              className="size-4.5 rounded-full object-cover"
+            />
+          ) : (
+            <User className="size-3.5 text-muted-foreground" aria-hidden="true" />
+          )}
+          <span className="hidden max-w-24 truncate sm:inline">{auth.user?.name ?? "Account"}</span>
+        </>
+      }
+    >
+      {(close) => (
+        <div className="flex flex-col gap-1">
+          <div className="px-2.5 py-1.5">
+            <p className="truncate text-xs font-semibold text-foreground">{auth.user?.name}</p>
+            <p className="truncate text-xs text-muted-foreground">{auth.user?.email}</p>
+          </div>
+          <Separator className="my-1" />
+          <button
+            type="button"
+            onClick={() => {
+              close();
+              store.openModal("billing");
+            }}
+            className="flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-accent"
+          >
+            <span className="inline-flex items-center gap-2">
+              <CreditCard className="size-3.5 text-muted-foreground" aria-hidden="true" />
+              <span>Plans &amp; Credits</span>
+            </span>
+            <span className="font-mono text-xs text-muted-foreground tabular-nums">
+              {tierLabel} · {creditsLabel}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              close();
+              store.openModal("privacy");
+            }}
+            className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-accent"
+          >
+            <ShieldCheck className="size-3.5 text-muted-foreground" aria-hidden="true" />
+            <span>Context &amp; Privacy</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              close();
+              store.openModal("publish");
+            }}
+            className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-accent"
+          >
+            <Upload className="size-3.5 text-muted-foreground" aria-hidden="true" />
+            <span>Publish &amp; Cloud</span>
+          </button>
+          <Separator className="my-1" />
+          <button
+            type="button"
+            onClick={() => {
+              close();
+              void store.logout();
+            }}
+            className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-destructive hover:bg-accent"
+          >
+            <LogOut className="size-3.5" aria-hidden="true" />
+            <span>Sign out</span>
+          </button>
+        </div>
+      )}
+    </Popover>
+  );
+}
+
+export function TopBar({ snapshot, store }: TopBarProps) {
+  const { auth, workspaces, activeWorkspace, theme, route, envVars } = snapshot;
+  const availableCredits = auth.billing?.availableCredits ?? null;
+  const showLowCredits = auth.authenticated && availableCredits !== null && availableCredits < 20;
+  const envCount = Object.keys(envVars).length;
+
+  if (route.kind === "studio") {
+    return (
+      <header className="sticky top-0 z-30 flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border bg-background/90 px-3 backdrop-blur-xl">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <Wordmark onClick={() => store.returnHome()} />
+          <span className="text-muted-foreground/60" aria-hidden="true">
+            /
           </span>
-          <span>vibecel</span>
-        </button>
-
-        <Badge variant="outline" className="hidden font-normal text-muted-foreground md:inline-flex">
-          powered by VibeCloud
-        </Badge>
-
-        {auth.authenticated && (
           <Popover
             triggerLabel="Switch workspace"
+            triggerClassName="h-8 max-w-52 rounded-lg border-transparent bg-transparent px-2 text-xs font-medium text-foreground hover:border-border hover:bg-accent"
             trigger={
               <>
-                <FolderGit2 className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                <span className="max-w-36 truncate">
-                  {activeWorkspace ? activeWorkspace.title : "Workspaces"}
-                </span>
+                <span className="truncate">{activeWorkspace?.title ?? "Untitled"}</span>
+                <ChevronDown className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
               </>
             }
           >
@@ -75,10 +196,10 @@ export function TopBar({ snapshot, store }: TopBarProps) {
                     close();
                     store.returnHome();
                   }}
-                  className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-primary hover:bg-accent"
+                  className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-foreground hover:bg-accent"
                 >
-                  <Plus className="size-3.5" aria-hidden="true" />
-                  <span>New chat or app</span>
+                  <Plus className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                  <span>New app</span>
                 </button>
                 <Separator className="my-1" />
                 {workspaces.length === 0 ? (
@@ -96,9 +217,6 @@ export function TopBar({ snapshot, store }: TopBarProps) {
                           className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-accent"
                         >
                           <span className="truncate">{ws.title}</span>
-                          <Badge variant="outline" className="text-xs">
-                            {ws.mode}
-                          </Badge>
                         </button>
                       </li>
                     ))}
@@ -107,139 +225,130 @@ export function TopBar({ snapshot, store }: TopBarProps) {
               </div>
             )}
           </Popover>
-        )}
-      </div>
+        </div>
 
-      <nav aria-label="Workspace controls" className="flex items-center gap-2">
-        {auth.authenticated && (
-          <>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => store.openModal("billing")}
-              aria-label={`Billing and credits: ${tierLabel}, ${creditsLabel} available`}
+        <nav aria-label="Studio toolbar" className="flex items-center gap-1.5">
+          <VersionHistoryPopover snapshot={snapshot} store={store} />
+
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => store.openModal("env")}
+            aria-label="Environment variables"
+            className="h-8 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+          >
+            <KeyRound className="size-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Env</span>
+            {envCount > 0 && (
+              <span className="font-mono text-xs text-foreground tabular-nums">{envCount}</span>
+            )}
+          </Button>
+
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => void store.exportWorkspaceZip()}
+            aria-label="Export workspace as ZIP"
+            className="h-8 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+          >
+            <Download className="size-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Export</span>
+          </Button>
+
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => store.openModal("publish")}
+            className="h-8 rounded-lg px-3 text-xs font-medium"
+          >
+            Publish
+          </Button>
+
+          <ThemeToggleButton theme={theme} onToggle={() => store.setTheme(nextTheme(theme))} />
+
+          {auth.authenticated && <AccountMenu snapshot={snapshot} store={store} />}
+        </nav>
+      </header>
+    );
+  }
+
+  return (
+    <header className="sticky top-0 z-30 w-full px-4 pt-4">
+      <div className="mx-auto flex h-12 w-full max-w-4xl items-center justify-between gap-3 rounded-xl border border-border/70 bg-background/80 px-3 backdrop-blur-xl">
+        <div className="flex min-w-0 items-center gap-2">
+          <Wordmark onClick={() => store.returnHome()} />
+          {auth.authenticated && workspaces.length > 0 && (
+            <Popover
+              triggerLabel="Workspaces"
+              triggerClassName="hidden h-7 rounded-lg border-transparent bg-transparent px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground sm:inline-flex"
+              trigger={
+                <>
+                  <span>Projects</span>
+                  <ChevronDown className="size-3" aria-hidden="true" />
+                </>
+              }
             >
-              <CreditCard className="size-3.5 text-muted-foreground" aria-hidden="true" />
-              <span>{tierLabel}</span>
-              <span className="text-muted-foreground">·</span>
-              <span className="tabular-nums">{creditsLabel}</span>
-            </Button>
+              {(close) => (
+                <ul className="flex max-h-56 flex-col gap-0.5 overflow-y-auto">
+                  {workspaces.slice(0, 12).map((ws) => (
+                    <li key={ws.id}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          close();
+                          void store.openWorkspace(ws.id);
+                        }}
+                        className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-accent"
+                      >
+                        <span className="truncate">{ws.title}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Popover>
+          )}
+        </div>
 
+        <nav aria-label="Workspace controls" className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => store.openModal("command")}
+            aria-label="Open command palette"
+            className="inline-flex h-8 items-center gap-2 rounded-lg border border-border/80 bg-card/70 px-2.5 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
+          >
+            <Search className="size-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Search...</span>
+            <Kbd>⌘K</Kbd>
+          </button>
+
+          {showLowCredits && (
+            <button
+              type="button"
+              onClick={() => store.openModal("billing")}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-warn/40 bg-warn/10 px-2.5 font-mono text-xs text-warn tabular-nums transition-colors hover:bg-warn/15"
+            >
+              {availableCredits} cr left
+            </button>
+          )}
+
+          <ThemeToggleButton theme={theme} onToggle={() => store.setTheme(nextTheme(theme))} />
+
+          {auth.authenticated ? (
+            <AccountMenu snapshot={snapshot} store={store} />
+          ) : (
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => store.openModal("cloud")}
-              aria-label="Cloud integrations and deployment"
-            >
-              <Cloud className="size-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">Cloud</span>
-            </Button>
-          </>
-        )}
-
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label={themeLabel(theme)}
-          onClick={() => store.setTheme(nextTheme(theme))}
-        >
-          {theme === "light" ? (
-            <Sun className="size-4" aria-hidden="true" />
-          ) : theme === "dark" ? (
-            <Moon className="size-4" aria-hidden="true" />
-          ) : (
-            <Monitor className="size-4" aria-hidden="true" />
-          )}
-        </Button>
-
-        {!auth.authenticated ? (
-          <div className="flex items-center gap-2">
-            <Button
-              variant="secondary"
-              size="sm"
-              loading={snapshot.busyAuth}
-              onClick={() => void store.startDemoMode()}
-            >
-              Try Interactive Demo
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
               data-auth-url="/api/auth/google/start?mode=signin"
               onClick={() => void store.startGoogleAuth("signin")}
+              className="h-8 px-2.5 text-xs text-muted-foreground hover:text-foreground"
             >
-              Sign in with Google
+              Sign in
             </Button>
-          </div>
-        ) : (
-          <Popover
-            triggerLabel="Account menu"
-            trigger={
-              <>
-                {auth.user?.avatarUrl ? (
-                  <img
-                    src="/api/auth/avatar"
-                    alt=""
-                    width={20}
-                    height={20}
-                    className="size-5 rounded-full object-cover"
-                  />
-                ) : (
-                  <User className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                )}
-                <span className="hidden max-w-28 truncate sm:inline">
-                  {auth.user?.name ?? "Account"}
-                </span>
-                {auth.isDemo && <Badge variant="info">Demo</Badge>}
-              </>
-            }
-          >
-            {(close) => (
-              <div className="flex flex-col gap-1">
-                <div className="px-2.5 py-1.5">
-                  <p className="truncate text-xs font-semibold text-foreground">{auth.user?.name}</p>
-                  <p className="truncate text-xs text-muted-foreground">{auth.user?.email}</p>
-                </div>
-                <Separator className="my-1" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    close();
-                    store.openModal("privacy");
-                  }}
-                  className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-accent"
-                >
-                  <ShieldCheck className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                  <span>Context &amp; Privacy</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    close();
-                    store.openModal("billing");
-                  }}
-                  className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-accent"
-                >
-                  <CreditCard className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                  <span>Plans &amp; Credits</span>
-                </button>
-                <Separator className="my-1" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    close();
-                    void store.logout();
-                  }}
-                  className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-destructive hover:bg-accent"
-                >
-                  <LogOut className="size-3.5" aria-hidden="true" />
-                  <span>Sign out</span>
-                </button>
-              </div>
-            )}
-          </Popover>
-        )}
-      </nav>
+          )}
+        </nav>
+      </div>
     </header>
   );
 }
