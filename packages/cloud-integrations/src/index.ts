@@ -95,7 +95,9 @@ export {
   DEFAULT_VIBECLOUD_API_URL,
   DEFAULT_VIBECLOUD_APP_URL,
   deployToVibeCloud,
+  fetchVibeCloudBackendOverview,
   probeVibeCloud,
+  provisionVibeCloudBackend,
   resolveVibeCloudApiUrl,
   resolveVibeCloudAppUrl,
   VIBECLOUD_DEFAULT_CACHE_QUOTA_GB,
@@ -104,3 +106,9 @@ export {
   type DeployToVibeCloudInput,
   type VibeCloudBridgeAdapterOptions,
 } from "./vibecloud-bridge.ts";
+
+export {
+  DEFAULT_VIBECLOUD_BACKEND_CAPABILITIES,
+  type FetchVibeCloudBackendOverviewInput,
+  type ProvisionVibeCloudBackendInput,
+} from "./vibecloud-backend.ts";

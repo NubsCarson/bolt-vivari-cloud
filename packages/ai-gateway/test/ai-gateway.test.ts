@@ -7,6 +7,7 @@ import {
   ElizaOSRuntimeAdapterStub,
   MockDemoRuntimeAdapter,
   PlatformGatewayAdapter,
+  buildChatSystemPrompt,
   calculateCostMicroUsd,
   createAgentRuntimeAdapter,
   createStructuredActionParser,
@@ -525,5 +526,30 @@ describe("@repo/ai-gateway", () => {
     expect(createAgentRuntimeAdapter({ gatewayConfig: cloudCfg }).id).toBe("platform_gateway");
     expect(createAgentRuntimeAdapter({ gatewayConfig: cloudCfg, isDemo: true }).id).toBe("mock_demo");
     expect(createAgentRuntimeAdapter({ mode: "eliza_os" }).id).toBe("eliza_os");
+  });
+});
+
+describe("VibeCloud Managed Backend prompting", () => {
+  test("buildChatSystemPrompt documents VibeCloud 4-Pack env vars and bound state", () => {
+    const prompt = buildChatSystemPrompt({
+      userId: "u-vc",
+      workspaceId: "ws-vc",
+      tier: "pro",
+      lane: "frontier_code",
+      workspaceSummary: {
+        files: ["src/App.tsx", ".env.local"],
+        framework: "vite-react",
+        supabaseBound: false,
+        vibeCloudBackendBound: true,
+      },
+      messages: [{ role: "user", content: "Add login and AI summaries" }],
+    });
+
+    expect(prompt).toContain("VIBECLOUD_DB_URL");
+    expect(prompt).toContain("VIBECLOUD_AUTH_URL");
+    expect(prompt).toContain("VIBECLOUD_STORAGE_URL");
+    expect(prompt).toContain("VIBECLOUD_AI_BASE_URL");
+    expect(prompt).toContain("VIBECLOUD_BILLING_URL");
+    expect(prompt).toContain("vibeCloudBackendBound=true");
   });
 });

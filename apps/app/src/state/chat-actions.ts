@@ -250,6 +250,11 @@ async function runPromptTurn(
         workspaceSummary: {
           files: Object.keys(kernel.getState().files),
           supabaseBound: kernel.getState().cloud.activeDbBinding !== null,
+          vibeCloudBackendBound: Boolean(
+            kernel.getState().cloud.vibecloud.backend ||
+              kernel.getState().cloud.vibecloud.backendOverview?.provisioned ||
+              kernel.getState().envVars.VIBECLOUD_APP_KEY,
+          ),
         },
         preferByokProvider: kernel.getState().byok.preferredProvider ?? undefined,
         ...(safeAttachments ? { attachments: safeAttachments } : {}),

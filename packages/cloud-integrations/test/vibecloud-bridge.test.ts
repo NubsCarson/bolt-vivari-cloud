@@ -3,7 +3,9 @@ import {
   createVibeCloudBridgeAdapter,
   DEFAULT_VIBECLOUD_API_URL,
   deployToVibeCloud,
+  fetchVibeCloudBackendOverview,
   probeVibeCloud,
+  provisionVibeCloudBackend,
   resolveVibeCloudApiUrl,
   VIBECLOUD_DEFAULT_ESTIMATE,
   type FetchLike,
@@ -256,5 +258,191 @@ describe("VibeCloudBridgeAdapter", () => {
     expect(deployed.mode).toBe("live");
     expect(deployed.cacheStatus).toBe("r2_v8_ready");
     expect(deployed.logs.some((line) => line.includes("25 GB org quota"))).toBe(true);
+  });
+});
+
+describe("VibeCloud 4-Pack Managed Backend", () => {
+  test("provisions live 4-pack managed backend, fetches overview, and reuses projectId on deploy", async () => {
+    const calledUrls: string[] = [];
+    const mockFetch: FetchLike = (input) => {
+      const url = toRequestUrl(input);
+      calledUrls.push(url);
+      if (url.endsWith("/api/health")) {
+        return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+      }
+      if (url.endsWith("/v8/artifacts/status")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ status: "enabled", quotaGb: 20 }), { status: 200 }),
+        );
+      }
+      if (url.endsWith("/api/auth/demo")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ authenticated: true }), {
+            status: 200,
+            headers: { "set-cookie": "vc_session=backend_demo; HttpOnly; Path=/" },
+          }),
+        );
+      }
+      if (url.endsWith("/api/projects")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              project: {
+                id: "prj_backend_42",
+                slug: "crm-hub",
+                name: "CRM Hub",
+              },
+            }),
+            { status: 201 },
+          ),
+        );
+      }
+      if (url.endsWith("/api/projects/prj_backend_42/backend/provision")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              projectId: "prj_backend_42",
+              appKey: "vc_app_0123456789abcdef0123456789abcdef0123456789abcdef",
+              dbUrl: "http://127.0.0.1:4326/v1/apps/prj_backend_42/db",
+              authUrl: "http://127.0.0.1:4326/v1/apps/prj_backend_42/auth",
+              storageUrl: "http://127.0.0.1:4326/v1/apps/prj_backend_42/storage",
+              aiBaseUrl: "http://127.0.0.1:4326/v1/apps/prj_backend_42/ai",
+              billingUrl: "http://127.0.0.1:4326/v1/apps/prj_backend_42/billing",
+              provisionedAt: 1_770_000_000_000,
+            }),
+            { status: 201 },
+          ),
+        );
+      }
+      if (url.endsWith("/api/projects/prj_backend_42/backend/overview")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              projectId: "prj_backend_42",
+              provisioned: true,
+              keyHint: "vc_app_012...cdef",
+              tables: [{ table: "leads", rowCount: 14, updatedAt: 1_770_000_000_100 }],
+              totalRows: 14,
+              userCount: 3,
+              storageObjectCount: 2,
+              storageTotalBytes: 4096,
+              aiUsage: {
+                requestCount: 5,
+                ownKeyRequests: 0,
+                promptTokens: 1200,
+                completionTokens: 800,
+                providerCents: 100,
+                markupCents: 20,
+                totalCents: 120,
+              },
+              billing: {
+                plans: [{ slug: "pro", name: "Pro", amountCents: 2900, interval: "month" }],
+                checkoutCount: 1,
+                activeEntitlements: 1,
+                revenueCents: 2900,
+              },
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.endsWith("/api/projects/prj_backend_42/secrets")) {
+        return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+      }
+      if (url.endsWith("/api/projects/prj_backend_42/hosting/preview")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              deployment: {
+                id: "dep_crm_42",
+                liveUrl: "https://preview-v1.crm-hub.preview.vibecloud.example",
+                status: "live",
+              },
+            }),
+            { status: 201 },
+          ),
+        );
+      }
+      return Promise.resolve(new Response("Not Found", { status: 404 }));
+    };
+
+    const provisioned = await provisionVibeCloudBackend({
+      workspaceId: "ws_crm",
+      projectName: "CRM Hub",
+      capabilities: ["db_auth", "storage", "ai_gateway", "billing"],
+      baseUrl: "http://127.0.0.1:4326",
+      fetchImpl: mockFetch,
+    });
+
+    expect(provisioned.mode).toBe("live");
+    expect(provisioned.projectId).toBe("prj_backend_42");
+    expect(provisioned.envVars.VIBECLOUD_PROJECT_ID).toBe("prj_backend_42");
+    expect(provisioned.envVars.VIBECLOUD_APP_KEY).toContain("vc_app_");
+    expect(provisioned.envVars.VIBECLOUD_DB_URL).toContain("/v1/apps/prj_backend_42/db");
+    expect(provisioned.envVars.VIBECLOUD_AUTH_URL).toContain("/v1/apps/prj_backend_42/auth");
+    expect(provisioned.envVars.VIBECLOUD_STORAGE_URL).toContain("/v1/apps/prj_backend_42/storage");
+    expect(provisioned.envVars.VIBECLOUD_AI_BASE_URL).toContain("/v1/apps/prj_backend_42/ai");
+    expect(provisioned.envVars.VIBECLOUD_BILLING_URL).toContain("/v1/apps/prj_backend_42/billing");
+    expect(provisioned.overview.tables).toHaveLength(1);
+    expect(provisioned.overview.userCount).toBe(3);
+    expect(provisioned.overview.aiUsage.totalCents).toBe(120);
+    expect(provisioned.overview.billing.revenueCents).toBe(2900);
+
+    const refreshed = await fetchVibeCloudBackendOverview({
+      projectId: "prj_backend_42",
+      baseUrl: "http://127.0.0.1:4326",
+      fetchImpl: mockFetch,
+    });
+    expect(refreshed.mode).toBe("live");
+    expect(refreshed.totalRows).toBe(14);
+    expect(refreshed.aiUsage.markupCents).toBe(20);
+
+    const projectCreateCountBeforeDeploy = calledUrls.filter((u) =>
+      u.endsWith("/api/projects"),
+    ).length;
+    const deployed = await deployToVibeCloud({
+      workspaceId: "ws_crm",
+      projectName: "CRM Hub",
+      projectId: provisioned.projectId,
+      files: {
+        "package.json": JSON.stringify({ name: "crm-hub", devDependencies: { vite: "^8.0.0" } }),
+      },
+      env: provisioned.envVars,
+      baseUrl: "http://127.0.0.1:4326",
+      fetchImpl: mockFetch,
+    });
+    const projectCreateCountAfterDeploy = calledUrls.filter((u) =>
+      u.endsWith("/api/projects"),
+    ).length;
+
+    expect(projectCreateCountAfterDeploy).toBe(projectCreateCountBeforeDeploy);
+    expect(deployed.projectId).toBe("prj_backend_42");
+    expect(deployed.logs.some((line) => line.includes("Reused VibeCloud project"))).toBe(true);
+  });
+
+  test("falls back deterministically to sandbox managed backend when VibeCloud is offline", async () => {
+    const adapter = createVibeCloudBridgeAdapter({
+      baseUrl: "http://127.0.0.1:4398",
+      fetchImpl: () => Promise.reject(new Error("ECONNREFUSED")),
+    });
+
+    const provisioned = await adapter.provisionBackend({
+      workspaceId: "ws_sandbox",
+      projectName: "Solo Invoices",
+      capabilities: ["db_auth", "ai_gateway"],
+    });
+
+    expect(provisioned.mode).toBe("sandbox");
+    expect(provisioned.projectId).toBe("vc_prj_solo-invoices");
+    expect(provisioned.capabilities).toEqual(["db_auth", "ai_gateway"]);
+    expect(provisioned.envVars.VIBECLOUD_DB_URL).toContain("/v1/apps/vc_prj_solo-invoices/db");
+    expect(provisioned.envVars.VIBECLOUD_AI_BASE_URL).toContain("/v1/apps/vc_prj_solo-invoices/ai");
+    expect(provisioned.overview.mode).toBe("sandbox");
+
+    const overview = await adapter.getBackendOverview({
+      projectId: provisioned.projectId,
+    });
+    expect(overview.mode).toBe("sandbox");
+    expect(overview.projectId).toBe("vc_prj_solo-invoices");
   });
 });

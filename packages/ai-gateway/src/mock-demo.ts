@@ -16,6 +16,16 @@ function buildFollowUpChatResponse(prompt: string, personalContext?: PersonalCon
   if (lower.includes("credit") || lower.includes("plan") || lower.includes("pricing")) {
     return "Your workspace uses margin-safe Build Credits across hosted frontier cloud models: Fast lane handles context extraction & quick Q&A, while Frontier Code builds and repairs live React + Vite apps in Studio.";
   }
+  if (
+    lower.includes("backend") ||
+    lower.includes("database") ||
+    lower.includes("storage") ||
+    lower.includes("vibecloud") ||
+    lower.includes("checkout") ||
+    lower.includes("auth")
+  ) {
+    return "Open Publish -> VibeCloud and click Enable Backend to auto-provision VibeCloud's built-in 4-Pack Managed Backend (VIBECLOUD_DB_URL, VIBECLOUD_AUTH_URL, VIBECLOUD_STORAGE_URL, VIBECLOUD_AI_BASE_URL for OpenAI-compatible /chat/completions at 20% markup, and VIBECLOUD_BILLING_URL) straight into .env.local with zero external accounts.";
+  }
   const roleHint = personalContext
     ? ` Based on your profile (${personalContext.role}), you can also launch any of the personalized build cards below or describe a custom tool.`
     : " Describe any web app, dashboard, or internal tool and I will build and run it live in Browser Builder Studio.";

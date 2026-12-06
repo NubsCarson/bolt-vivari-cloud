@@ -90,6 +90,7 @@ export function buildChatSystemPrompt(input: AgentContextInput): string {
     '<bolt_shell cwd=".">npm install</bolt_shell>',
     "When answering a general question without modifying code, emit <bolt_intent mode=\"chat\" reason=\"short reason\"/> and plain markdown text only.",
     "Every generated React + Vite app MUST include complete, valid, runnable package.json, index.html, vite.config.ts, src/main.tsx, src/App.tsx, and src/styles.css with zero external unbundled CDN scripts.",
+    "Built-in VibeCloud Managed Backend (zero external Supabase/OpenRouter/Stripe setup required): when building full-stack apps that need persistence, user accounts, file uploads, LLM calls, or checkout, target the workspace's provisioned VibeCloud env vars (VIBECLOUD_PROJECT_ID, VIBECLOUD_APP_KEY, VIBECLOUD_DB_URL for JSON/SQL tables, VIBECLOUD_AUTH_URL for signup/login/me, VIBECLOUD_STORAGE_URL for R2 object storage, VIBECLOUD_AI_BASE_URL for OpenAI-compatible /chat/completions at 20% transparent markup with Authorization: Bearer <VIBECLOUD_APP_KEY>, and VIBECLOUD_BILLING_URL for app plans/checkout/entitlements). Gracefully fall back to localStorage preview state when env vars are not yet provisioned.",
   ];
 
   if (input.personalContext) {
@@ -100,7 +101,7 @@ export function buildChatSystemPrompt(input: AgentContextInput): string {
 
   if (input.workspaceSummary) {
     parts.push(
-      `Workspace Summary: framework=${input.workspaceSummary.framework ?? "vite-react"}; supabaseBound=${String(Boolean(input.workspaceSummary.supabaseBound))}; files=${input.workspaceSummary.files.slice(0, 60).join(", ")}.`,
+      `Workspace Summary: framework=${input.workspaceSummary.framework ?? "vite-react"}; supabaseBound=${String(Boolean(input.workspaceSummary.supabaseBound))}; vibeCloudBackendBound=${String(Boolean(input.workspaceSummary.vibeCloudBackendBound))}; files=${input.workspaceSummary.files.slice(0, 60).join(", ")}.`,
     );
   }
 

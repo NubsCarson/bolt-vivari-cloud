@@ -126,14 +126,18 @@ export function createWorkspaceParityActions(
       ...(initialTab ? { activeTab: initialTab } : {}),
     });
     try {
-      const [detail, snapshot, snapshotList] = await Promise.all([
+      const [detail, snapshot, snapshotList, backendOverviewRes] = await Promise.all([
         api.getWorkspace(workspaceId),
         api.getLatestSnapshot(workspaceId),
         api.listSnapshots ? api.listSnapshots(workspaceId).catch(() => null) : Promise.resolve(null),
+        api.getVibeCloudBackendOverview
+          ? api.getVibeCloudBackendOverview(workspaceId).catch(() => null)
+          : Promise.resolve(null),
       ]);
       const controller = await kernel.ensureStudioController();
       if (snapshot && Object.keys(snapshot.files).length > 0) await controller.mountFiles(snapshot.files);
       const files = snapshot?.files ?? kernel.getState().files;
+      const curCloud = kernel.getState().cloud;
       kernel.setState({
         activeWorkspace: detail.workspace,
         messages: detail.messages,
@@ -141,6 +145,17 @@ export function createWorkspaceParityActions(
         envVars: controller.getEnvVars(),
         fileTree: buildLocalFileTree(files),
         selectedFilePath: Object.keys(files)[0] ?? null,
+        cloud: {
+          ...curCloud,
+          vibecloud: {
+            ...curCloud.vibecloud,
+            backend: null,
+            backendOverview: backendOverviewRes?.overview ?? null,
+            backendCapabilities:
+              backendOverviewRes?.backend?.capabilities ?? curCloud.vibecloud.backendCapabilities,
+            backendError: null,
+          },
+        },
         snapshotHistory: {
           ...DEFAULT_SNAPSHOT_HISTORY,
           snapshots: snapshotList?.snapshots ?? [],

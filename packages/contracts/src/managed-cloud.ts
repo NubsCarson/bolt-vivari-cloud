@@ -171,3 +171,71 @@ export interface VibeCloudDeployResult {
   readonly cacheStatus: "r2_v8_ready" | "local_sandbox";
   readonly logs: readonly string[];
 }
+
+export type VibeCloudBackendCapability = "db_auth" | "storage" | "ai_gateway" | "billing";
+
+export interface VibeCloudBackendTableStat {
+  readonly table: string;
+  readonly rowCount: number;
+  readonly updatedAt: number;
+}
+
+export interface VibeCloudBackendAiUsage {
+  readonly requestCount: number;
+  readonly ownKeyRequests: number;
+  readonly promptTokens: number;
+  readonly completionTokens: number;
+  readonly providerCents: number;
+  readonly markupCents: number;
+  readonly totalCents: number;
+}
+
+export interface VibeCloudBackendBillingPlan {
+  readonly slug: string;
+  readonly name: string;
+  readonly amountCents: number;
+  readonly interval: "month" | "one_time";
+}
+
+export interface VibeCloudBackendBillingStats {
+  readonly plans: readonly VibeCloudBackendBillingPlan[];
+  readonly checkoutCount: number;
+  readonly activeEntitlements: number;
+  readonly revenueCents: number;
+}
+
+export interface VibeCloudBackendOverview {
+  readonly mode: VibeCloudMode;
+  readonly projectId: string;
+  readonly provisioned: boolean;
+  readonly keyHint: string | null;
+  readonly dbUrl: string;
+  readonly authUrl: string;
+  readonly storageUrl: string;
+  readonly aiBaseUrl: string;
+  readonly billingUrl: string;
+  readonly tables: readonly VibeCloudBackendTableStat[];
+  readonly totalRows: number;
+  readonly userCount: number;
+  readonly storageObjectCount: number;
+  readonly storageTotalBytes: number;
+  readonly aiUsage: VibeCloudBackendAiUsage;
+  readonly billing: VibeCloudBackendBillingStats;
+}
+
+export interface VibeCloudBackendProvisionResult {
+  readonly mode: VibeCloudMode;
+  readonly projectId: string;
+  readonly projectSlug: string;
+  readonly appKey: string;
+  readonly keyHint: string;
+  readonly dbUrl: string;
+  readonly authUrl: string;
+  readonly storageUrl: string;
+  readonly aiBaseUrl: string;
+  readonly billingUrl: string;
+  readonly envVars: Readonly<Record<string, string>>;
+  readonly capabilities: readonly VibeCloudBackendCapability[];
+  readonly overview: VibeCloudBackendOverview;
+  readonly provisionedAt: number;
+}

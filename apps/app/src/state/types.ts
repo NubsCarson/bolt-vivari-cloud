@@ -30,6 +30,9 @@ import type {
   TopUpPackId,
   UpdateGrowthConfigRequest,
   UpsertTractionWeekRequest,
+  VibeCloudBackendCapability,
+  VibeCloudBackendOverview,
+  VibeCloudBackendProvisionResult,
   VibeCloudDeployResult,
   VibeCloudProbeStatus,
   ViralInjectionResult,
@@ -80,6 +83,12 @@ export interface VibeCloudState {
   readonly lastDeploy: VibeCloudDeployResult | null;
   readonly deployError: string | null;
   readonly busy: boolean;
+  readonly backendEnabled: boolean;
+  readonly backendCapabilities: readonly VibeCloudBackendCapability[];
+  readonly backend: VibeCloudBackendProvisionResult | null;
+  readonly backendOverview: VibeCloudBackendOverview | null;
+  readonly backendBusy: boolean;
+  readonly backendError: string | null;
 }
 
 export interface CloudDeployState {
@@ -231,6 +240,10 @@ export interface PlatformStore {
   }) => Promise<void>;
   readonly disconnectVibeCloud: () => Promise<void>;
   readonly deployToVibeCloud: (projectName: string, includeSupabaseEnv?: boolean) => Promise<void>;
+  readonly toggleVibeCloudCapability: (capability: VibeCloudBackendCapability) => void;
+  readonly setVibeCloudBackendEnabled: (enabled: boolean) => void;
+  readonly provisionVibeCloudBackend: (projectName?: string) => Promise<void>;
+  readonly refreshVibeCloudBackendOverview: () => Promise<void>;
   readonly reportPreviewCrash: (message: string) => void;
   readonly refreshPortfolio: () => Promise<void>;
   readonly refreshWorkspaceGrowth: (workspaceId?: string) => Promise<void>;
@@ -277,12 +290,25 @@ export const DEFAULT_BYOK: ByokState = {
   busy: false,
 };
 
+export const DEFAULT_VIBECLOUD_CAPABILITIES: readonly VibeCloudBackendCapability[] = [
+  "db_auth",
+  "storage",
+  "ai_gateway",
+  "billing",
+];
+
 export const DEFAULT_VIBECLOUD: VibeCloudState = {
   status: null,
   connection: null,
   lastDeploy: null,
   deployError: null,
   busy: false,
+  backendEnabled: true,
+  backendCapabilities: DEFAULT_VIBECLOUD_CAPABILITIES,
+  backend: null,
+  backendOverview: null,
+  backendBusy: false,
+  backendError: null,
 };
 
 export const DEFAULT_CLOUD: CloudDeployState = {
