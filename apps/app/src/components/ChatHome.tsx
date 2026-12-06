@@ -9,8 +9,7 @@ export interface ChatHomeProps {
   readonly store: PlatformStore;
 }
 
-const DEFAULT_VIBECLOUD_SITE_URL =
-  "https://vibecloud-app-prod-tbvsnemzlweekrqd.nubsontopgang.workers.dev";
+const DEFAULT_VIBECLOUD_SITE_URL = "https://vibecloud.nubs.site";
 
 export function ChatHome({ snapshot, store }: ChatHomeProps) {
   const { auth, context, busyContext, busyAuth, busyChat, busyEnhance, selectedLane } = snapshot;
