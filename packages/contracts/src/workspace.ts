@@ -85,8 +85,12 @@ export interface WorkspaceSnapshot {
   readonly createdAt: number;
 }
 
+export type FreeWorkspaceMode = "starter" | "puter";
+
 export interface WorkspaceSnapshotPayload {
   readonly files: Readonly<Record<string, string>>;
+  readonly freeMode?: FreeWorkspaceMode;
+  readonly freeStarter?: boolean;
 }
 
 export type SnapshotFileDiffKind = "added" | "modified" | "deleted";
@@ -132,6 +136,7 @@ export interface EnhancePromptRequest {
   readonly prompt: string;
   readonly workspaceId?: string;
   readonly stack?: string;
+  readonly freeStarter?: boolean;
 }
 
 export interface EnhancePromptResponse {
@@ -146,6 +151,8 @@ export interface CreateWorkspaceInput {
   readonly templateId?: string;
   readonly suggestionId?: string;
   readonly seedPrompt?: string;
+  readonly freeMode?: FreeWorkspaceMode;
+  readonly freeStarter?: boolean;
 }
 
 export interface WorkspaceDetailResponse {
@@ -161,6 +168,7 @@ export interface ChatTurnRequest {
   readonly workspaceSummary?: WorkspaceSummaryInput;
   readonly preferByokProvider?: ByokProvider;
   readonly attachments?: readonly ImageAttachment[];
+  readonly freeStarter?: boolean;
 }
 
 export interface RepairTurnRequest {
@@ -169,4 +177,22 @@ export interface RepairTurnRequest {
   readonly attempt: number;
   readonly previewUrl?: string;
   readonly preferByokProvider?: ByokProvider;
+  readonly freeStarter?: boolean;
+}
+
+export interface SyncWorkspaceMessagesRequest {
+  readonly userContent: string;
+  readonly assistantContent: string;
+  readonly modelLabel: string;
+  readonly actions?: {
+    readonly fileOps?: readonly ChatFileAction[];
+    readonly shellOps?: readonly ChatShellAction[];
+  };
+  readonly mode?: WorkspaceMode;
+}
+
+export interface SyncWorkspaceMessagesResponse {
+  readonly userMessage: ChatMessage;
+  readonly assistantMessage: ChatMessage;
+  readonly workspaceMode: WorkspaceMode;
 }

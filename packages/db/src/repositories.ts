@@ -1003,6 +1003,8 @@ function createCloudRepos(db: DbStore) {
   return { cloudConnections, deployments };
 }
 
+const STARTER_USAGE_PREFIX = "starter:";
+
 function createFreeInferenceUsageRepo(db: DbStore) {
   const utcDay = (now: number): number => Math.floor(now / 86_400_000);
   return {
@@ -1017,7 +1019,8 @@ function createFreeInferenceUsageRepo(db: DbStore) {
         const usage = db.queryOne<{ readonly total: number; readonly user_turns: number }>(
           `SELECT COALESCE(SUM(turns), 0) AS total,
                   COALESCE(SUM(CASE WHEN user_id = ? THEN turns ELSE 0 END), 0) AS user_turns
-           FROM free_inference_usage WHERE utc_day = ?`,
+           FROM free_inference_usage
+           WHERE utc_day = ? AND user_id NOT LIKE 'starter:%'`,
           [userId, day],
         );
         if ((usage?.total ?? 0) >= globalLimit) {
@@ -1033,6 +1036,54 @@ function createFreeInferenceUsageRepo(db: DbStore) {
         );
         return "allowed";
       });
+    },
+    consumeStarterTurn(
+      userId: string,
+      now: number,
+      userLimit: number,
+      globalLimit: number,
+    ): "allowed" | "user_limit" | "global_limit" {
+      const day = utcDay(now);
+      const starterUserKey = `${STARTER_USAGE_PREFIX}${userId}`;
+      return db.transaction(() => {
+        const usage = db.queryOne<{ readonly total: number; readonly user_turns: number }>(
+          `SELECT COALESCE(SUM(turns), 0) AS total,
+                  COALESCE(SUM(CASE WHEN user_id = ? THEN turns ELSE 0 END), 0) AS user_turns
+           FROM free_inference_usage
+           WHERE utc_day = ? AND user_id LIKE 'starter:%'`,
+          [starterUserKey, day],
+        );
+        if ((usage?.total ?? 0) >= globalLimit) {
+          return "global_limit";
+        }
+        if ((usage?.user_turns ?? 0) >= userLimit) {
+          return "user_limit";
+        }
+        db.execute(
+          `INSERT INTO free_inference_usage (utc_day, user_id, turns) VALUES (?, ?, 1)
+           ON CONFLICT (utc_day, user_id) DO UPDATE SET turns = turns + 1`,
+          [day, starterUserKey],
+        );
+        return "allowed";
+      });
+    },
+    getStarterUsage(
+      userId: string,
+      now: number,
+    ): { readonly userTurns: number; readonly globalTurns: number } {
+      const day = utcDay(now);
+      const starterUserKey = `${STARTER_USAGE_PREFIX}${userId}`;
+      const usage = db.queryOne<{ readonly total: number; readonly user_turns: number }>(
+        `SELECT COALESCE(SUM(turns), 0) AS total,
+                COALESCE(SUM(CASE WHEN user_id = ? THEN turns ELSE 0 END), 0) AS user_turns
+         FROM free_inference_usage
+         WHERE utc_day = ? AND user_id LIKE 'starter:%'`,
+        [starterUserKey, day],
+      );
+      return {
+        userTurns: Number(usage?.user_turns ?? 0),
+        globalTurns: Number(usage?.total ?? 0),
+      };
     },
     prunePreviousDays(now: number): void {
       db.execute("DELETE FROM free_inference_usage WHERE utc_day < ?", [utcDay(now)]);

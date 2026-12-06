@@ -61,6 +61,9 @@ export interface BoltCloudWorkerEnv {
   readonly ALLOW_DEMO_MODE?: string;
   readonly ALLOW_BYOK_INFERENCE?: string;
   readonly FREE_OPENROUTER_BYOK?: string;
+  readonly FREE_PLATFORM_STARTER_ENABLED?: string;
+  readonly FREE_PLATFORM_STARTER_TURNS_PER_USER?: string;
+  readonly FREE_PLATFORM_STARTER_DAILY_CAP?: string;
   readonly MANAGED_PROVISIONING_ENABLED?: string;
   readonly MASTER_ENCRYPTION_KEY?: string;
   readonly GOOGLE_CLIENT_ID?: string;
@@ -117,6 +120,9 @@ function extractApiEnv(env: BoltCloudWorkerEnv, fallbackOrigin?: string): ApiEnv
     "ALLOW_DEMO_MODE",
     "ALLOW_BYOK_INFERENCE",
     "FREE_OPENROUTER_BYOK",
+    "FREE_PLATFORM_STARTER_ENABLED",
+    "FREE_PLATFORM_STARTER_TURNS_PER_USER",
+    "FREE_PLATFORM_STARTER_DAILY_CAP",
     "MANAGED_PROVISIONING_ENABLED",
     "MASTER_ENCRYPTION_KEY",
     "GOOGLE_CLIENT_ID",
@@ -284,6 +290,7 @@ function tryHandleStatelessAuthPath(
           hasContextScopes: false,
           isDemo: false,
           billing: null,
+          freeStarter: null,
         },
         200,
       );
@@ -520,6 +527,40 @@ async function handleApiWorkerRequest(
   return await stub.fetch(boundedRequest);
 }
 
+async function handlePuterAuthBridge(
+  request: Request,
+  url: URL,
+  assets: AssetsFetcherLike | undefined,
+): Promise<Response> {
+  if (!assets) {
+    return new Response("Static assets binding is not configured.", {
+      status: 503,
+      headers: { "content-type": "text/plain; charset=utf-8" },
+    });
+  }
+  const fetchMethod = request.method.toUpperCase() === "HEAD" ? "HEAD" : "GET";
+  let assetResponse = await assets.fetch(
+    new Request(new URL("/", url.origin).toString(), { method: fetchMethod }),
+  );
+  if (assetResponse.status !== 200) {
+    assetResponse = await assets.fetch(
+      new Request(new URL("/index.html", url.origin).toString(), { method: fetchMethod }),
+    );
+  }
+  const headers = new Headers(assetResponse.headers);
+  headers.delete("cross-origin-embedder-policy");
+  headers.set("cross-origin-opener-policy", "same-origin-allow-popups");
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("x-frame-options", "DENY");
+  headers.set("referrer-policy", "strict-origin-when-cross-origin");
+  headers.set("cache-control", "no-store");
+  return new Response(fetchMethod === "HEAD" ? null : assetResponse.body, {
+    status: assetResponse.status,
+    statusText: assetResponse.statusText,
+    headers,
+  });
+}
+
 export class BoltCloudStateDO {
   private readonly state: DurableObjectStateLike;
   private readonly env: BoltCloudWorkerEnv;
@@ -603,6 +644,13 @@ export default {
         status: 404,
         headers: { "content-type": "text/plain; charset=utf-8" },
       });
+    }
+
+    if (
+      (url.pathname === "/auth/puter" || url.pathname === "/auth/puter/") &&
+      (request.method.toUpperCase() === "GET" || request.method.toUpperCase() === "HEAD")
+    ) {
+      return await handlePuterAuthBridge(request, url, env.ASSETS);
     }
 
     if (url.pathname.startsWith("/api/")) {

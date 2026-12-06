@@ -14,6 +14,7 @@ import {
   quoteExactWirePayload,
   QuoteValidationError,
   validateImageAttachments,
+  ZERO_WIRE_MAX_PRICE,
   type EnhancePromptResult,
   type PlatformPlanRepairInput,
   type PlatformStreamTurnInput,
@@ -23,6 +24,7 @@ import {
 } from "@repo/ai-gateway";
 import { computeHangUpTokens, isBillingError } from "@repo/billing";
 import {
+  FREE_OPENROUTER_MODEL,
   LANE_RESERVATION_FLOOR_CREDITS,
   TIER_DEFINITIONS,
   TOP_UP_PACKS,
@@ -54,6 +56,9 @@ import { z } from "zod";
 
 export const MAX_AUTO_REPAIR_ATTEMPTS = 3;
 export const FREE_STREAM_TIMEOUT_MS = 45_000;
+export const FREE_STARTER_MAX_OUTPUT_TOKENS = 4_096;
+export const DEFAULT_FREE_STARTER_TURNS_PER_USER = 3;
+export const DEFAULT_FREE_STARTER_DAILY_CAP = 800;
 export const FREE_DAILY_TURN_CAP_PER_USER = 20;
 export const FREE_DAILY_TURN_CAP_GLOBAL = 200;
 export const MAX_GLOBAL_CONCURRENT_STREAMS = 20;
@@ -192,6 +197,7 @@ export interface ChatRouteDeps {
     readonly existingFiles?: readonly string[];
     readonly isDemo: boolean;
     readonly byok?: AgentByokCredentials;
+    readonly platformFreeStarter?: boolean;
     readonly maxOutputTokens?: number;
     readonly wireMaxPrice?: WireMaxPrice;
     readonly onUpstreamDispatched?: UpstreamDispatchHook;
@@ -206,7 +212,17 @@ export interface ChatRouteDeps {
   ) => AgentByokCredentials | null | Promise<AgentByokCredentials | null>;
   readonly allowByokInference?: boolean;
   readonly freeOpenRouterByok?: boolean;
+  readonly freePlatformStarterEnabled?: boolean;
+  readonly freeStarterTurnsPerUser?: number;
+  readonly freeStarterDailyCap?: number;
+  readonly isGlobalAiKillSwitchEnabled?: () => boolean;
   readonly consumeFreeDailyTurn: (
+    userId: string,
+    now: number,
+    userLimit: number,
+    globalLimit: number,
+  ) => "allowed" | "user_limit" | "global_limit";
+  readonly consumeFreeStarterTurn?: (
     userId: string,
     now: number,
     userLimit: number,
@@ -217,6 +233,7 @@ export interface ChatRouteDeps {
     session: ChatRouteSession,
     workspace: Workspace,
     freeOnly?: boolean,
+    platformFreeStarter?: boolean,
   ) => AgentRuntimeAdapter;
   readonly now?: () => number;
 }
@@ -263,12 +280,14 @@ const chatRequestSchema = z.object({
     .optional(),
   preferByokProvider: z.enum(["openrouter", "anthropic", "openai", "gemini"]).optional(),
   attachments: z.array(imageAttachmentSchema).optional(),
+  freeStarter: z.boolean().optional(),
 });
 
 const enhanceRequestSchema = z.object({
   prompt: z.string().trim().min(1).max(8_000),
   workspaceId: z.string().trim().min(1).max(120).optional(),
   stack: z.string().trim().min(1).max(120).optional(),
+  freeStarter: z.boolean().optional(),
 });
 
 const repairRequestSchema = z.object({
@@ -277,6 +296,7 @@ const repairRequestSchema = z.object({
   attempt: z.number().int().min(1).max(10),
   previewUrl: z.string().max(2048).optional(),
   preferByokProvider: z.enum(["openrouter", "anthropic", "openai", "gemini"]).optional(),
+  freeStarter: z.boolean().optional(),
 });
 
 const CHAT_ENHANCE_PATH = "/api/chat/enhance";
@@ -405,6 +425,56 @@ function createFreeDailyTurnLimiter(
             },
             429,
             { "retry-after": "3600" },
+          ),
+        };
+      }
+      return { ok: true };
+    },
+  };
+}
+
+function createFreeStarterTurnLimiter(
+  consumeStarterTurn: ChatRouteDeps["consumeFreeStarterTurn"],
+  userLimit: number,
+  globalLimit: number,
+  clock: () => number,
+): FreeDailyLimiterState {
+  return {
+    consume(userId) {
+      if (!consumeStarterTurn) {
+        return {
+          ok: false,
+          response: jsonResponse(
+            {
+              code: "FREE_STARTER_DISABLED",
+              error: "Instant free starter AI is currently disabled. Continue free with Puter or upgrade to Pro.",
+            },
+            402,
+          ),
+        };
+      }
+      const admission = consumeStarterTurn(userId, clock(), userLimit, globalLimit);
+      if (admission === "global_limit") {
+        return {
+          ok: false,
+          response: jsonResponse(
+            {
+              code: "FREE_STARTER_POOL_EXHAUSTED",
+              error: "Today's shared instant free pool is full. Continue free with Puter or upgrade to Pro.",
+            },
+            402,
+          ),
+        };
+      }
+      if (admission === "user_limit") {
+        return {
+          ok: false,
+          response: jsonResponse(
+            {
+              code: "FREE_STARTER_LIMIT_REACHED",
+              error: `You've used your ${String(userLimit)} instant free starter turns today. Continue free with Puter or upgrade to Pro.`,
+            },
+            402,
           ),
         };
       }
@@ -634,10 +704,67 @@ async function resolveInferenceAccess(
   session: ChatRouteSession,
   tier: SubscriptionTier,
   preferByokProvider?: ByokProvider,
+  freeStarter?: boolean,
 ): Promise<
-  | { readonly ok: true; readonly byok: AgentByokCredentials | null; readonly availableCredits?: number }
+  | {
+      readonly ok: true;
+      readonly byok: AgentByokCredentials | null;
+      readonly availableCredits?: number;
+      readonly isPlatformFreeStarter?: boolean;
+    }
   | { readonly ok: false; readonly response: Response }
 > {
+  if (!session.user.isDemo && freeStarter === true) {
+    const summary = deps.billing.getCreditSummary
+      ? await deps.billing.getCreditSummary(session.user.id, { isDemo: false })
+      : null;
+    if (summary?.disputeFrozen === true) {
+      return {
+        ok: false,
+        response: jsonResponse(
+          {
+            error: "Account billing is frozen due to an open payment dispute.",
+            code: "ACCOUNT_DISPUTE_FROZEN",
+          },
+          402,
+        ),
+      };
+    }
+    if (summary?.paidEntitlementActive !== true) {
+      if (deps.freeOpenRouterByok && tier === "free") {
+        const ownKey = await deps.getByokCredentials?.(session.user.id, "openrouter");
+        if (ownKey?.provider === "openrouter" && ownKey.apiKey.trim()) {
+          return { ok: true, byok: { ...ownKey, freeOnly: true } };
+        }
+      }
+      if (deps.isGlobalAiKillSwitchEnabled?.() === true) {
+        return {
+          ok: false,
+          response: jsonResponse(
+            {
+              code: "PROJECT_SPEND_CAP_REACHED",
+              error: "Hosted AI inference is temporarily paused by platform spend protection.",
+            },
+            503,
+          ),
+        };
+      }
+      if (deps.freePlatformStarterEnabled !== true) {
+        return {
+          ok: false,
+          response: jsonResponse(
+            {
+              code: "FREE_STARTER_DISABLED",
+              error:
+                "Instant free starter AI is currently disabled. Continue free with Puter or upgrade to Pro.",
+            },
+            402,
+          ),
+        };
+      }
+      return { ok: true, byok: null, isPlatformFreeStarter: true };
+    }
+  }
   if (deps.freeOpenRouterByok && !session.user.isDemo && tier === "free") {
     const key = await deps.getByokCredentials?.(session.user.id, "openrouter");
     if (key?.provider === "openrouter" && key.apiKey.trim()) {
@@ -803,9 +930,10 @@ interface StreamExecutionParams {
   readonly requestSignal: AbortSignal;
   readonly userId: string;
   readonly workspaceId: string;
-  readonly holdId: string;
+  readonly holdId: string | null;
   readonly lane: ModelLane;
   readonly meter?: UsageMeter;
+  readonly isPlatformFreeStarter?: boolean;
   readonly repairAttempt?: number;
   readonly quotedInputTokens: number;
   readonly worstCaseModel: string;
@@ -894,6 +1022,102 @@ function toUsageMetrics(
   };
 }
 
+async function finalizeCompletedStreamTurn(input: {
+  readonly params: StreamExecutionParams;
+  readonly usageMetrics: AgentUsageMetrics | null;
+  readonly emittedChars: number;
+  readonly accumulatedText: string;
+  readonly fileOps: readonly ChatFileAction[];
+  readonly shellOps: readonly ChatShellAction[];
+  readonly finishReason: "stop" | "length" | "tool" | "aborted";
+  readonly enqueue: (event: WorkspaceSseEvent) => void;
+}): Promise<void> {
+  const { params, usageMetrics, emittedChars, accumulatedText, fileOps, shellOps, finishReason, enqueue } =
+    input;
+  let settledUsage: AgentUsageMetrics;
+  let creditsCharged = 0;
+  let summary: CreditSummary | null = null;
+
+  if (params.isPlatformFreeStarter || !params.holdId) {
+    settledUsage = {
+      provider: usageMetrics?.provider ?? "openrouter",
+      model: usageMetrics?.model ?? FREE_OPENROUTER_MODEL,
+      inputTokens: usageMetrics?.inputTokens ?? Math.max(1, params.quotedInputTokens),
+      outputTokens: usageMetrics?.outputTokens ?? Math.max(0, Math.ceil(emittedChars / 4)),
+      exactCostMicroUsd: 0,
+      providerReportedCost: true,
+    };
+    if (params.billing.getCreditSummary) {
+      try {
+        summary = await params.billing.getCreditSummary(params.userId, { isDemo: false });
+      } catch {
+        summary = null;
+      }
+    }
+  } else {
+    settledUsage =
+      usageMetrics ??
+      buildCompletedFallbackUsage({
+        lane: params.lane,
+        meter: params.meter,
+        quotedInputTokens: params.quotedInputTokens,
+        worstCaseModel: params.worstCaseModel,
+        emittedChars,
+      });
+    const settled = await params.billing.settleHold(params.holdId, {
+      exactCostMicroUsd: settledUsage.exactCostMicroUsd,
+      provider: settledUsage.provider,
+      model: settledUsage.model,
+      modelId: settledUsage.model,
+      ...(params.meter ? { meter: params.meter } : {}),
+      authoritativeUsage:
+        params.meter === "OwnInference" || usageMetrics?.providerReportedCost === true,
+      idempotencyKey: `hold:${params.holdId}`,
+    });
+    creditsCharged = settled.creditsCharged;
+    summary = settled.summary;
+  }
+
+  if (params.appendChatMessage) {
+    await params.appendChatMessage({
+      workspaceId: params.workspaceId,
+      role: "assistant",
+      content: {
+        text: accumulatedText,
+        ...(fileOps.length > 0 ? { fileOps } : {}),
+        ...(shellOps.length > 0 ? { shellOps } : {}),
+        ...(typeof params.repairAttempt === "number" ? { repairAttempt: params.repairAttempt } : {}),
+      },
+      modelId: settledUsage.model,
+      lane: params.lane,
+      inputTokens: settledUsage.inputTokens,
+      outputTokens: settledUsage.outputTokens,
+      costMicroUsd: settledUsage.exactCostMicroUsd,
+      creditsCharged,
+    });
+  }
+
+  if (fileOps.length > 0 && params.persistWorkspaceFileOps) {
+    const savedSnapshot = await params.persistWorkspaceFileOps(
+      params.userId,
+      params.workspaceId,
+      fileOps,
+    );
+    if (savedSnapshot) {
+      enqueue({ type: "snapshot_saved", snapshot: savedSnapshot });
+    }
+  }
+
+  if (summary) {
+    enqueue({
+      type: "credits_updated",
+      creditsCharged,
+      summary,
+    });
+  }
+  enqueue({ type: "done", finishReason });
+}
+
 function createMeteredSseResponse(params: StreamExecutionParams): Response {
   const encoder = new TextEncoder();
   let holdFinalized = false;
@@ -915,6 +1139,9 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
       return;
     }
     holdFinalized = true;
+    if (!params.holdId) {
+      return;
+    }
     try {
       await params.billing.releaseHold(params.holdId);
     } catch {
@@ -924,6 +1151,10 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
 
   async function finalizeHoldOnAbortOrError(): Promise<void> {
     if (holdFinalized) {
+      return;
+    }
+    if (!params.holdId) {
+      holdFinalized = true;
       return;
     }
     const dispatched = params.wasUpstreamDispatched();
@@ -944,7 +1175,8 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
           model: partialUsage.model,
           modelId: partialUsage.model,
           ...(params.meter ? { meter: params.meter } : {}),
-          authoritativeUsage: params.meter === "OwnInference" || usageMetrics?.providerReportedCost === true,
+          authoritativeUsage:
+            params.meter === "OwnInference" || usageMetrics?.providerReportedCost === true,
           idempotencyKey: `hold:${params.holdId}`,
         });
       } catch {
@@ -1057,64 +1289,16 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
           return;
         }
         holdFinalized = true;
-        const settledUsage =
-          usageMetrics ??
-          buildCompletedFallbackUsage({
-            lane: params.lane,
-            meter: params.meter,
-            quotedInputTokens: params.quotedInputTokens,
-            worstCaseModel: params.worstCaseModel,
-            emittedChars,
-          });
-
-        const settled = await params.billing.settleHold(params.holdId, {
-          exactCostMicroUsd: settledUsage.exactCostMicroUsd,
-          provider: settledUsage.provider,
-          model: settledUsage.model,
-          modelId: settledUsage.model,
-          ...(params.meter ? { meter: params.meter } : {}),
-          authoritativeUsage: params.meter === "OwnInference" || usageMetrics?.providerReportedCost === true,
-          idempotencyKey: `hold:${params.holdId}`,
+        await finalizeCompletedStreamTurn({
+          params,
+          usageMetrics,
+          emittedChars,
+          accumulatedText,
+          fileOps,
+          shellOps,
+          finishReason,
+          enqueue,
         });
-
-        if (params.appendChatMessage) {
-          await params.appendChatMessage({
-            workspaceId: params.workspaceId,
-            role: "assistant",
-            content: {
-              text: accumulatedText,
-              ...(fileOps.length > 0 ? { fileOps } : {}),
-              ...(shellOps.length > 0 ? { shellOps } : {}),
-              ...(typeof params.repairAttempt === "number"
-                ? { repairAttempt: params.repairAttempt }
-                : {}),
-            },
-            modelId: settledUsage.model,
-            lane: params.lane,
-            inputTokens: settledUsage.inputTokens,
-            outputTokens: settledUsage.outputTokens,
-            costMicroUsd: settledUsage.exactCostMicroUsd,
-            creditsCharged: settled.creditsCharged,
-          });
-        }
-
-        if (fileOps.length > 0 && params.persistWorkspaceFileOps) {
-          const savedSnapshot = await params.persistWorkspaceFileOps(
-            params.userId,
-            params.workspaceId,
-            fileOps,
-          );
-          if (savedSnapshot) {
-            enqueue({ type: "snapshot_saved", snapshot: savedSnapshot });
-          }
-        }
-
-        enqueue({
-          type: "credits_updated",
-          creditsCharged: settled.creditsCharged,
-          summary: settled.summary,
-        });
-        enqueue({ type: "done", finishReason });
         closeStream();
       } catch (err) {
         await finalizeHoldOnAbortOrError();
@@ -1157,15 +1341,21 @@ async function executeEnhanceRequest(
   request: Request,
   session: ChatRouteSession,
   freeDailyLimiter: FreeDailyLimiterState,
+  freeStarterLimiter: FreeDailyLimiterState,
 ): Promise<Response> {
+  const rawBody: unknown = await request.json().catch(() => null);
+  const requestedFreeStarter =
+    rawBody !== null &&
+    typeof rawBody === "object" &&
+    (rawBody as { readonly freeStarter?: unknown }).freeStarter === true;
   const tier = (await deps.billing.getUserTier?.(session.user.id)) ?? "free";
-  const access = await resolveInferenceAccess(deps, session, tier);
+  const access = await resolveInferenceAccess(deps, session, tier, undefined, requestedFreeStarter);
   if (!access.ok) {
     return access.response;
   }
   const byok = access.byok;
+  const isPlatformFreeStarter = access.isPlatformFreeStarter === true;
 
-  const rawBody: unknown = await request.json().catch(() => null);
   const parsed = enhanceRequestSchema.safeParse(rawBody);
   if (!parsed.success) {
     return jsonResponse(
@@ -1178,6 +1368,11 @@ async function executeEnhanceRequest(
     const dailyCheck = freeDailyLimiter.consume(session.user.id);
     if (!dailyCheck.ok) {
       return dailyCheck.response;
+    }
+  } else if (isPlatformFreeStarter) {
+    const starterCheck = freeStarterLimiter.consume(session.user.id);
+    if (!starterCheck.ok) {
+      return starterCheck.response;
     }
   }
 
@@ -1208,7 +1403,13 @@ async function executeEnhanceRequest(
   let effectiveMaxOutputTokens = DEFAULT_ENHANCE_MAX_OUTPUT_TOKENS;
   const worstCaseFastModel = resolveWorstCaseLaneModel("fast");
 
-  if (!session.user.isDemo && !byok?.freeOnly) {
+  if (isPlatformFreeStarter) {
+    wireMaxPrice = ZERO_WIRE_MAX_PRICE;
+    effectiveMaxOutputTokens = Math.min(
+      DEFAULT_ENHANCE_MAX_OUTPUT_TOKENS,
+      FREE_STARTER_MAX_OUTPUT_TOKENS,
+    );
+  } else if (!session.user.isDemo && !byok?.freeOnly) {
     const quoted = quoteAndClampPaidTurn({
       lane: "fast",
       systemPrompt: ENHANCE_SYSTEM_PROMPT,
@@ -1245,6 +1446,10 @@ async function executeEnhanceRequest(
     await markHoldDispatchedOrThrow(deps.billing, holdId);
     upstreamDispatched = true;
   };
+  const isFreeRoute = Boolean(byok?.freeOnly) || isPlatformFreeStarter;
+  const effectiveSignal = isFreeRoute
+    ? composeAbortSignal(request.signal, FREE_STREAM_TIMEOUT_MS) ?? request.signal
+    : request.signal;
 
   try {
     const result = deps.enhancePromptFn
@@ -1255,10 +1460,11 @@ async function executeEnhanceRequest(
           ...(existingFiles && existingFiles.length > 0 ? { existingFiles } : {}),
           isDemo: session.user.isDemo,
           ...(byok ? { byok } : {}),
+          ...(isPlatformFreeStarter ? { platformFreeStarter: true } : {}),
           maxOutputTokens: effectiveMaxOutputTokens,
           ...(wireMaxPrice ? { wireMaxPrice } : {}),
           onUpstreamDispatched,
-          signal: request.signal,
+          signal: effectiveSignal,
         })
       : await enhancePrompt({
           prompt,
@@ -1266,7 +1472,7 @@ async function executeEnhanceRequest(
           ...(workspaceTitle ? { workspaceTitle } : {}),
           ...(existingFiles && existingFiles.length > 0 ? { existingFiles } : {}),
           forceDemo: true,
-          signal: request.signal,
+          signal: effectiveSignal,
         });
 
     const resultWithUsage = result as EnhancePromptResult;
@@ -1306,11 +1512,13 @@ async function executeEnhanceRequest(
       }
     }
 
-    if (byok?.freeOnly && result.mode !== "live") {
+    if (isFreeRoute && result.mode !== "live") {
       return jsonResponse(
         {
           code: "FREE_MODEL_UNAVAILABLE",
-          error: "OpenRouter could not enhance the prompt. Check your key and free-model limits.",
+          error: isPlatformFreeStarter
+            ? "Instant free starter model is temporarily unavailable. Continue free with Puter or retry."
+            : "OpenRouter could not enhance the prompt. Check your key and free-model limits.",
         },
         502,
       );
@@ -1354,14 +1562,16 @@ async function executeEnhanceRequest(
         void 0;
       }
     }
-    if (byok?.freeOnly) {
+    if (isFreeRoute) {
       return jsonResponse(
         {
           code: "FREE_MODEL_UNAVAILABLE",
           error:
             err instanceof Error
               ? err.message
-              : "OpenRouter could not enhance the prompt. Check your key and free-model limits.",
+              : isPlatformFreeStarter
+                ? "Instant free starter model is temporarily unavailable. Continue free with Puter or retry."
+                : "OpenRouter could not enhance the prompt. Check your key and free-model limits.",
         },
         502,
       );
@@ -1381,6 +1591,7 @@ async function executeRepairRequest(
   session: ChatRouteSession,
   streamGuard: StreamGuardState,
   freeDailyLimiter: FreeDailyLimiterState,
+  freeStarterLimiter: FreeDailyLimiterState,
 ): Promise<Response> {
   const workspace = await deps.getWorkspaceForUser(session.user.id, workspaceId);
   if (!workspace) {
@@ -1396,7 +1607,7 @@ async function executeRepairRequest(
     );
   }
 
-  const { errorTrace, relevantFiles, attempt, preferByokProvider } = parsed.data;
+  const { errorTrace, relevantFiles, attempt, preferByokProvider, freeStarter } = parsed.data;
   if (attempt > MAX_AUTO_REPAIR_ATTEMPTS) {
     return jsonResponse(
       {
@@ -1410,14 +1621,16 @@ async function executeRepairRequest(
   }
 
   const tier = (await deps.billing.getUserTier?.(session.user.id)) ?? "free";
-  const access = await resolveInferenceAccess(deps, session, tier, preferByokProvider);
+  const access = await resolveInferenceAccess(deps, session, tier, preferByokProvider, freeStarter);
   if (!access.ok) {
     return access.response;
   }
   const byok = access.byok;
   const isFreeOnly = Boolean(byok?.freeOnly);
+  const isPlatformFreeStarter = access.isPlatformFreeStarter === true;
+  const isFreeRoute = isFreeOnly || isPlatformFreeStarter;
 
-  const slot = streamGuard.acquire(session.user.id, tier, isFreeOnly);
+  const slot = streamGuard.acquire(session.user.id, tier, isFreeRoute);
   if (!slot.ok) {
     return slot.response;
   }
@@ -1428,6 +1641,12 @@ async function executeRepairRequest(
       if (!dailyCheck.ok) {
         slot.release();
         return dailyCheck.response;
+      }
+    } else if (isPlatformFreeStarter) {
+      const starterCheck = freeStarterLimiter.consume(session.user.id);
+      if (!starterCheck.ok) {
+        slot.release();
+        return starterCheck.response;
       }
     }
 
@@ -1450,55 +1669,67 @@ async function executeRepairRequest(
     let quotedInputTokens = Math.max(1, Math.ceil((repairSystemPrompt.length + 128) / 3));
     let wireMaxPrice: WireMaxPrice | undefined;
     let effectiveMaxOutputTokens = 16384;
+    let holdId: string | null = null;
 
-    if (!session.user.isDemo && !isFreeOnly && meter === "MeteredInference") {
-      const quoted = quoteAndClampPaidTurn({
-        lane: "frontier_code",
-        systemPrompt: repairSystemPrompt,
-        messages: repairMessages,
-        desiredMaxOutputTokens: 16384,
-        minOutputTokens: 256,
-        availableCredits: access.availableCredits,
-      });
-      if (!quoted.ok) {
-        slot.release();
-        return quoted.response;
+    if (isPlatformFreeStarter) {
+      wireMaxPrice = ZERO_WIRE_MAX_PRICE;
+      effectiveMaxOutputTokens = FREE_STARTER_MAX_OUTPUT_TOKENS;
+    } else {
+      if (!session.user.isDemo && !isFreeOnly && meter === "MeteredInference") {
+        const quoted = quoteAndClampPaidTurn({
+          lane: "frontier_code",
+          systemPrompt: repairSystemPrompt,
+          messages: repairMessages,
+          desiredMaxOutputTokens: 16384,
+          minOutputTokens: 256,
+          availableCredits: access.availableCredits,
+        });
+        if (!quoted.ok) {
+          slot.release();
+          return quoted.response;
+        }
+        quotedInputTokens = quoted.quote.quotedInputTokens;
+        wireMaxPrice = quoted.quote.wireMaxPrice;
+        effectiveMaxOutputTokens = quoted.maxOutputTokens;
+        requiredCredits = Math.max(
+          LANE_RESERVATION_FLOOR_CREDITS.frontier_code,
+          quoted.quote.maxTotalCredits,
+        );
       }
-      quotedInputTokens = quoted.quote.quotedInputTokens;
-      wireMaxPrice = quoted.quote.wireMaxPrice;
-      effectiveMaxOutputTokens = quoted.maxOutputTokens;
-      requiredCredits = Math.max(
-        LANE_RESERVATION_FLOOR_CREDITS.frontier_code,
-        quoted.quote.maxTotalCredits,
-      );
-    }
 
-    const hold = await reserveHoldChecked({
-      billing: deps.billing,
-      userId: session.user.id,
-      workspaceId: workspace.id,
-      lane: "frontier_code",
-      ...(typeof requiredCredits === "number" ? { requiredCredits } : {}),
-      meter,
-      ...(isFreeOnly ? { allowFreeOwnInference: true } : {}),
-      isDemo: session.user.isDemo,
-      tier,
-    });
-    if (!hold.ok) {
-      slot.release();
-      return hold.response;
+      const hold = await reserveHoldChecked({
+        billing: deps.billing,
+        userId: session.user.id,
+        workspaceId: workspace.id,
+        lane: "frontier_code",
+        ...(typeof requiredCredits === "number" ? { requiredCredits } : {}),
+        meter,
+        ...(isFreeOnly ? { allowFreeOwnInference: true } : {}),
+        isDemo: session.user.isDemo,
+        tier,
+      });
+      if (!hold.ok) {
+        slot.release();
+        return hold.response;
+      }
+      holdId = hold.holdId;
     }
 
     let upstreamDispatched = false;
     const onUpstreamDispatched: UpstreamDispatchHook = async () => {
-      await markHoldDispatchedOrThrow(deps.billing, hold.holdId);
+      await markHoldDispatchedOrThrow(deps.billing, holdId);
       upstreamDispatched = true;
     };
 
-    const effectiveSignal = isFreeOnly
+    const effectiveSignal = isFreeRoute
       ? composeAbortSignal(request.signal, FREE_STREAM_TIMEOUT_MS) ?? request.signal
       : request.signal;
-    const runtimeAdapter = deps.resolveRuntimeAdapter(session, workspace, byok?.freeOnly);
+    const runtimeAdapter = deps.resolveRuntimeAdapter(
+      session,
+      workspace,
+      byok?.freeOnly,
+      isPlatformFreeStarter,
+    );
     const repairInput: PlatformPlanRepairInput = {
       workspaceId: workspace.id,
       errorTrace,
@@ -1518,12 +1749,15 @@ async function executeRepairRequest(
       requestSignal: effectiveSignal,
       userId: session.user.id,
       workspaceId: workspace.id,
-      holdId: hold.holdId,
+      holdId,
       lane: "frontier_code",
       meter,
+      ...(isPlatformFreeStarter ? { isPlatformFreeStarter: true } : {}),
       repairAttempt: attempt,
       quotedInputTokens,
-      worstCaseModel: resolveWorstCaseLaneModel("frontier_code"),
+      worstCaseModel: isPlatformFreeStarter
+        ? FREE_OPENROUTER_MODEL
+        : resolveWorstCaseLaneModel("frontier_code"),
       wasUpstreamDispatched: () => upstreamDispatched,
       onStreamFinished: slot.release,
       sourceStream,
@@ -1537,6 +1771,114 @@ async function executeRepairRequest(
   }
 }
 
+async function prepareChatHoldAndQuote(params: {
+  readonly deps: ChatRouteDeps;
+  readonly session: ChatRouteSession;
+  readonly workspaceId: string;
+  readonly tier: SubscriptionTier;
+  readonly lane: ModelLane;
+  readonly meter: UsageMeter;
+  readonly isFreeOnly: boolean;
+  readonly isPlatformFreeStarter: boolean;
+  readonly availableCredits?: number;
+  readonly chatSystemPrompt: string;
+  readonly agentMessages: readonly AgentMessage[];
+  readonly prompt: string;
+  readonly verifiedAttachments?: readonly ImageAttachment[];
+}): Promise<
+  | {
+      readonly ok: true;
+      readonly holdId: string | null;
+      readonly quotedInputTokens: number;
+      readonly wireMaxPrice?: WireMaxPrice;
+      readonly effectiveMaxOutputTokens: number;
+    }
+  | { readonly ok: false; readonly response: Response }
+> {
+  const desiredMaxOutputTokens = params.lane === "fast" ? 2048 : 16384;
+  let requiredCredits: number | undefined;
+  let quotedInputTokens = Math.max(
+    1,
+    Math.ceil(
+      (params.chatSystemPrompt.length +
+        params.agentMessages.reduce((sum, msg) => sum + msg.content.length, 0)) /
+        3,
+    ),
+  );
+  let wireMaxPrice: WireMaxPrice | undefined;
+  let effectiveMaxOutputTokens = desiredMaxOutputTokens;
+
+  if (params.isPlatformFreeStarter) {
+    wireMaxPrice = ZERO_WIRE_MAX_PRICE;
+    effectiveMaxOutputTokens = FREE_STARTER_MAX_OUTPUT_TOKENS;
+  } else if (!params.session.user.isDemo && !params.isFreeOnly && params.meter === "MeteredInference") {
+    const quoted = quoteAndClampPaidTurn({
+      lane: params.lane,
+      systemPrompt: params.chatSystemPrompt,
+      messages: params.agentMessages,
+      desiredMaxOutputTokens,
+      minOutputTokens: 256,
+      availableCredits: params.availableCredits,
+    });
+    if (!quoted.ok) {
+      return quoted;
+    }
+    quotedInputTokens = quoted.quote.quotedInputTokens;
+    wireMaxPrice = quoted.quote.wireMaxPrice;
+    effectiveMaxOutputTokens = quoted.maxOutputTokens;
+    requiredCredits = Math.max(
+      LANE_RESERVATION_FLOOR_CREDITS[params.lane],
+      quoted.quote.maxTotalCredits,
+    );
+  }
+
+  if (params.deps.checkStorageQuota) {
+    const userMessageBytes = Buffer.byteLength(
+      JSON.stringify({
+        text: params.prompt,
+        ...(params.verifiedAttachments ? { attachments: params.verifiedAttachments } : {}),
+      }),
+      "utf8",
+    );
+    const quota = params.deps.checkStorageQuota(params.session.user.id, params.tier, userMessageBytes);
+    if (!quota.ok) {
+      return { ok: false, response: jsonResponse({ code: quota.code, error: quota.error }, quota.status) };
+    }
+  }
+
+  if (params.isPlatformFreeStarter) {
+    return {
+      ok: true,
+      holdId: null,
+      quotedInputTokens,
+      ...(wireMaxPrice ? { wireMaxPrice } : {}),
+      effectiveMaxOutputTokens,
+    };
+  }
+
+  const hold = await reserveHoldChecked({
+    billing: params.deps.billing,
+    userId: params.session.user.id,
+    workspaceId: params.workspaceId,
+    lane: params.lane,
+    ...(typeof requiredCredits === "number" ? { requiredCredits } : {}),
+    meter: params.meter,
+    ...(params.isFreeOnly ? { allowFreeOwnInference: true } : {}),
+    isDemo: params.session.user.isDemo,
+    tier: params.tier,
+  });
+  if (!hold.ok) {
+    return hold;
+  }
+  return {
+    ok: true,
+    holdId: hold.holdId,
+    quotedInputTokens,
+    ...(wireMaxPrice ? { wireMaxPrice } : {}),
+    effectiveMaxOutputTokens,
+  };
+}
+
 async function executeChatRequest(
   deps: ChatRouteDeps,
   request: Request,
@@ -1544,6 +1886,7 @@ async function executeChatRequest(
   session: ChatRouteSession,
   streamGuard: StreamGuardState,
   freeDailyLimiter: FreeDailyLimiterState,
+  freeStarterLimiter: FreeDailyLimiterState,
 ): Promise<Response> {
   const workspace = await deps.getWorkspaceForUser(session.user.id, workspaceId);
   if (!workspace) {
@@ -1566,6 +1909,7 @@ async function executeChatRequest(
     workspaceSummary,
     preferByokProvider,
     attachments: rawAttachments,
+    freeStarter,
   } = parsed.data;
 
   let verifiedAttachments: readonly ImageAttachment[] | undefined;
@@ -1608,14 +1952,16 @@ async function executeChatRequest(
     );
   }
 
-  const access = await resolveInferenceAccess(deps, session, tier, preferByokProvider);
+  const access = await resolveInferenceAccess(deps, session, tier, preferByokProvider, freeStarter);
   if (!access.ok) {
     return access.response;
   }
   const byok = access.byok;
   const isFreeOnly = Boolean(byok?.freeOnly);
+  const isPlatformFreeStarter = access.isPlatformFreeStarter === true;
+  const isFreeRoute = isFreeOnly || isPlatformFreeStarter;
 
-  if (isFreeOnly && verifiedAttachments && verifiedAttachments.length > 0) {
+  if (isFreeRoute && verifiedAttachments && verifiedAttachments.length > 0) {
     return jsonResponse(
       {
         code: "FREE_IMAGE_ATTACHMENTS_NOT_SUPPORTED",
@@ -1626,7 +1972,7 @@ async function executeChatRequest(
     );
   }
 
-  const slot = streamGuard.acquire(session.user.id, tier, isFreeOnly);
+  const slot = streamGuard.acquire(session.user.id, tier, isFreeRoute);
   if (!slot.ok) {
     return slot.response;
   }
@@ -1637,6 +1983,12 @@ async function executeChatRequest(
       if (!dailyCheck.ok) {
         slot.release();
         return dailyCheck.response;
+      }
+    } else if (isPlatformFreeStarter) {
+      const starterCheck = freeStarterLimiter.consume(session.user.id);
+      if (!starterCheck.ok) {
+        slot.release();
+        return starterCheck.response;
       }
     }
 
@@ -1658,70 +2010,26 @@ async function executeChatRequest(
     });
 
     const meter: UsageMeter = byok ? "OwnInference" : "MeteredInference";
-    const desiredMaxOutputTokens = lane === "fast" ? 2048 : 16384;
-    let requiredCredits: number | undefined;
-    let quotedInputTokens = Math.max(
-      1,
-      Math.ceil(
-        (chatSystemPrompt.length +
-          agentMessages.reduce((sum, msg) => sum + msg.content.length, 0)) /
-          3,
-      ),
-    );
-    let wireMaxPrice: WireMaxPrice | undefined;
-    let effectiveMaxOutputTokens = desiredMaxOutputTokens;
-
-    if (!session.user.isDemo && !isFreeOnly && meter === "MeteredInference") {
-      const quoted = quoteAndClampPaidTurn({
-        lane,
-        systemPrompt: chatSystemPrompt,
-        messages: agentMessages,
-        desiredMaxOutputTokens,
-        minOutputTokens: 256,
-        availableCredits: access.availableCredits,
-      });
-      if (!quoted.ok) {
-        slot.release();
-        return quoted.response;
-      }
-      quotedInputTokens = quoted.quote.quotedInputTokens;
-      wireMaxPrice = quoted.quote.wireMaxPrice;
-      effectiveMaxOutputTokens = quoted.maxOutputTokens;
-      requiredCredits = Math.max(
-        LANE_RESERVATION_FLOOR_CREDITS[lane],
-        quoted.quote.maxTotalCredits,
-      );
-    }
-
-    if (deps.checkStorageQuota) {
-      const userMessageBytes = Buffer.byteLength(
-        JSON.stringify({
-          text: prompt,
-          ...(verifiedAttachments ? { attachments: verifiedAttachments } : {}),
-        }),
-        "utf8",
-      );
-      const quota = deps.checkStorageQuota(session.user.id, tier, userMessageBytes);
-      if (!quota.ok) {
-        slot.release();
-        return jsonResponse({ code: quota.code, error: quota.error }, quota.status);
-      }
-    }
-
-    const hold = await reserveHoldChecked({
-      billing: deps.billing,
-      userId: session.user.id,
+    const prepared = await prepareChatHoldAndQuote({
+      deps,
+      session,
       workspaceId: workspace.id,
-      lane,
-      ...(typeof requiredCredits === "number" ? { requiredCredits } : {}),
-      meter,
-      ...(isFreeOnly ? { allowFreeOwnInference: true } : {}),
-      isDemo: session.user.isDemo,
       tier,
+      lane,
+      meter,
+      isFreeOnly,
+      isPlatformFreeStarter,
+      ...(typeof access.availableCredits === "number"
+        ? { availableCredits: access.availableCredits }
+        : {}),
+      chatSystemPrompt,
+      agentMessages,
+      prompt,
+      ...(verifiedAttachments ? { verifiedAttachments } : {}),
     });
-    if (!hold.ok) {
+    if (!prepared.ok) {
       slot.release();
-      return hold.response;
+      return prepared.response;
     }
 
     if (deps.appendChatMessage) {
@@ -1743,14 +2051,19 @@ async function executeChatRequest(
 
     let upstreamDispatched = false;
     const onUpstreamDispatched: UpstreamDispatchHook = async () => {
-      await markHoldDispatchedOrThrow(deps.billing, hold.holdId);
+      await markHoldDispatchedOrThrow(deps.billing, prepared.holdId);
       upstreamDispatched = true;
     };
 
-    const effectiveSignal = isFreeOnly
+    const effectiveSignal = isFreeRoute
       ? composeAbortSignal(request.signal, FREE_STREAM_TIMEOUT_MS) ?? request.signal
       : request.signal;
-    const runtimeAdapter = deps.resolveRuntimeAdapter(session, workspace, byok?.freeOnly);
+    const runtimeAdapter = deps.resolveRuntimeAdapter(
+      session,
+      workspace,
+      byok?.freeOnly,
+      isPlatformFreeStarter,
+    );
     const streamInput: PlatformStreamTurnInput = {
       userId: session.user.id,
       workspaceId: workspace.id,
@@ -1761,8 +2074,8 @@ async function executeChatRequest(
       messages: agentMessages,
       byok,
       signal: effectiveSignal,
-      maxOutputTokens: effectiveMaxOutputTokens,
-      ...(wireMaxPrice ? { wireMaxPrice } : {}),
+      maxOutputTokens: prepared.effectiveMaxOutputTokens,
+      ...(prepared.wireMaxPrice ? { wireMaxPrice: prepared.wireMaxPrice } : {}),
       onUpstreamDispatched,
     };
     const sourceStream = (
@@ -1773,11 +2086,14 @@ async function executeChatRequest(
       requestSignal: effectiveSignal,
       userId: session.user.id,
       workspaceId: workspace.id,
-      holdId: hold.holdId,
+      holdId: prepared.holdId,
       lane,
       meter,
-      quotedInputTokens,
-      worstCaseModel: resolveWorstCaseLaneModel(lane),
+      ...(isPlatformFreeStarter ? { isPlatformFreeStarter: true } : {}),
+      quotedInputTokens: prepared.quotedInputTokens,
+      worstCaseModel: isPlatformFreeStarter
+        ? FREE_OPENROUTER_MODEL
+        : resolveWorstCaseLaneModel(lane),
       wasUpstreamDispatched: () => upstreamDispatched,
       onStreamFinished: slot.release,
       sourceStream,
@@ -1796,6 +2112,12 @@ export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
   const clock = deps.now ?? (() => Date.now());
   const streamGuard = createStreamConcurrencyGuard();
   const freeDailyLimiter = createFreeDailyTurnLimiter(deps.consumeFreeDailyTurn, clock);
+  const freeStarterLimiter = createFreeStarterTurnLimiter(
+    deps.consumeFreeStarterTurn,
+    deps.freeStarterTurnsPerUser ?? DEFAULT_FREE_STARTER_TURNS_PER_USER,
+    deps.freeStarterDailyCap ?? DEFAULT_FREE_STARTER_DAILY_CAP,
+    clock,
+  );
 
   async function resolveAuth(
     request: Request,
@@ -1811,16 +2133,32 @@ export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
   }
 
   const handleChat: ChatRoutesHandler["handleChat"] = (request, workspaceId, session) =>
-    executeChatRequest(deps, request, workspaceId, session, streamGuard, freeDailyLimiter);
+    executeChatRequest(
+      deps,
+      request,
+      workspaceId,
+      session,
+      streamGuard,
+      freeDailyLimiter,
+      freeStarterLimiter,
+    );
 
   const handleRepair: ChatRoutesHandler["handleRepair"] = (request, workspaceId, session) =>
-    executeRepairRequest(deps, request, workspaceId, session, streamGuard, freeDailyLimiter);
+    executeRepairRequest(
+      deps,
+      request,
+      workspaceId,
+      session,
+      streamGuard,
+      freeDailyLimiter,
+      freeStarterLimiter,
+    );
 
   async function handleEnhance(
     request: Request,
     session: ChatRouteSession,
   ): Promise<Response> {
-    return executeEnhanceRequest(deps, request, session, freeDailyLimiter);
+    return executeEnhanceRequest(deps, request, session, freeDailyLimiter, freeStarterLimiter);
   }
 
   async function handle(

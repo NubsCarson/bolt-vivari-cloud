@@ -4,15 +4,73 @@ import type {
   ChatMessage,
   ChatShellAction,
   EnhancePromptResponse,
+  FreeStarterStatus,
+  FreeWorkspaceMode,
   ImageAttachment,
   ModelLane,
   Workspace,
   WorkspaceSnapshotSummary,
+  WorkspaceSseEvent,
 } from "@repo/contracts";
-import { ApiHttpError, type PlatformApiClient, isQuotaExceededPayload } from "../api/client.ts";
+import {
+  ApiHttpError,
+  type PlatformApiClient,
+  getApiErrorCode,
+  isQuotaExceededPayload,
+} from "../api/client.ts";
+import {
+  buildPuterAuthBridgeUrl,
+  isPuterPresetId,
+  type PuterPresetId,
+  type PuterSdkClient,
+  streamPuterRepairTurn,
+  streamPuterStudioTurn,
+} from "../lib/puter-ai.ts";
 import { buildLocalFileTree } from "../vivari/bridge.ts";
 import { formatRecentTerminalTail } from "./studio-errors.ts";
-import { DEFAULT_REPAIR, DEFAULT_SNAPSHOT_HISTORY, hasOpenRouterKey, isFreeOpenRouterAccount, type StoreKernel } from "./types.ts";
+import {
+  DEFAULT_REPAIR,
+  DEFAULT_SNAPSHOT_HISTORY,
+  getFreeStarterStatus,
+  hasFreeStarterRemaining,
+  hasOpenRouterKey,
+  isFreeOpenRouterAccount,
+  isHybridFreeModeAvailable,
+  isRealFreeTierAccount,
+  type PlatformSnapshot,
+  type StarterBlockReason,
+  type StoreKernel,
+} from "./types.ts";
+
+const PENDING_PROMPT_STORAGE_KEY = "vibecel_pending_prompt";
+
+const DEV_SERVER_CMD =
+  /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|preview)\b|\b(?:vite|next\s+dev|astro\s+dev|nuxt\s+dev)\b/i;
+
+type TurnExecutionRoute =
+  | { readonly kind: "puter"; readonly preset: PuterPresetId; readonly freeMode?: FreeWorkspaceMode }
+  | { readonly kind: "need_puter_auth"; readonly preset: PuterPresetId }
+  | { readonly kind: "server_starter" }
+  | { readonly kind: "starter_exhausted"; readonly reason: Exclude<StarterBlockReason, null> }
+  | { readonly kind: "server_byok" }
+  | { readonly kind: "legacy_openrouter_modal" }
+  | { readonly kind: "server_standard"; readonly lane?: ModelLane };
+
+function isDevServerCommand(command: string): boolean {
+  return DEV_SERVER_CMD.test(command.trim());
+}
+
+export function savePendingPrompt(prompt: string, forceStudio: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(
+      PENDING_PROMPT_STORAGE_KEY,
+      JSON.stringify({ prompt, forceStudio, savedAt: Date.now() }),
+    );
+  } catch {
+    return;
+  }
+}
 
 function recordSnapshotSummary(kernel: StoreKernel, summary: WorkspaceSnapshotSummary): void {
   const cur = kernel.getState();
@@ -31,13 +89,101 @@ function recordSnapshotSummary(kernel: StoreKernel, summary: WorkspaceSnapshotSu
   });
 }
 
-const DEV_SERVER_CMD =
-  /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|preview)\b|\b(?:vite|next\s+dev|astro\s+dev|nuxt\s+dev)\b/i;
+function applyFreeStarterPatch(
+  kernel: StoreKernel,
+  patch: Partial<FreeStarterStatus>,
+): void {
+  const snap = kernel.getState();
+  const currentStatus = getFreeStarterStatus(snap);
+  const nextStatus: FreeStarterStatus = {
+    enabled: currentStatus?.enabled ?? true,
+    dailyLimit: currentStatus?.dailyLimit ?? 3,
+    usedToday: currentStatus?.usedToday ?? 0,
+    remainingToday: currentStatus?.remainingToday ?? 0,
+    globalExhausted: currentStatus?.globalExhausted ?? false,
+    ...patch,
+  };
+  kernel.setState({
+    auth: {
+      ...snap.auth,
+      freeStarter: nextStatus,
+      billing: snap.auth.billing ? { ...snap.auth.billing, freeStarter: nextStatus } : null,
+    },
+    billing: snap.billing
+      ? {
+          ...snap.billing,
+          freeStarter: nextStatus,
+          summary: { ...snap.billing.summary, freeStarter: nextStatus },
+        }
+      : null,
+  });
+}
 
 const GOAL_COMMAND_PATTERN = /^\/goal(?:\s+([\s\S]*))?$/i;
 
-function isDevServerCommand(command: string): boolean {
-  return DEV_SERVER_CMD.test(command.trim());
+export function resolveTurnExecutionRoute(
+  state: PlatformSnapshot,
+  forceStudio: boolean,
+): TurnExecutionRoute {
+  if (isPuterPresetId(state.selectedLane)) {
+    if (state.puter.signedIn) {
+      return {
+        kind: "puter",
+        preset: state.selectedLane,
+        ...(isRealFreeTierAccount(state) ? { freeMode: "puter" as const } : {}),
+      };
+    }
+    return { kind: "need_puter_auth", preset: state.selectedLane };
+  }
+
+  if (state.auth.isDemo || !isRealFreeTierAccount(state)) {
+    const lane: ModelLane | undefined =
+      state.selectedLane === "auto" || state.selectedLane === "free_starter"
+        ? forceStudio
+          ? "frontier_code"
+          : undefined
+        : state.selectedLane;
+    return { kind: "server_standard", ...(lane ? { lane } : {}) };
+  }
+
+  if (state.selectedLane === "free_starter") {
+    if (hasFreeStarterRemaining(state)) {
+      return { kind: "server_starter" };
+    }
+    const status = getFreeStarterStatus(state);
+    return {
+      kind: "starter_exhausted",
+      reason: status?.globalExhausted ? "pool_exhausted" : "limit_reached",
+    };
+  }
+
+  if (state.puter.signedIn && state.byok.preferredProvider !== "openrouter") {
+    return { kind: "puter", preset: "puter_auto", freeMode: "puter" };
+  }
+
+  if (hasOpenRouterKey(state)) {
+    return { kind: "server_byok" };
+  }
+
+  if (hasFreeStarterRemaining(state)) {
+    return { kind: "server_starter" };
+  }
+
+  if (isHybridFreeModeAvailable(state)) {
+    const status = getFreeStarterStatus(state);
+    const reason: Exclude<StarterBlockReason, null> = status?.globalExhausted
+      ? "pool_exhausted"
+      : status?.enabled === false
+        ? "disabled"
+        : "limit_reached";
+    return { kind: "starter_exhausted", reason };
+  }
+
+  if (isFreeOpenRouterAccount(state)) {
+    return { kind: "legacy_openrouter_modal" };
+  }
+
+  return { kind: "server_standard" };
 }
 
 async function ensureWorkspaceForPrompt(
@@ -45,6 +191,7 @@ async function ensureWorkspaceForPrompt(
   kernel: StoreKernel,
   prompt: string,
   forceStudio: boolean,
+  freeMode?: FreeWorkspaceMode,
 ): Promise<Workspace> {
   const { activeWorkspace, route, workspaces } = kernel.getState();
   if (route.kind === "studio") {
@@ -56,6 +203,8 @@ async function ensureWorkspaceForPrompt(
     title: prompt.slice(0, 60),
     mode: forceStudio ? "studio" : "chat",
     seedPrompt: prompt,
+    ...(freeMode ? { freeMode } : {}),
+    ...(freeMode === "starter" ? { freeStarter: true } : {}),
   });
   kernel.setState({
     workspaces: [workspace, ...workspaces.filter((w) => w.id !== workspace.id)],
@@ -70,11 +219,189 @@ async function ensureWorkspaceForPrompt(
   return workspace;
 }
 
+async function refreshStarterQuotaSilently(api: PlatformApiClient, kernel: StoreKernel): Promise<void> {
+  try {
+    const auth = await api.getAuthMe();
+    const nextStarter = auth.freeStarter ?? auth.billing?.freeStarter ?? null;
+    if (nextStarter) {
+      applyFreeStarterPatch(kernel, nextStarter);
+    }
+  } catch {
+    return;
+  }
+}
+
+function handleTurnError(
+  err: unknown,
+  kernel: StoreKernel,
+  prompt: string,
+  forceStudio: boolean,
+): void {
+  const readyView = kernel.getState().route.kind === "studio" ? "STUDIO_READY" : kernel.getState().viewState;
+  if (err instanceof ApiHttpError) {
+    const code = getApiErrorCode(err.payload);
+    if (
+      code === "FREE_STARTER_LIMIT_REACHED" ||
+      code === "FREE_STARTER_POOL_EXHAUSTED" ||
+      code === "FREE_STARTER_DISABLED"
+    ) {
+      savePendingPrompt(prompt, forceStudio);
+      const reason: Exclude<StarterBlockReason, null> =
+        code === "FREE_STARTER_POOL_EXHAUSTED"
+          ? "pool_exhausted"
+          : code === "FREE_STARTER_DISABLED"
+            ? "disabled"
+            : "limit_reached";
+      applyFreeStarterPatch(kernel, {
+        ...(code === "FREE_STARTER_LIMIT_REACHED" ? { remainingToday: 0 } : {}),
+        ...(code === "FREE_STARTER_POOL_EXHAUSTED" ? { globalExhausted: true } : {}),
+        ...(code === "FREE_STARTER_DISABLED" ? { enabled: false, remainingToday: 0 } : {}),
+      });
+      kernel.setState({
+        busyChat: false,
+        streamingDraft: null,
+        starterNotice: reason,
+        urgentAlert: null,
+        viewState: readyView,
+      });
+      return;
+    }
+    if (code === "FREE_IMAGE_ATTACHMENTS_NOT_SUPPORTED") {
+      kernel.setState({
+        busyChat: false,
+        streamingDraft: null,
+        urgentAlert: "Image attachments require Pro ($20/mo) or a connected BYOK key. Free Starter is text & code only.",
+        viewState: readyView,
+      });
+      return;
+    }
+    if (err.status === 402) {
+      if (isQuotaExceededPayload(err.payload)) {
+        kernel.setState({
+          busyChat: false,
+          streamingDraft: null,
+          quotaBlocked: err.payload,
+          openModal: "billing",
+          urgentAlert: err.payload.message,
+          viewState: readyView,
+        });
+        return;
+      }
+      kernel.setState({
+        busyChat: false,
+        streamingDraft: null,
+        openModal: "billing",
+        urgentAlert: err.message,
+        viewState: readyView,
+      });
+      return;
+    }
+  }
+  kernel.setState({
+    busyChat: false,
+    streamingDraft: null,
+    urgentAlert: err instanceof Error ? err.message : "Streaming request failed.",
+    viewState: readyView,
+  });
+}
+
+async function consumeChatEvents(
+  events: AsyncIterable<WorkspaceSseEvent>,
+  workspaceId: string,
+  usedLane: ModelLane | null,
+  abortSignal: AbortSignal,
+  kernel: StoreKernel,
+): Promise<{
+  readonly draftText: string;
+  readonly fileOps: readonly ChatFileAction[];
+  readonly shellOps: readonly ChatShellAction[];
+  readonly usedModel: string | null;
+  readonly creditsCharged: number;
+  readonly receivedSnapshotEvent: boolean;
+}> {
+  let draftText = "";
+  const fileOps: ChatFileAction[] = [];
+  const shellOps: ChatShellAction[] = [];
+  let usedModel: string | null = null;
+  let creditsCharged = 0;
+  let receivedSnapshotEvent = false;
+
+  for await (const event of events) {
+    if (event.type === "token") {
+      draftText += event.delta;
+      kernel.setState({
+        streamingDraft: { text: draftText, fileOps: [...fileOps], shellOps: [...shellOps], modelId: usedModel, lane: usedLane },
+      });
+    } else if (event.type === "intent_upgrade" && event.mode === "build_app") {
+      if (kernel.getState().route.kind !== "studio") {
+        kernel.transitionToStudio(workspaceId, "STUDIO_BUILDING");
+        await kernel.ensureStudioController();
+      }
+    } else if (event.type === "file_op") {
+      if (kernel.getState().route.kind !== "studio") {
+        kernel.transitionToStudio(workspaceId, "STUDIO_BUILDING");
+      }
+      const op: ChatFileAction = { op: event.op, path: event.path, content: event.content };
+      fileOps.push(op);
+      const controller = await kernel.ensureStudioController();
+      await controller.applyFileOps([op]);
+      const nextSnap = await controller.exportSnapshot();
+      kernel.setState({
+        files: nextSnap.files,
+        fileTree: buildLocalFileTree(nextSnap.files),
+        selectedFilePath: op.op === "delete" ? kernel.getState().selectedFilePath : op.path,
+        streamingDraft: { text: draftText, fileOps: [...fileOps], shellOps: [...shellOps], modelId: usedModel, lane: usedLane },
+      });
+    } else if (event.type === "shell_op") {
+      const shell: ChatShellAction = { command: event.command, cwd: event.cwd };
+      shellOps.push(shell);
+      const controller = await kernel.ensureStudioController();
+      const isDevServer = isDevServerCommand(event.command);
+      await controller.runShell(event.command, {
+        cwd: event.cwd,
+        waitForServerReady: isDevServer,
+        signal: abortSignal,
+      });
+      kernel.setState({
+        streamingDraft: { text: draftText, fileOps: [...fileOps], shellOps: [...shellOps], modelId: usedModel, lane: usedLane },
+      });
+    } else if (event.type === "usage") {
+      usedModel = event.model;
+    } else if (event.type === "snapshot_saved") {
+      receivedSnapshotEvent = true;
+      recordSnapshotSummary(kernel, event.snapshot);
+    } else if (event.type === "credits_updated") {
+      creditsCharged = event.creditsCharged;
+      const snap = kernel.getState();
+      const nextFreeStarter = event.summary.freeStarter ?? snap.auth.freeStarter;
+      kernel.setState({
+        auth: {
+          ...snap.auth,
+          billing: event.summary,
+          ...(nextFreeStarter ? { freeStarter: nextFreeStarter } : {}),
+        },
+        billing: snap.billing
+          ? {
+              ...snap.billing,
+              summary: event.summary,
+              ...(nextFreeStarter ? { freeStarter: nextFreeStarter } : {}),
+            }
+          : null,
+      });
+    } else if (event.type === "error") {
+      kernel.setState({ urgentAlert: event.message });
+    }
+  }
+
+  return { draftText, fileOps, shellOps, usedModel, creditsCharged, receivedSnapshotEvent };
+}
+
 async function runAutoRepair(
   api: PlatformApiClient,
   kernel: StoreKernel,
   errorTrace: string,
-  explicitAttempt?: number,
+  explicitAttempt: number | undefined,
+  puterSdk: PuterSdkClient | undefined,
 ): Promise<void> {
   const current = kernel.getState();
   const workspace = current.activeWorkspace;
@@ -112,13 +439,28 @@ async function runAutoRepair(
     const snapshotPayload = await controller.exportSnapshot();
     let diagnosis = "";
 
-    for await (const event of api.streamRepair(workspace.id, {
-      errorTrace: enrichedErrorTrace,
-      relevantFiles: snapshotPayload.files,
-      attempt,
-      previewUrl: kernel.getState().activePreviewUrl ?? undefined,
-      preferByokProvider: kernel.getState().byok.preferredProvider ?? undefined,
-    })) {
+    const route = resolveTurnExecutionRoute(kernel.getState(), true);
+    const eventStream: AsyncIterable<WorkspaceSseEvent> =
+      route.kind === "puter"
+        ? streamPuterRepairTurn({
+            workspaceId: workspace.id,
+            errorTrace: enrichedErrorTrace,
+            attempt,
+            relevantFiles: snapshotPayload.files,
+            previewUrl: kernel.getState().activePreviewUrl ?? undefined,
+            preset: route.preset,
+            sdk: puterSdk,
+          })
+        : api.streamRepair(workspace.id, {
+            errorTrace: enrichedErrorTrace,
+            relevantFiles: snapshotPayload.files,
+            attempt,
+            previewUrl: kernel.getState().activePreviewUrl ?? undefined,
+            preferByokProvider: kernel.getState().byok.preferredProvider ?? undefined,
+            ...(route.kind === "server_starter" ? { freeStarter: true } : {}),
+          });
+
+    for await (const event of eventStream) {
       if (event.type === "repair_plan") {
         diagnosis = event.diagnosis;
         kernel.setState({
@@ -182,20 +524,6 @@ async function runAutoRepair(
   }
 }
 
-const PENDING_PROMPT_STORAGE_KEY = "vibecel_pending_prompt";
-
-function savePendingPrompt(prompt: string, forceStudio: boolean): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.sessionStorage.setItem(
-      PENDING_PROMPT_STORAGE_KEY,
-      JSON.stringify({ prompt, forceStudio, savedAt: Date.now() }),
-    );
-  } catch {
-    return;
-  }
-}
-
 async function runPromptTurn(
   api: PlatformApiClient,
   kernel: StoreKernel,
@@ -203,6 +531,8 @@ async function runPromptTurn(
   forceStudio: boolean,
   attachments: readonly ImageAttachment[] | undefined,
   setAbort: (abort: AbortController | null) => void,
+  puterSdk: PuterSdkClient | undefined,
+  navigate: (path: string) => void,
   onGoalCommand?: (goalText: string) => Promise<void>,
 ): Promise<void> {
   const prompt = rawPrompt.trim();
@@ -224,18 +554,50 @@ async function runPromptTurn(
       }
       await kernel.startDemoMode();
     }
-    if (!kernel.getState().auth.authenticated) {
-      return;
-    }
+    if (!kernel.getState().auth.authenticated) return;
 
     const current = kernel.getState();
-    if (isFreeOpenRouterAccount(current) && !hasOpenRouterKey(current)) {
+    const route = resolveTurnExecutionRoute(current, forceStudio);
+
+    if (route.kind === "legacy_openrouter_modal") {
       savePendingPrompt(prompt, forceStudio);
       kernel.setState({ openModal: "billing" });
       return;
     }
 
-    const workspace = await ensureWorkspaceForPrompt(api, kernel, prompt, forceStudio);
+    if (route.kind === "starter_exhausted") {
+      savePendingPrompt(prompt, forceStudio);
+      kernel.setState({ starterNotice: route.reason, urgentAlert: null });
+      return;
+    }
+
+    if (route.kind === "need_puter_auth") {
+      savePendingPrompt(prompt, forceStudio);
+      const returnPath =
+        typeof window !== "undefined"
+          ? `${window.location.pathname}${window.location.search}`
+          : "/";
+      navigate(buildPuterAuthBridgeUrl(returnPath));
+      return;
+    }
+
+    if (route.kind === "server_starter" && safeAttachments && safeAttachments.length > 0) {
+      kernel.setState({
+        urgentAlert:
+          "Image attachments require Pro ($20/mo) or a connected BYOK key. Remove the image to use Free Starter.",
+      });
+      return;
+    }
+
+    const freeMode: FreeWorkspaceMode | undefined =
+      route.kind === "puter"
+        ? route.freeMode
+        : route.kind === "server_starter"
+          ? "starter"
+          : undefined;
+
+    const workspace = await ensureWorkspaceForPrompt(api, kernel, prompt, forceStudio, freeMode);
+    const priorMessages = kernel.getState().messages;
     const userMessage: ChatMessage = {
       id: `local-user-${Date.now()}`,
       workspaceId: workspace.id,
@@ -255,118 +617,90 @@ async function runPromptTurn(
 
     const abort = new AbortController();
     setAbort(abort);
-    let draftText = "";
-    const fileOps: ChatFileAction[] = [];
-    const shellOps: ChatShellAction[] = [];
-    let usedModel: string | null = null;
-    let creditsCharged = 0;
-    let receivedSnapshotEvent = false;
-    const selectedLane = kernel.getState().selectedLane;
-    const usedLane: ModelLane | null = selectedLane === "auto" ? null : selectedLane;
+    const usedLane: ModelLane | null =
+      route.kind === "puter"
+        ? route.preset === "puter_fast"
+          ? "fast"
+          : "frontier_code"
+        : route.kind === "server_standard"
+          ? (route.lane ?? null)
+          : null;
 
     kernel.setState({
       busyChat: true,
       urgentAlert: null,
       quotaBlocked: null,
-      messages: [...kernel.getState().messages, userMessage],
+      starterNotice: null,
+      messages: [...priorMessages, userMessage],
       streamingDraft: { text: "", fileOps: [], shellOps: [], modelId: null, lane: usedLane },
       viewState: kernel.getState().route.kind === "studio" ? "STUDIO_BUILDING" : kernel.getState().viewState,
       announcement: "Generating response.",
     });
 
-    const resolvedLane: ModelLane | undefined =
-      selectedLane === "auto" ? (forceStudio ? "frontier_code" : undefined) : selectedLane;
+    const targetMode = kernel.getState().route.kind === "studio" || forceStudio ? "studio" : "chat";
+    const workspaceSummary = {
+      files: Object.keys(kernel.getState().files),
+      supabaseBound: kernel.getState().cloud.activeDbBinding !== null,
+      vibeCloudBackendBound: Boolean(
+        kernel.getState().cloud.vibecloud.backend ||
+          kernel.getState().cloud.vibecloud.backendOverview?.provisioned ||
+          kernel.getState().envVars.VIBECLOUD_APP_KEY,
+      ),
+    };
 
-    for await (const event of api.streamChat(
+    const eventStream: AsyncIterable<WorkspaceSseEvent> =
+      route.kind === "puter"
+        ? streamPuterStudioTurn({
+            prompt,
+            preset: route.preset,
+            mode: targetMode,
+            history: priorMessages,
+            personalContext: kernel.getState().context.profile?.profile ?? null,
+            workspaceSummary,
+            existingFiles: kernel.getState().files,
+            signal: abort.signal,
+            sdk: puterSdk,
+          })
+        : api.streamChat(
+            workspace.id,
+            {
+              prompt,
+              ...(route.kind === "server_standard" && route.lane ? { lane: route.lane } : {}),
+              mode: targetMode,
+              workspaceSummary,
+              preferByokProvider:
+                route.kind === "server_byok"
+                  ? "openrouter"
+                  : (kernel.getState().byok.preferredProvider ?? undefined),
+              ...(route.kind === "server_starter" ? { freeStarter: true } : {}),
+              ...(safeAttachments ? { attachments: safeAttachments } : {}),
+            },
+            abort.signal,
+          );
+
+    const outcome = await consumeChatEvents(
+      eventStream,
       workspace.id,
-      {
-        prompt,
-        lane: resolvedLane,
-        mode: kernel.getState().route.kind === "studio" || forceStudio ? "studio" : "chat",
-        workspaceSummary: {
-          files: Object.keys(kernel.getState().files),
-          supabaseBound: kernel.getState().cloud.activeDbBinding !== null,
-          vibeCloudBackendBound: Boolean(
-            kernel.getState().cloud.vibecloud.backend ||
-              kernel.getState().cloud.vibecloud.backendOverview?.provisioned ||
-              kernel.getState().envVars.VIBECLOUD_APP_KEY,
-          ),
-        },
-        preferByokProvider: kernel.getState().byok.preferredProvider ?? undefined,
-        ...(safeAttachments ? { attachments: safeAttachments } : {}),
-      },
+      usedLane,
       abort.signal,
-    )) {
-      if (event.type === "token") {
-        draftText += event.delta;
-        kernel.setState({
-          streamingDraft: { text: draftText, fileOps: [...fileOps], shellOps: [...shellOps], modelId: usedModel, lane: usedLane },
-        });
-      } else if (event.type === "intent_upgrade" && event.mode === "build_app") {
-        if (kernel.getState().route.kind !== "studio") {
-          kernel.transitionToStudio(workspace.id, "STUDIO_BUILDING");
-          await kernel.ensureStudioController();
-        }
-      } else if (event.type === "file_op") {
-        if (kernel.getState().route.kind !== "studio") {
-          kernel.transitionToStudio(workspace.id, "STUDIO_BUILDING");
-        }
-        const op: ChatFileAction = { op: event.op, path: event.path, content: event.content };
-        fileOps.push(op);
-        const controller = await kernel.ensureStudioController();
-        await controller.applyFileOps([op]);
-        const nextSnap = await controller.exportSnapshot();
-        kernel.setState({
-          files: nextSnap.files,
-          fileTree: buildLocalFileTree(nextSnap.files),
-          selectedFilePath: op.op === "delete" ? kernel.getState().selectedFilePath : op.path,
-          streamingDraft: { text: draftText, fileOps: [...fileOps], shellOps: [...shellOps], modelId: usedModel, lane: usedLane },
-        });
-      } else if (event.type === "shell_op") {
-        const shell: ChatShellAction = { command: event.command, cwd: event.cwd };
-        shellOps.push(shell);
-        const controller = await kernel.ensureStudioController();
-        const isDevServer = isDevServerCommand(event.command);
-        await controller.runShell(event.command, {
-          cwd: event.cwd,
-          waitForServerReady: isDevServer,
-          signal: abort.signal,
-        });
-        kernel.setState({
-          streamingDraft: { text: draftText, fileOps: [...fileOps], shellOps: [...shellOps], modelId: usedModel, lane: usedLane },
-        });
-      } else if (event.type === "usage") {
-        usedModel = event.model;
-      } else if (event.type === "snapshot_saved") {
-        receivedSnapshotEvent = true;
-        recordSnapshotSummary(kernel, event.snapshot);
-      } else if (event.type === "credits_updated") {
-        creditsCharged = event.creditsCharged;
-        const snap = kernel.getState();
-        kernel.setState({
-          auth: { ...snap.auth, billing: event.summary },
-          billing: snap.billing ? { ...snap.billing, summary: event.summary } : null,
-        });
-      } else if (event.type === "error") {
-        kernel.setState({ urgentAlert: event.message });
-      }
-    }
+      kernel,
+    );
 
     const assistantMessage: ChatMessage = {
       id: `local-assistant-${Date.now()}`,
       workspaceId: workspace.id,
       role: "assistant",
       content: {
-        text: draftText,
-        fileOps: fileOps.length > 0 ? fileOps : undefined,
-        shellOps: shellOps.length > 0 ? shellOps : undefined,
+        text: outcome.draftText,
+        fileOps: outcome.fileOps.length > 0 ? outcome.fileOps : undefined,
+        shellOps: outcome.shellOps.length > 0 ? outcome.shellOps : undefined,
       },
-      modelId: usedModel,
+      modelId: outcome.usedModel,
       lane: usedLane,
       inputTokens: 0,
       outputTokens: 0,
       costMicroUsd: 0,
-      creditsCharged,
+      creditsCharged: outcome.creditsCharged,
       createdAt: Date.now(),
     };
 
@@ -376,15 +710,44 @@ async function runPromptTurn(
       messages: [...kernel.getState().messages, assistantMessage],
       viewState: kernel.getState().route.kind === "studio" ? "STUDIO_READY" : kernel.getState().viewState,
       announcement:
-        fileOps.length > 0 ? `Updated ${fileOps.length} files and preview is ready.` : "Response completed.",
+        outcome.fileOps.length > 0
+          ? `Updated ${outcome.fileOps.length} files and preview is ready.`
+          : "Response completed.",
     });
 
+    if (route.kind === "puter" && api.syncWorkspaceMessages) {
+      await api
+        .syncWorkspaceMessages(workspace.id, {
+          userContent: prompt,
+          assistantContent: outcome.draftText,
+          modelLabel: outcome.usedModel ?? `puter:${route.preset}`,
+          ...(outcome.fileOps.length > 0 || outcome.shellOps.length > 0
+            ? {
+                actions: {
+                  ...(outcome.fileOps.length > 0 ? { fileOps: outcome.fileOps } : {}),
+                  ...(outcome.shellOps.length > 0 ? { shellOps: outcome.shellOps } : {}),
+                },
+              }
+            : {}),
+          mode: kernel.getState().route.kind === "studio" || forceStudio ? "studio" : "chat",
+        })
+        .catch(() => undefined);
+    }
+
+    if (route.kind === "server_starter") {
+      void refreshStarterQuotaSilently(api, kernel);
+    }
+
     const controller = kernel.getStudioController();
-    if (fileOps.length > 0 && controller) {
-      if (!receivedSnapshotEvent) {
+    if (outcome.fileOps.length > 0 && controller) {
+      if (!outcome.receivedSnapshotEvent) {
         const snapshotPayload = await controller.exportSnapshot();
         void api
-          .saveSnapshot(workspace.id, snapshotPayload)
+          .saveSnapshot(workspace.id, {
+            ...snapshotPayload,
+            ...(freeMode ? { freeMode } : {}),
+            ...(freeMode === "starter" ? { freeStarter: true } : {}),
+          })
           .then(async () => {
             if (api.listSnapshots) {
               const list = await api.listSnapshots(workspace.id);
@@ -400,37 +763,11 @@ async function runPromptTurn(
       }
       const check = await controller.checkPreview();
       if (!check.passed && check.errors.length > 0) {
-        void runAutoRepair(api, kernel, check.errors.join("\n"), 1);
+        void runAutoRepair(api, kernel, check.errors.join("\n"), 1, puterSdk);
       }
     }
   } catch (err) {
-    if (err instanceof ApiHttpError && err.status === 402) {
-      if (isQuotaExceededPayload(err.payload)) {
-        kernel.setState({
-          busyChat: false,
-          streamingDraft: null,
-          quotaBlocked: err.payload,
-          openModal: "billing",
-          urgentAlert: err.payload.message,
-          viewState: kernel.getState().route.kind === "studio" ? "STUDIO_READY" : kernel.getState().viewState,
-        });
-        return;
-      }
-      kernel.setState({
-        busyChat: false,
-        streamingDraft: null,
-        openModal: "billing",
-        urgentAlert: err.message,
-        viewState: kernel.getState().route.kind === "studio" ? "STUDIO_READY" : kernel.getState().viewState,
-      });
-      return;
-    }
-    kernel.setState({
-      busyChat: false,
-      streamingDraft: null,
-      urgentAlert: err instanceof Error ? err.message : "Streaming request failed.",
-      viewState: kernel.getState().route.kind === "studio" ? "STUDIO_READY" : kernel.getState().viewState,
-    });
+    handleTurnError(err, kernel, prompt, forceStudio);
   } finally {
     setAbort(null);
   }
@@ -439,21 +776,43 @@ async function runPromptTurn(
 export function createChatAndRepairActions(
   api: PlatformApiClient,
   kernel: StoreKernel,
-  onGoalCommand?: (goalText: string) => Promise<void>,
+  options?: {
+    readonly puterSdk?: PuterSdkClient;
+    readonly navigate?: (path: string) => void;
+    readonly onGoalCommand?: (goalText: string) => Promise<void>;
+  },
 ) {
   let activeAbort: AbortController | null = null;
   const setAbort = (next: AbortController | null) => {
     activeAbort = next;
   };
+  const navigate =
+    options?.navigate ??
+    ((path: string) => {
+      if (typeof window !== "undefined") {
+        window.location.assign(path);
+      }
+    });
 
   const triggerRepair = (errorTrace: string, explicitAttempt?: number) =>
-    runAutoRepair(api, kernel, errorTrace, explicitAttempt);
+    runAutoRepair(api, kernel, errorTrace, explicitAttempt, options?.puterSdk);
 
   const sendPrompt = (
     rawPrompt: string,
     forceStudio = false,
     attachments?: readonly ImageAttachment[],
-  ) => runPromptTurn(api, kernel, rawPrompt, forceStudio, attachments, setAbort, onGoalCommand);
+  ) =>
+    runPromptTurn(
+      api,
+      kernel,
+      rawPrompt,
+      forceStudio,
+      attachments,
+      setAbort,
+      options?.puterSdk,
+      navigate,
+      options?.onGoalCommand,
+    );
 
   const enhancePrompt = async (rawPrompt: string): Promise<EnhancePromptResponse | null> => {
     const clean = rawPrompt.trim();
@@ -473,14 +832,20 @@ export function createChatAndRepairActions(
         return null;
       }
       const current = kernel.getState();
-      if (isFreeOpenRouterAccount(current) && !hasOpenRouterKey(current)) {
+      const route = resolveTurnExecutionRoute(current, false);
+      if (route.kind === "legacy_openrouter_modal") {
         kernel.setState({ busyEnhance: false, openModal: "billing" });
+        return null;
+      }
+      if (route.kind === "starter_exhausted") {
+        kernel.setState({ busyEnhance: false, starterNotice: route.reason });
         return null;
       }
 
       const result = await api.enhancePrompt({
         prompt: clean,
         workspaceId: kernel.getState().activeWorkspace?.id,
+        ...(route.kind === "server_starter" ? { freeStarter: true } : {}),
       });
       kernel.setState({ busyEnhance: false, announcement: "Prompt enhanced." });
       return result;
@@ -504,11 +869,30 @@ export function createChatAndRepairActions(
         await kernel.startDemoMode();
       }
       if (!kernel.getState().auth.authenticated) return;
+      const route = resolveTurnExecutionRoute(kernel.getState(), true);
+      if (route.kind === "legacy_openrouter_modal") {
+        savePendingPrompt(suggestion.seedPrompt, true);
+        kernel.setState({ openModal: "billing" });
+        return;
+      }
+      if (route.kind === "starter_exhausted") {
+        savePendingPrompt(suggestion.seedPrompt, true);
+        kernel.setState({ starterNotice: route.reason });
+        return;
+      }
+      const freeMode: FreeWorkspaceMode | undefined =
+        route.kind === "puter"
+          ? route.freeMode
+          : route.kind === "server_starter"
+            ? "starter"
+            : undefined;
       const workspace = await api.createWorkspace({
         title: suggestion.title,
         mode: "studio",
         suggestionId: suggestion.id,
         seedPrompt: suggestion.seedPrompt,
+        ...(freeMode ? { freeMode } : {}),
+        ...(freeMode === "starter" ? { freeStarter: true } : {}),
       });
       const current = kernel.getState();
       kernel.setState({

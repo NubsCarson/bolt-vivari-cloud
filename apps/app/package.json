@@ -12,6 +12,7 @@
     "test:deploy": "ALCHEMY_FAST_DISTILLED=1 vitest run -c deploy/vitest.config.ts"
   },
   "dependencies": {
+    "@heyputer/puter.js": "^2.6.5",
     "@repo/contracts": "workspace:*",
     "@repo/design-system": "workspace:*",
     "@repo/ui": "workspace:*",

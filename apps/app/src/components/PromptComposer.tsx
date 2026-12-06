@@ -5,13 +5,19 @@ import {
   MAX_CHAT_IMAGE_ATTACHMENTS,
   MAX_IMAGE_ATTACHMENT_BYTES,
   type EnhancePromptResponse,
+  type FreeStarterStatus,
   type ImageAttachment,
   type ImageAttachmentMediaType,
   type SubscriptionTier,
   type VivariSelectedElement,
 } from "@repo/contracts";
-import { Button, Input, Popover, Spinner, Textarea } from "@repo/ui";
-import type { LaneSelection } from "../state/platform-store.ts";
+import { Button, Input, Popover, Separator, Spinner, Textarea } from "@repo/ui";
+import {
+  getPuterPreset,
+  isPuterPresetId,
+  PUTER_MODEL_PRESETS,
+} from "../lib/puter-ai.ts";
+import type { LaneSelection, PuterAuthState } from "../state/platform-store.ts";
 
 export interface PromptComposerProps {
   readonly lane: LaneSelection;
@@ -21,6 +27,11 @@ export interface PromptComposerProps {
   readonly busyEnhance?: boolean;
   readonly placeholder: string;
   readonly compact?: boolean;
+  readonly freeStarter?: FreeStarterStatus | null;
+  readonly puter?: PuterAuthState;
+  readonly hybridFreeEnabled?: boolean;
+  readonly usingFreeStarter?: boolean;
+  readonly onConnectPuter?: () => void;
   readonly selectedElement?: VivariSelectedElement | null;
   readonly onClearSelectedElement?: () => void;
   readonly onLaneChange: (lane: LaneSelection) => void;
@@ -40,7 +51,29 @@ const LANE_OPTIONS: ReadonlyArray<{
   { value: "reasoning", label: "Reasoning", detail: "Extended thinking (Scale)" },
 ];
 
-function laneDisplayName(lane: LaneSelection): string {
+function laneDisplayName(
+  lane: LaneSelection,
+  tier: SubscriptionTier,
+  freeStarter: FreeStarterStatus | null | undefined,
+  puter: PuterAuthState | undefined,
+  usingFreeStarter: boolean,
+): string {
+  if (lane === "free_starter") {
+    return freeStarter
+      ? `Free Starter (${freeStarter.remainingToday}/${freeStarter.dailyLimit})`
+      : "Free Starter";
+  }
+  if (isPuterPresetId(lane)) {
+    return getPuterPreset(lane).shortLabel;
+  }
+  if (lane === "auto") {
+    if (tier === "free" && puter?.signedIn) {
+      return "Puter Auto";
+    }
+    if (usingFreeStarter && freeStarter) {
+      return `Free Starter (${freeStarter.remainingToday}/${freeStarter.dailyLimit})`;
+    }
+  }
   return LANE_OPTIONS.find((item) => item.value === lane)?.label ?? "Auto";
 }
 
@@ -99,30 +132,128 @@ function AttachmentStrip({
 
 function LanePickerPopover({
   lane,
+  tier,
   canUseReasoning,
+  freeStarter,
+  puter,
+  hybridFreeEnabled,
+  usingFreeStarter,
+  onConnectPuter,
   onLaneChange,
 }: {
   readonly lane: LaneSelection;
+  readonly tier: SubscriptionTier;
   readonly canUseReasoning: boolean;
+  readonly freeStarter?: FreeStarterStatus | null;
+  readonly puter?: PuterAuthState;
+  readonly hybridFreeEnabled: boolean;
+  readonly usingFreeStarter: boolean;
+  readonly onConnectPuter?: () => void;
   readonly onLaneChange: (lane: LaneSelection) => void;
 }) {
+  const showFreeSection = Boolean(hybridFreeEnabled || puter?.signedIn || freeStarter?.enabled);
+  const starterAvailable = Boolean(
+    freeStarter?.enabled && !freeStarter.globalExhausted && freeStarter.remainingToday > 0,
+  );
+  const triggerText = laneDisplayName(lane, tier, freeStarter, puter, usingFreeStarter);
+
   return (
     <Popover
       triggerLabel="Select model lane"
-      triggerClassName="h-8 rounded-lg border-transparent bg-transparent px-2 text-xs font-normal text-muted-foreground hover:bg-accent hover:text-foreground"
-      contentClassName="w-56 p-1.5"
+      triggerClassName="h-8 max-w-44 rounded-lg border-transparent bg-transparent px-2 text-xs font-normal text-muted-foreground hover:bg-accent hover:text-foreground"
+      contentClassName="w-64 p-1.5"
       trigger={
         <>
-          <span>{laneDisplayName(lane)}</span>
-          <ChevronDown className="size-3 opacity-70" aria-hidden="true" />
+          <span className="truncate">{triggerText}</span>
+          <ChevronDown className="size-3 shrink-0 opacity-70" aria-hidden="true" />
         </>
       }
     >
       {(close) => (
         <div className="flex flex-col gap-0.5">
+          {showFreeSection && (
+            <>
+              <span className="px-2.5 pt-1 pb-0.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+                Free AI ($0)
+              </span>
+              {freeStarter?.enabled && (
+                <button
+                  type="button"
+                  disabled={!starterAvailable}
+                  onClick={() => {
+                    onLaneChange("free_starter");
+                    close();
+                  }}
+                  className={`flex flex-col rounded-md px-2.5 py-1.5 text-left text-xs transition-colors ${
+                    lane === "free_starter" || (lane === "auto" && usingFreeStarter)
+                      ? "bg-accent text-foreground"
+                      : "text-foreground hover:bg-accent/60"
+                  } disabled:cursor-not-allowed disabled:opacity-45`}
+                >
+                  <span className="font-medium">
+                    Free Starter ({freeStarter.remainingToday}/{freeStarter.dailyLimit} left today)
+                  </span>
+                  <span className="text-muted-foreground">
+                    {freeStarter.globalExhausted
+                      ? "Daily shared pool reached"
+                      : starterAvailable
+                        ? "Instant text & code · Zero popups"
+                        : "Daily starter turns used"}
+                  </span>
+                </button>
+              )}
+
+              {PUTER_MODEL_PRESETS.map((preset) => {
+                const active =
+                  lane === preset.id ||
+                  (lane === "auto" && tier === "free" && puter?.signedIn && preset.id === "puter_auto");
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => {
+                      onLaneChange(preset.id);
+                      close();
+                    }}
+                    className={`flex flex-col rounded-md px-2.5 py-1.5 text-left text-xs transition-colors ${
+                      active ? "bg-accent text-foreground" : "text-foreground hover:bg-accent/60"
+                    }`}
+                  >
+                    <span className="font-medium">{preset.label}</span>
+                    <span className="text-muted-foreground">
+                      {puter?.signedIn
+                        ? preset.description
+                        : "Connect free Puter account · Unlimited"}
+                    </span>
+                  </button>
+                );
+              })}
+
+              {!puter?.signedIn && onConnectPuter && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    close();
+                    onConnectPuter();
+                  }}
+                  className="mt-0.5 rounded-md border border-border/80 bg-background/70 px-2.5 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-accent"
+                >
+                  Connect Puter account (Free) →
+                </button>
+              )}
+
+              <Separator className="my-1" />
+              <span className="px-2.5 pt-0.5 pb-0.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+                Cloud Plans (Pro / Scale)
+              </span>
+            </>
+          )}
+
           {LANE_OPTIONS.map((opt) => {
             const locked = opt.value === "reasoning" && !canUseReasoning;
-            const active = lane === opt.value;
+            const active =
+              lane === opt.value &&
+              !(opt.value === "auto" && (usingFreeStarter || (tier === "free" && puter?.signedIn)));
             return (
               <button
                 key={opt.value}
@@ -147,6 +278,39 @@ function LanePickerPopover({
   );
 }
 
+function SelectedElementChip({
+  selectedElement,
+  onClear,
+}: {
+  readonly selectedElement: VivariSelectedElement | null;
+  readonly onClear?: () => void;
+}) {
+  if (!selectedElement) return null;
+  return (
+    <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/50 px-2.5 py-1.5 text-xs">
+      <span className="inline-flex min-w-0 items-center gap-1.5 text-foreground">
+        <Crosshair className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <span className="font-mono font-medium">Target: &lt;{selectedElement.tagName}&gt;</span>
+        {selectedElement.textSnippet.trim() && (
+          <span className="truncate text-muted-foreground">
+            &ldquo;{selectedElement.textSnippet.trim().slice(0, 48)}&rdquo;
+          </span>
+        )}
+      </span>
+      {onClear && (
+        <button
+          type="button"
+          aria-label="Clear selected element"
+          onClick={onClear}
+          className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+        >
+          <X className="size-3" aria-hidden="true" />
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function PromptComposer({
   lane,
   tier,
@@ -155,6 +319,11 @@ export function PromptComposer({
   busyEnhance = false,
   placeholder,
   compact = false,
+  freeStarter = null,
+  puter,
+  hybridFreeEnabled = false,
+  usingFreeStarter = false,
+  onConnectPuter,
   selectedElement = null,
   onClearSelectedElement,
   onLaneChange,
@@ -172,6 +341,10 @@ export function PromptComposer({
   const addImageFiles = async (fileList: FileList | readonly File[]) => {
     const incoming = Array.from(fileList);
     if (incoming.length === 0) return;
+    if (usingFreeStarter) {
+      setAttachmentError("Image uploads require Pro ($20/mo) or BYOK. Free Starter is text & code only.");
+      return;
+    }
     setAttachmentError(null);
     const next: ImageAttachment[] = [...attachments];
 
@@ -260,31 +433,10 @@ export function PromptComposer({
     >
       <AttachmentStrip attachments={attachments} onRemove={removeAttachment} />
 
-      {selectedElement && (
-        <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/50 px-2.5 py-1.5 text-xs">
-          <span className="inline-flex min-w-0 items-center gap-1.5 text-foreground">
-            <Crosshair className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-            <span className="font-mono font-medium">
-              Target: &lt;{selectedElement.tagName}&gt;
-            </span>
-            {selectedElement.textSnippet.trim() && (
-              <span className="truncate text-muted-foreground">
-                &ldquo;{selectedElement.textSnippet.trim().slice(0, 48)}&rdquo;
-              </span>
-            )}
-          </span>
-          {onClearSelectedElement && (
-            <button
-              type="button"
-              aria-label="Clear selected element"
-              onClick={onClearSelectedElement}
-              className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
-            >
-              <X className="size-3" aria-hidden="true" />
-            </button>
-          )}
-        </div>
-      )}
+      <SelectedElementChip
+        selectedElement={selectedElement}
+        onClear={onClearSelectedElement}
+      />
 
       {attachmentError && (
         <p role="alert" className="px-1 text-xs text-destructive">
@@ -343,7 +495,17 @@ export function PromptComposer({
             variant="ghost"
             size="icon"
             aria-label="Attach image"
-            disabled={disabled || busy || attachments.length >= MAX_CHAT_IMAGE_ATTACHMENTS}
+            title={
+              usingFreeStarter
+                ? "Image uploads require Pro ($20/mo) or BYOK — Free Starter supports text & code only"
+                : "Attach screenshot or image"
+            }
+            disabled={
+              disabled ||
+              busy ||
+              usingFreeStarter ||
+              attachments.length >= MAX_CHAT_IMAGE_ATTACHMENTS
+            }
             onClick={() => fileInputRef.current?.click()}
             className="size-8 rounded-lg text-muted-foreground hover:text-foreground"
           >
@@ -372,7 +534,13 @@ export function PromptComposer({
 
           <LanePickerPopover
             lane={lane}
+            tier={tier}
             canUseReasoning={canUseReasoning}
+            freeStarter={freeStarter}
+            puter={puter}
+            hybridFreeEnabled={hybridFreeEnabled}
+            usingFreeStarter={usingFreeStarter}
+            onConnectPuter={onConnectPuter}
             onLaneChange={onLaneChange}
           />
         </div>

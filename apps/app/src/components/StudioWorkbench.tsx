@@ -34,8 +34,14 @@ import type {
   StudioTab,
 } from "../state/platform-store.ts";
 import { extractStudioError } from "../state/studio-errors.ts";
+import {
+  getFreeStarterStatus,
+  isHybridFreeModeAvailable,
+  isUsingFreeStarterLane,
+} from "../state/types.ts";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
 import { ElizaCeoPanel } from "./ElizaCeoPanel.tsx";
+import { FreeAiContinueCard } from "./FreeAiContinueCard.tsx";
 import { LaunchGtmPanel } from "./LaunchGtmPanel.tsx";
 import { PromptComposer } from "./PromptComposer.tsx";
 import { StudioCodeView } from "./StudioCodeView.tsx";
@@ -152,6 +158,9 @@ function StudioChatRail({
     autoRepair,
   } = snapshot;
   const tier = auth.billing?.tier ?? "free";
+  const freeStarter = getFreeStarterStatus(snapshot);
+  const hybridFree = isHybridFreeModeAvailable(snapshot);
+  const usingFreeStarter = isUsingFreeStarterLane(snapshot);
   const workspaceOpening = snapshot.route.kind === "studio" &&
     activeWorkspace?.id !== snapshot.route.workspaceId;
 
@@ -294,7 +303,8 @@ function StudioChatRail({
         </div>
       )}
 
-      <div className="shrink-0 border-t border-border p-3">
+      <div className="flex shrink-0 flex-col gap-2 border-t border-border p-3">
+        <FreeAiContinueCard snapshot={snapshot} store={store} compact />
         <PromptComposer
           lane={selectedLane}
           tier={tier}
@@ -302,6 +312,11 @@ function StudioChatRail({
           disabled={workspaceOpening}
           busyEnhance={busyEnhance}
           compact
+          freeStarter={freeStarter}
+          puter={snapshot.puter}
+          hybridFreeEnabled={hybridFree}
+          usingFreeStarter={usingFreeStarter}
+          onConnectPuter={() => store.openPuterAuthBridge()}
           selectedElement={snapshot.selectedElement}
           onClearSelectedElement={() => store.clearSelectedElement()}
           placeholder={

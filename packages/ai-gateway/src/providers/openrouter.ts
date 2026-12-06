@@ -48,13 +48,30 @@ function isModelWithinWireMaxPrice(model: string, maxPrice: WireMaxPrice): boole
   return inputUsdPerMillion <= maxPrice.prompt + 1e-9 && outputUsdPerMillion <= maxPrice.completion + 1e-9;
 }
 
+function isValidWireMaxPrice(maxPrice: WireMaxPrice | undefined): maxPrice is WireMaxPrice {
+  return (
+    maxPrice !== undefined &&
+    typeof maxPrice.prompt === "number" &&
+    Number.isFinite(maxPrice.prompt) &&
+    maxPrice.prompt >= 0 &&
+    typeof maxPrice.completion === "number" &&
+    Number.isFinite(maxPrice.completion) &&
+    maxPrice.completion >= 0
+  );
+}
+
 function buildOpenRouterBody(req: ProviderCallRequest, stream: boolean): Record<string, unknown> {
   const messages = [
     { role: "system", content: req.systemPrompt },
     ...req.messages.map((msg) => ({ role: msg.role, content: toOpenAiMessageContent(msg) })),
   ];
   const isFreeCall = Boolean(req.freeOnly) || req.model === FREE_OPENROUTER_MODEL;
-  const wireMaxPrice = !isFreeCall ? req.wireMaxPrice : undefined;
+  const validWireMaxPrice = isValidWireMaxPrice(req.wireMaxPrice) ? req.wireMaxPrice : undefined;
+  const isZeroWireMaxPrice =
+    validWireMaxPrice !== undefined &&
+    validWireMaxPrice.prompt === 0 &&
+    validWireMaxPrice.completion === 0;
+  const wireMaxPrice = !isFreeCall || isZeroWireMaxPrice ? validWireMaxPrice : undefined;
   const rawFallbacks = (req.fallbackModels ?? []).filter((item) => item !== req.model);
   const permittedFallbacks = wireMaxPrice
     ? rawFallbacks.filter((item) => isModelWithinWireMaxPrice(item, wireMaxPrice))

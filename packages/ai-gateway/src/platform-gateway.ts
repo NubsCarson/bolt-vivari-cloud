@@ -204,11 +204,14 @@ function resolveWireMaxPriceForTarget(
   isFreeOnly: boolean,
   explicitWireMaxPrice?: WireMaxPrice,
 ): WireMaxPrice | undefined {
-  if (isFreeOnly || target.provider !== "openrouter" || target.model === FREE_OPENROUTER_MODEL) {
+  if (target.provider !== "openrouter") {
     return undefined;
   }
   if (explicitWireMaxPrice) {
     return explicitWireMaxPrice;
+  }
+  if (isFreeOnly || target.model === FREE_OPENROUTER_MODEL) {
+    return undefined;
   }
   const candidateModels = [target.model, ...(target.fallbackModels ?? [])];
   return quoteWorstCaseTurn({

@@ -1,4 +1,4 @@
-import type { CreditSummary } from "./billing.ts";
+import type { CreditSummary, FreeStarterStatus } from "./billing.ts";
 
 export type GoogleOAuthScope =
   | "openid"
@@ -60,4 +60,5 @@ export interface AuthMeResponse {
   readonly hasContextScopes: boolean;
   readonly isDemo: boolean;
   readonly billing: CreditSummary | null;
+  readonly freeStarter?: FreeStarterStatus | null;
 }

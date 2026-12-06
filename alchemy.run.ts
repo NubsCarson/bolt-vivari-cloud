@@ -65,10 +65,15 @@ const FORWARDED_ENV_KEYS = [
   "MAX_DO_STORAGE_BYTES",
   "FREE_DAILY_TURN_CAP",
   "MAX_GLOBAL_CONCURRENT_STREAMS",
+  "FREE_PLATFORM_STARTER_ENABLED",
+  "FREE_PLATFORM_STARTER_TURNS_PER_USER",
+  "FREE_PLATFORM_STARTER_DAILY_CAP",
 ] as const;
 
 export const WORKER_FIRST_ASSET_PATTERNS = [
   "/api/*",
+  "/auth/puter",
+  "/auth/puter/",
   "/sw.js",
   "/__vv-bridge.html",
   "/__vv-preview-boot.html",

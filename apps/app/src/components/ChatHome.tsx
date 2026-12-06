@@ -13,8 +13,16 @@ import {
 import { Button, Input, Spinner } from "@repo/ui";
 import type { PlatformSnapshot, PlatformStore } from "../state/platform-store.ts";
 import { QUICK_BUILD_STARTERS } from "../state/starters.ts";
-import { hasOpenRouterKey, isFreeOpenRouterAccount } from "../state/types.ts";
+import {
+  getFreeStarterStatus,
+  hasOpenRouterKey,
+  isFreeOpenRouterAccount,
+  isHybridFreeModeAvailable,
+  isRealFreeTierAccount,
+  isUsingFreeStarterLane,
+} from "../state/types.ts";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
+import { FreeAiContinueCard } from "./FreeAiContinueCard.tsx";
 import { PortfolioPulseSection } from "./PortfolioPulseSection.tsx";
 import { PromptComposer } from "./PromptComposer.tsx";
 
@@ -237,6 +245,101 @@ function HomeConversation({ snapshot }: Pick<ChatHomeProps, "snapshot">) {
   );
 }
 
+function PersonalizedSuggestionsSection({
+  snapshot,
+  store,
+}: {
+  readonly snapshot: PlatformSnapshot;
+  readonly store: PlatformStore;
+}) {
+  const { auth, context, busyContext, busyChat } = snapshot;
+  if (!auth.authenticated || !context.connected || !context.profile) return null;
+  const activeSuggestions = context.suggestions
+    .filter((item) => item.status === "active")
+    .slice(0, 4);
+
+  return (
+    <section aria-labelledby="suggestions-heading" className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-baseline gap-2">
+          <h2 id="suggestions-heading" className="text-xs font-medium text-foreground">
+            Best things to build for you
+          </h2>
+          <span className="text-xs text-muted-foreground">{context.profile.profile.role}</span>
+        </div>
+        <div className="flex items-center gap-1">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => store.openModal("privacy")}
+            className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+          >
+            <ShieldCheck className="size-3.5" aria-hidden="true" />
+            <span>Privacy</span>
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="Refresh personal context suggestions"
+            loading={busyContext}
+            onClick={() => void store.syncContext()}
+            className="size-7 text-muted-foreground hover:text-foreground"
+          >
+            <RefreshCw className="size-3.5" aria-hidden="true" />
+          </Button>
+        </div>
+      </div>
+
+      {activeSuggestions.length > 0 ? (
+        <div data-grid="suggestions">
+          {activeSuggestions.map((suggestion) => (
+            <div
+              key={suggestion.id}
+              data-card="suggestion"
+              className="group relative flex flex-col justify-between gap-2 rounded-xl border border-border bg-card p-4 transition-colors hover:border-foreground/30 hover:bg-accent/40"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <span className="truncate font-mono text-xs text-muted-foreground">
+                  {suggestion.signalLabel}
+                </span>
+                <button
+                  type="button"
+                  aria-label={`Dismiss suggestion ${suggestion.title}`}
+                  onClick={() => void store.dismissSuggestion(suggestion.id)}
+                  className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground/70 transition-colors hover:bg-accent hover:text-foreground"
+                >
+                  <X className="size-3" aria-hidden="true" />
+                </button>
+              </div>
+              <button
+                type="button"
+                disabled={busyChat}
+                onClick={() => void store.launchSuggestion(suggestion)}
+                className="flex flex-1 flex-col gap-1.5 text-left outline-none disabled:opacity-50"
+              >
+                <span className="text-sm font-medium leading-snug text-foreground">
+                  {suggestion.title}
+                </span>
+                <span className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
+                  {suggestion.summary}
+                </span>
+                <span className="mt-auto inline-flex items-center gap-1 pt-2 text-xs font-medium text-muted-foreground transition-colors group-hover:text-foreground">
+                  <span>Build</span>
+                  <ArrowRight className="size-3 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+                </span>
+              </button>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="rounded-xl border border-border bg-card px-4 py-3 text-xs text-muted-foreground">
+          All suggestions dismissed. Type anything above or refresh to generate new ideas.
+        </p>
+      )}
+    </section>
+  );
+}
+
 export function ChatHome({ snapshot, store }: ChatHomeProps) {
   const {
     auth,
@@ -251,8 +354,11 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
   } = snapshot;
   const allowDemoMode = health?.allowDemoMode !== false;
   const freeByok = isFreeOpenRouterAccount(snapshot);
+  const freeStarter = getFreeStarterStatus(snapshot);
+  const hybridFree = isHybridFreeModeAvailable(snapshot);
+  const usingFreeStarter = isUsingFreeStarterLane(snapshot);
+  const realFreeUser = isRealFreeTierAccount(snapshot);
   const tier = auth.billing?.tier ?? "free";
-  const activeSuggestions = context.suggestions.filter((item) => item.status === "active").slice(0, 4);
   const firstName = auth.user?.name.split(" ")[0] ?? null;
   const probedApiUrl = snapshot.cloud.vibecloud.status?.apiUrl;
   const vibeCloudSiteUrl =
@@ -272,7 +378,7 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
             {firstName ? `What should we build, ${firstName}?` : "What would you like to build?"}
           </h1>
           <p className="max-w-lg text-sm text-muted-foreground">
-            {freeByok
+            {freeByok && !hybridFree
               ? "Build and preview an app in your browser using your own OpenRouter key."
               : "Describe an app in plain English, drop in a screenshot, or run a /goal to publish and grow live."}
           </p>
@@ -285,12 +391,35 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
             tier={tier}
             busy={busyChat}
             busyEnhance={busyEnhance}
+            freeStarter={freeStarter}
+            puter={snapshot.puter}
+            hybridFreeEnabled={hybridFree}
+            usingFreeStarter={usingFreeStarter}
+            onConnectPuter={() => store.openPuterAuthBridge()}
             placeholder="Describe an app to build, attach a screenshot, or run '/goal ...'..."
             onLaneChange={(lane) => store.setLane(lane)}
             onSubmit={(prompt, attachments) => void store.sendPrompt(prompt, false, attachments)}
             onEnhance={auth.authenticated ? (prompt) => store.enhancePrompt(prompt) : undefined}
             onStop={() => store.stopStreaming()}
           />
+
+          <FreeAiContinueCard snapshot={snapshot} store={store} />
+
+          {realFreeUser && snapshot.puter.signedIn && (
+            <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-muted-foreground">
+              <span className="font-mono text-foreground">
+                Puter Free (@{snapshot.puter.username ?? "connected"})
+              </span>
+              <span>· $0 client-side AI active</span>
+              <button
+                type="button"
+                onClick={() => void store.disconnectPuter()}
+                className="underline decoration-border underline-offset-4 transition-colors hover:text-foreground hover:decoration-foreground"
+              >
+                Disconnect
+              </button>
+            </div>
+          )}
 
           <div
             aria-label="Quick start templates"
@@ -309,12 +438,12 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
             ))}
           </div>
 
-          {freeByok && (
+          {freeByok && !hybridFree && (
             <Button
               variant="ghost"
               size="sm"
               className="self-center"
-              onClick={() => store.openModal("billing")}
+              onClick={() => store.openModal("billing", "models")}
             >
               {hasOpenRouterKey(snapshot)
                 ? "Manage your OpenRouter key"
@@ -380,88 +509,7 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
           </section>
         )}
 
-        {auth.authenticated && context.connected && context.profile && (
-          <section aria-labelledby="suggestions-heading" className="flex flex-col gap-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-baseline gap-2">
-                <h2 id="suggestions-heading" className="text-xs font-medium text-foreground">
-                  Best things to build for you
-                </h2>
-                <span className="text-xs text-muted-foreground">
-                  {context.profile.profile.role}
-                </span>
-              </div>
-              <div className="flex items-center gap-1">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => store.openModal("privacy")}
-                  className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
-                >
-                  <ShieldCheck className="size-3.5" aria-hidden="true" />
-                  <span>Privacy</span>
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label="Refresh personal context suggestions"
-                  loading={busyContext}
-                  onClick={() => void store.syncContext()}
-                  className="size-7 text-muted-foreground hover:text-foreground"
-                >
-                  <RefreshCw className="size-3.5" aria-hidden="true" />
-                </Button>
-              </div>
-            </div>
-
-            {activeSuggestions.length > 0 ? (
-              <div data-grid="suggestions">
-                {activeSuggestions.map((suggestion) => (
-                  <div
-                    key={suggestion.id}
-                    data-card="suggestion"
-                    className="group relative flex flex-col justify-between gap-2 rounded-xl border border-border bg-card p-4 transition-colors hover:border-foreground/30 hover:bg-accent/40"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="truncate font-mono text-xs text-muted-foreground">
-                        {suggestion.signalLabel}
-                      </span>
-                      <button
-                        type="button"
-                        aria-label={`Dismiss suggestion ${suggestion.title}`}
-                        onClick={() => void store.dismissSuggestion(suggestion.id)}
-                        className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground/70 transition-colors hover:bg-accent hover:text-foreground"
-                      >
-                        <X className="size-3" aria-hidden="true" />
-                      </button>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={busyChat}
-                      onClick={() => void store.launchSuggestion(suggestion)}
-                      className="flex flex-1 flex-col gap-1.5 text-left outline-none disabled:opacity-50"
-                    >
-                      <span className="text-sm font-medium leading-snug text-foreground">
-                        {suggestion.title}
-                      </span>
-                      <span className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
-                        {suggestion.summary}
-                      </span>
-                      <span className="mt-auto inline-flex items-center gap-1 pt-2 text-xs font-medium text-muted-foreground transition-colors group-hover:text-foreground">
-                        <span>Build</span>
-                        <ArrowRight className="size-3 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
-                      </span>
-                    </button>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="rounded-xl border border-border bg-card px-4 py-3 text-xs text-muted-foreground">
-                All suggestions dismissed. Type anything above or refresh to generate new ideas.
-              </p>
-            )}
-          </section>
-        )}
+        <PersonalizedSuggestionsSection snapshot={snapshot} store={store} />
 
         <PortfolioPulseSection snapshot={snapshot} store={store} />
       </main>

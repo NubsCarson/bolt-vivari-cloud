@@ -294,6 +294,11 @@ export interface WireMaxPrice {
   readonly completion: number;
 }
 
+export const ZERO_WIRE_MAX_PRICE: WireMaxPrice = {
+  prompt: 0,
+  completion: 0,
+};
+
 export type QuoteValidationErrorCode =
   | "UNPRICED_MODEL"
   | "INVALID_MEDIA_ATTACHMENT"

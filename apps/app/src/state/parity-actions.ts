@@ -3,6 +3,7 @@ import { buildLocalFileTree, type VivariStudioController } from "../vivari/bridg
 import {
   DEFAULT_REPAIR,
   DEFAULT_SNAPSHOT_HISTORY,
+  resolveActiveFreeWorkspaceMode,
   type StoreKernel,
   type StudioTab,
 } from "./types.ts";
@@ -47,7 +48,14 @@ function createStudioIdeFileAndTerminalActions(api: PlatformApiClient, kernel: S
     if (!workspaceId || !cur.auth.authenticated) {
       return;
     }
-    void api.saveSnapshot(workspaceId, { files }).catch(() => undefined);
+    const freeMode = resolveActiveFreeWorkspaceMode(cur);
+    void api
+      .saveSnapshot(workspaceId, {
+        files,
+        ...(freeMode ? { freeMode } : {}),
+        ...(freeMode === "starter" ? { freeStarter: true } : {}),
+      })
+      .catch(() => undefined);
   };
 
   const createFile = async (rawPath: string, content = ""): Promise<void> => {

@@ -278,14 +278,16 @@ export async function enhancePrompt(
       : DEFAULT_ENHANCE_MAX_OUTPUT_TOKENS;
   const isFreeOnly = Boolean(options.freeOnly) || target.model === FREE_OPENROUTER_MODEL;
   const wireMaxPrice =
-    !isFreeOnly && target.provider === "openrouter"
+    target.provider === "openrouter"
       ? options.wireMaxPrice ??
-        quoteWorstCaseTurn({
-          lane: "fast",
-          inputChars: 0,
-          maxOutputTokens,
-          candidateModels: [target.model, ...(target.fallbackModels ?? [])],
-        }).wireMaxPrice
+        (!isFreeOnly
+          ? quoteWorstCaseTurn({
+              lane: "fast",
+              inputChars: 0,
+              maxOutputTokens,
+              candidateModels: [target.model, ...(target.fallbackModels ?? [])],
+            }).wireMaxPrice
+          : undefined)
       : undefined;
 
   try {

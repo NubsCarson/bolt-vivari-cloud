@@ -17,6 +17,8 @@ const providers = await workerOnlyProviders<Providers>({ from: import.meta.url }
 
 const WORKER_FIRST_ASSET_PATTERNS = [
   "/api/*",
+  "/auth/puter",
+  "/auth/puter/",
   "/sw.js",
   "/__vv-bridge.html",
   "/__vv-preview-boot.html",
@@ -40,8 +42,25 @@ function assertAlchemyConfigParity(): void {
     "FREE_DAILY_TURN_CAP",
     "MAX_GLOBAL_CONCURRENT_STREAMS",
     "MANAGED_PROVISIONING_ENABLED",
+    "FREE_PLATFORM_STARTER_ENABLED",
+    "FREE_PLATFORM_STARTER_TURNS_PER_USER",
+    "FREE_PLATFORM_STARTER_DAILY_CAP",
   ]) {
     expect(alchemySource).toContain(`"${envKey}"`);
+  }
+}
+
+async function assertPuterAuthBridge(base: string): Promise<void> {
+  for (const bridgePath of ["/auth/puter", "/auth/puter/"]) {
+    const res = await fetch(`${base}${bridgePath}`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cross-origin-opener-policy")).toBe("same-origin-allow-popups");
+    expect(res.headers.get("cross-origin-embedder-policy")).toBeNull();
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(res.headers.get("x-frame-options")).toBe("DENY");
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+    const html = await res.text();
+    expect(html).toContain('id="root"');
   }
 }
 
@@ -179,6 +198,7 @@ test(
     expect(receipt.probes).toHaveLength(2);
 
     assertAlchemyConfigParity();
+    yield* Effect.promise(() => assertPuterAuthBridge(base));
 
     const vivariWorkerRes = yield* Effect.promise(() =>
       fetch(`${base}/assets/process-worker-BmvL8ir5.js`, { method: "HEAD" }),

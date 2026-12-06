@@ -3,6 +3,7 @@ import {
   enhancePrompt,
   hasConfiguredCloudProvider,
   readGatewayConfigFromEnv,
+  ZERO_WIRE_MAX_PRICE,
   type PlatformGatewayConfig,
 } from "@repo/ai-gateway";
 import {
@@ -23,6 +24,7 @@ import {
   type AgentByokCredentials,
   type ByokProvider,
   type CloudConnectionProvider,
+  type FreeStarterStatus,
   type SubscriptionTier,
 } from "@repo/contracts";
 import {
@@ -50,7 +52,12 @@ import {
   type AuthenticatedSession,
 } from "./middleware/index.ts";
 import { createBillingRoutes } from "./routes/billing.ts";
-import { createChatRoutes } from "./routes/chat.ts";
+import {
+  createChatRoutes,
+  DEFAULT_FREE_STARTER_DAILY_CAP,
+  DEFAULT_FREE_STARTER_TURNS_PER_USER,
+  FREE_STREAM_TIMEOUT_MS,
+} from "./routes/chat.ts";
 import { createCloudRoutes } from "./routes/cloud.ts";
 import { createContextRoutes } from "./routes/context.ts";
 import { createGrowthRoutes, seedDemoPortfolioForUser } from "./routes/growth.ts";
@@ -70,6 +77,7 @@ export const API_DEFAULT_PORT = 4325;
 export const DEV_MASTER_KEY_FALLBACK = "bolt-vivari-cloud-local-dev-master-key-v1";
 export const MAX_REQUEST_BODY_BYTES_DEFAULT = 64 * 1024;
 export const MAX_REQUEST_BODY_BYTES_WEBHOOK = 256 * 1024;
+export const MAX_REQUEST_BODY_BYTES_MESSAGES = 512 * 1024;
 export const MAX_REQUEST_BODY_BYTES_LARGE = 3 * 1024 * 1024;
 
 export type ApiEnvMap = Readonly<Record<string, string | undefined>>;
@@ -145,6 +153,7 @@ const KNOWN_DYNAMIC_API_PATTERNS: readonly RegExp[] = [
   /^\/api\/workspaces\/[^/]+\/duplicate$/,
   /^\/api\/workspaces\/[^/]+\/chat$/,
   /^\/api\/workspaces\/[^/]+\/repair$/,
+  /^\/api\/workspaces\/[^/]+\/messages$/,
   /^\/api\/workspaces\/[^/]+\/snapshots$/,
   /^\/api\/workspaces\/[^/]+\/snapshots\/latest$/,
   /^\/api\/workspaces\/[^/]+\/snapshots\/[^/]+$/,
@@ -154,6 +163,8 @@ const KNOWN_DYNAMIC_API_PATTERNS: readonly RegExp[] = [
   /^\/api\/cloud\/byok\/[^/]+$/,
   /^\/api\/cloud\/vercel\/deployments\/[^/]+\/events$/,
 ];
+
+const WORKSPACE_MESSAGES_BODY_PATTERN = /^\/api\/workspaces\/[^/]+\/messages$/;
 
 const LARGE_BODY_EXACT_PATHS = new Set([
   "/api/cloud/vibecloud/deploy",
@@ -180,6 +191,9 @@ export function isKnownApiPath(pathname: string): boolean {
 export function resolveMaxRequestBodyBytes(pathname: string): number {
   if (pathname === "/api/billing/webhooks/stripe") {
     return MAX_REQUEST_BODY_BYTES_WEBHOOK;
+  }
+  if (WORKSPACE_MESSAGES_BODY_PATTERN.test(pathname)) {
+    return MAX_REQUEST_BODY_BYTES_MESSAGES;
   }
   if (LARGE_BODY_EXACT_PATHS.has(pathname) || LARGE_BODY_PATTERNS.some((p) => p.test(pathname))) {
     return MAX_REQUEST_BODY_BYTES_LARGE;
@@ -328,6 +342,8 @@ export interface ApiHealthStatus {
   readonly paidOnlyLaunch: boolean;
   readonly byokEnabled: boolean;
   readonly freeOpenRouterByok: boolean;
+  readonly freePlatformStarterEnabled: boolean;
+  readonly puterFreeEnabled: true;
   readonly managedProvisioningEnabled: boolean;
   readonly providers: {
     readonly openrouter: boolean;
@@ -374,6 +390,20 @@ function resolveOptionalPositiveInt(raw: string | undefined): number | undefined
   return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
 }
 
+export function resolveFreePlatformStarterEnabled(
+  env: ApiEnvMap,
+  hasOpenRouterKey: boolean,
+): boolean {
+  if (!hasOpenRouterKey) {
+    return false;
+  }
+  const raw = env.FREE_PLATFORM_STARTER_ENABLED?.trim().toLowerCase();
+  if (raw === "false" || raw === "0" || raw === "no" || raw === "off") {
+    return false;
+  }
+  return true;
+}
+
 export function computeApiHealthStatus(env: ApiEnvMap): ApiHealthStatus {
   const port = resolvePortNumber(env);
   const appBaseUrl = env.APP_BASE_URL?.trim() || "http://localhost:5173";
@@ -393,6 +423,10 @@ export function computeApiHealthStatus(env: ApiEnvMap): ApiHealthStatus {
   const hasCloudAi = hasConfiguredCloudProvider(gatewayConfig);
   const allowDemoMode = resolveAllowDemoMode(env);
   const freeOpenRouterByok = !allowDemoMode && Boolean(env.MASTER_ENCRYPTION_KEY?.trim());
+  const freePlatformStarterEnabled = resolveFreePlatformStarterEnabled(
+    env,
+    Boolean(gatewayConfig.openRouterApiKey),
+  );
   const byokEnabled = resolveStrictOptInFlag(env.ALLOW_BYOK_INFERENCE);
   const managedProvisioningEnabled = resolveStrictOptInFlag(env.MANAGED_PROVISIONING_ENABLED);
   const stripeConfig = resolveStripeConfigFromEnv(env);
@@ -409,6 +443,8 @@ export function computeApiHealthStatus(env: ApiEnvMap): ApiHealthStatus {
     paidOnlyLaunch: true,
     byokEnabled,
     freeOpenRouterByok,
+    freePlatformStarterEnabled,
+    puterFreeEnabled: true,
     managedProvisioningEnabled,
     providers: {
       openrouter: Boolean(gatewayConfig.openRouterApiKey),
@@ -584,6 +620,27 @@ function buildFreeOnlyGatewayConfig(
   };
 }
 
+function buildFreeStarterGatewayConfig(
+  gatewayConfig: PlatformGatewayConfig,
+): PlatformGatewayConfig {
+  return {
+    ...(gatewayConfig.openRouterApiKey
+      ? {
+          openRouterApiKey: gatewayConfig.openRouterApiKey,
+          laneModels: {
+            fast: [FREE_OPENROUTER_MODEL],
+            frontier_code: [FREE_OPENROUTER_MODEL],
+            reasoning: [FREE_OPENROUTER_MODEL],
+          },
+        }
+      : {}),
+    timeoutMs: FREE_STREAM_TIMEOUT_MS,
+    ...(gatewayConfig.openRouterBaseUrl ? { openRouterBaseUrl: gatewayConfig.openRouterBaseUrl } : {}),
+    ...(gatewayConfig.fetchFn ? { fetchFn: gatewayConfig.fetchFn } : {}),
+    ...(gatewayConfig.appReferer ? { appReferer: gatewayConfig.appReferer } : {}),
+  };
+}
+
 function buildApiChatRoutes(params: {
   readonly db: DbStore;
   readonly repos: DbRepositories;
@@ -593,6 +650,10 @@ function buildApiChatRoutes(params: {
   readonly resolveTier: (userId: string) => SubscriptionTier;
   readonly byokEnabled: boolean;
   readonly freeOpenRouterByok: boolean;
+  readonly freePlatformStarterEnabled: boolean;
+  readonly freeStarterTurnsPerUser: number;
+  readonly freeStarterDailyCap: number;
+  readonly getFreeStarterStatus: (userId: string) => FreeStarterStatus;
   readonly storageGuard: StorageQuotaGuard;
 }) {
   const {
@@ -604,11 +665,21 @@ function buildApiChatRoutes(params: {
     resolveTier,
     byokEnabled,
     freeOpenRouterByok,
+    freePlatformStarterEnabled,
+    freeStarterTurnsPerUser,
+    freeStarterDailyCap,
+    getFreeStarterStatus,
     storageGuard,
   } = params;
   return createChatRoutes({
     consumeFreeDailyTurn: (userId, now, userLimit, globalLimit) =>
       repos.freeInferenceUsage.consumeTurn(userId, now, userLimit, globalLimit),
+    consumeFreeStarterTurn: (userId, now, userLimit, globalLimit) =>
+      repos.freeInferenceUsage.consumeStarterTurn(userId, now, userLimit, globalLimit),
+    freePlatformStarterEnabled,
+    freeStarterTurnsPerUser,
+    freeStarterDailyCap,
+    isGlobalAiKillSwitchEnabled: () => billingService.getProjectSpendSummary().globalAiKillSwitch,
     getWorkspaceForUser: (userId, workspaceId) =>
       repos.workspaces.findByIdForUser(workspaceId, userId) ?? null,
     listWorkspaceMessages: (workspaceId, limit) =>
@@ -678,15 +749,21 @@ function buildApiChatRoutes(params: {
         ...(input.stack ? { stack: input.stack } : {}),
         ...(input.workspaceTitle ? { workspaceTitle: input.workspaceTitle } : {}),
         ...(input.existingFiles ? { existingFiles: input.existingFiles } : {}),
-        gatewayConfig: input.byok?.freeOnly
-          ? buildFreeOnlyGatewayConfig(gatewayConfig, input.byok.apiKey)
-          : gatewayConfig,
+        gatewayConfig: input.platformFreeStarter
+          ? buildFreeStarterGatewayConfig(gatewayConfig)
+          : input.byok?.freeOnly
+            ? buildFreeOnlyGatewayConfig(gatewayConfig, input.byok.apiKey)
+            : gatewayConfig,
         forceDemo: input.isDemo,
-        ...(input.byok?.freeOnly ? { freeOnly: true } : {}),
+        ...(input.byok?.freeOnly || input.platformFreeStarter ? { freeOnly: true } : {}),
         ...(typeof input.maxOutputTokens === "number"
           ? { maxOutputTokens: input.maxOutputTokens }
           : {}),
-        ...(input.wireMaxPrice ? { wireMaxPrice: input.wireMaxPrice } : {}),
+        ...(input.platformFreeStarter
+          ? { wireMaxPrice: ZERO_WIRE_MAX_PRICE }
+          : input.wireMaxPrice
+            ? { wireMaxPrice: input.wireMaxPrice }
+            : {}),
         ...(input.onUpstreamDispatched ? { onUpstreamDispatched: input.onUpstreamDispatched } : {}),
         ...(input.signal ? { signal: input.signal } : {}),
       }),
@@ -695,7 +772,10 @@ function buildApiChatRoutes(params: {
     allowByokInference: byokEnabled,
     freeOpenRouterByok,
     billing: {
-      getCreditSummary: (userId, options) => billingService.getCreditSummary(userId, options),
+      getCreditSummary: (userId, options) => ({
+        ...billingService.getCreditSummary(userId, options),
+        freeStarter: getFreeStarterStatus(userId),
+      }),
       reserveHold: (userId, workspaceId, lane, options) =>
         billingService.reserveHold(userId, workspaceId, lane, options),
       markHoldDispatched: (holdId) => billingService.markHoldDispatched(holdId),
@@ -703,11 +783,20 @@ function buildApiChatRoutes(params: {
       releaseHold: (holdId) => billingService.releaseHold(holdId),
       getUserTier: resolveTier,
     },
-    resolveRuntimeAdapter: (session, workspace, freeOnly) =>
+    resolveRuntimeAdapter: (session, workspace, freeOnly, platformFreeStarter) =>
       createAgentRuntimeAdapter({
-        mode: freeOnly ? "platform_gateway" : workspace.runtimeAdapter === "eliza_os" ? "eliza_os" : "auto",
+        mode:
+          freeOnly || platformFreeStarter
+            ? "platform_gateway"
+            : workspace.runtimeAdapter === "eliza_os"
+              ? "eliza_os"
+              : "auto",
         isDemo: session.user.isDemo,
-        gatewayConfig: freeOnly ? buildFreeOnlyGatewayConfig(gatewayConfig) : gatewayConfig,
+        gatewayConfig: platformFreeStarter
+          ? buildFreeStarterGatewayConfig(gatewayConfig)
+          : freeOnly
+            ? buildFreeOnlyGatewayConfig(gatewayConfig)
+            : gatewayConfig,
       }),
   });
 }
@@ -792,9 +881,20 @@ function buildApiAuthRoutes(params: {
   readonly googleOAuth: GoogleOAuthConfig | null;
   readonly allowDemoMode: boolean;
   readonly resolveTier: (userId: string) => SubscriptionTier;
+  readonly getFreeStarterStatus: (userId: string) => FreeStarterStatus;
   readonly fetchImpl?: typeof fetch;
 }) {
-  const { db, repos, cipher, billingService, googleOAuth, allowDemoMode, resolveTier, fetchImpl } = params;
+  const {
+    db,
+    repos,
+    cipher,
+    billingService,
+    googleOAuth,
+    allowDemoMode,
+    resolveTier,
+    getFreeStarterStatus,
+    fetchImpl,
+  } = params;
   return createAuthRoutes({
     db,
     repos,
@@ -802,6 +902,7 @@ function buildApiAuthRoutes(params: {
     googleOAuth,
     allowDemoMode,
     hasLiveStripe: billingService.isStripeLiveConfigured(),
+    getFreeStarterStatus,
     getCreditSummary: (userId) => {
       const user = repos.users.findById(userId);
       return billingService.getCreditSummary(userId, { isDemo: user?.isDemo ?? false });
@@ -1014,6 +1115,16 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
   const hasCloudAi = hasConfiguredCloudProvider(gatewayConfig);
   const allowDemoMode = resolveAllowDemoMode(env);
   const freeOpenRouterByok = !allowDemoMode && Boolean(env.MASTER_ENCRYPTION_KEY?.trim());
+  const freePlatformStarterEnabled = resolveFreePlatformStarterEnabled(
+    env,
+    Boolean(gatewayConfig.openRouterApiKey),
+  );
+  const freeStarterTurnsPerUser =
+    resolveOptionalPositiveInt(env.FREE_PLATFORM_STARTER_TURNS_PER_USER) ??
+    DEFAULT_FREE_STARTER_TURNS_PER_USER;
+  const freeStarterDailyCap =
+    resolveOptionalPositiveInt(env.FREE_PLATFORM_STARTER_DAILY_CAP) ??
+    DEFAULT_FREE_STARTER_DAILY_CAP;
   const byokEnabled = resolveStrictOptInFlag(env.ALLOW_BYOK_INFERENCE);
   const managedProvisioningEnabled = resolveStrictOptInFlag(env.MANAGED_PROVISIONING_ENABLED);
   const stripeConfig = resolveStripeConfigFromEnv(env);
@@ -1029,6 +1140,18 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
   const resolveTier = (userId: string): SubscriptionTier =>
     billingService.getSubscription(userId)?.tier ?? "free";
 
+  const getFreeStarterStatus = (userId: string): FreeStarterStatus => {
+    const usage = repos.freeInferenceUsage.getStarterUsage(userId, Date.now());
+    const killSwitch = billingService.getProjectSpendSummary().globalAiKillSwitch;
+    return {
+      enabled: freePlatformStarterEnabled && !killSwitch,
+      dailyLimit: freeStarterTurnsPerUser,
+      usedToday: usage.userTurns,
+      remainingToday: Math.max(0, freeStarterTurnsPerUser - usage.userTurns),
+      globalExhausted: usage.globalTurns >= freeStarterDailyCap,
+    };
+  };
+
   const authRoutes = buildApiAuthRoutes({
     db,
     repos,
@@ -1037,6 +1160,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
     googleOAuth,
     allowDemoMode,
     resolveTier,
+    getFreeStarterStatus,
     ...(fetchImpl ? { fetchImpl } : {}),
   });
 
@@ -1057,6 +1181,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
       freeOpenRouterByok &&
       resolveTier(userId) === "free" &&
       Boolean(resolveByokCredentials(userId, "openrouter", repos, cipher)?.apiKey.trim()),
+    freePlatformStarterEnabled,
     getCreditSummary: (userId, options) => billingService.getCreditSummary(userId, options),
     storageGuard,
   });
@@ -1066,6 +1191,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
     repos,
     appBaseUrl,
     webhookSecret: stripeConfig.webhookSigningKey ?? null,
+    getFreeStarterStatus,
   });
 
   const cloudRoutes = createCloudRoutes({
@@ -1117,6 +1243,10 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
     resolveTier,
     byokEnabled,
     freeOpenRouterByok,
+    freePlatformStarterEnabled,
+    freeStarterTurnsPerUser,
+    freeStarterDailyCap,
+    getFreeStarterStatus,
     storageGuard,
   });
 
@@ -1147,6 +1277,8 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
       paidOnlyLaunch: true,
       byokEnabled,
       freeOpenRouterByok,
+      freePlatformStarterEnabled,
+      puterFreeEnabled: true,
       managedProvisioningEnabled,
       providers: {
         openrouter: Boolean(gatewayConfig.openRouterApiKey),
