@@ -257,6 +257,9 @@ export function ImportProjectDialog({ snapshot, store }: ImportProjectDialogProp
     }
   };
 
+  const defaultTab = snapshot.importTab ?? "github";
+  const tabsKey = `${defaultTab}:${open ? "open" : "closed"}`;
+
   return (
     <NativeDialog
       open={open}
@@ -270,7 +273,8 @@ export function ImportProjectDialog({ snapshot, store }: ImportProjectDialogProp
     >
       <div className="flex flex-col gap-4">
         <Tabs
-          defaultValue="github"
+          key={tabsKey}
+          defaultValue={defaultTab}
           onValueChange={() => resetState()}
           className="flex flex-col gap-4"
         >

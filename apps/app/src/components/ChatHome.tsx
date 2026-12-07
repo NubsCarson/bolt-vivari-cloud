@@ -161,7 +161,7 @@ function DashboardProjectCard({
               className={`inline-flex size-5 items-center justify-center rounded transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 ${
                 workspace.pinned
                   ? "text-foreground opacity-100"
-                  : "text-muted-foreground opacity-0 group-hover:opacity-100"
+                  : "text-muted-foreground opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
               }`}
             >
               <Star
@@ -174,7 +174,7 @@ function DashboardProjectCard({
               aria-label={`Rename ${workspace.title}`}
               title="Rename"
               onClick={onStartRename}
-              className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+              className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
             >
               <Pencil className="size-3" aria-hidden="true" />
             </button>
@@ -183,7 +183,7 @@ function DashboardProjectCard({
               aria-label={`Duplicate ${workspace.title}`}
               title="Duplicate"
               onClick={onDuplicate}
-              className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+              className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
             >
               <Copy className="size-3" aria-hidden="true" />
             </button>
@@ -192,7 +192,7 @@ function DashboardProjectCard({
               aria-label={`Download ${workspace.title} ZIP`}
               title="Download ZIP"
               onClick={onDownloadZip}
-              className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+              className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
             >
               <Download className="size-3" aria-hidden="true" />
             </button>
@@ -201,7 +201,7 @@ function DashboardProjectCard({
               aria-label={`Delete ${workspace.title}`}
               title="Delete"
               onClick={onRequestDelete}
-              className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-background hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100"
+              className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-destructive focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
             >
               <Trash2 className="size-3" aria-hidden="true" />
             </button>
@@ -316,8 +316,8 @@ function ProjectsDashboardSection({
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative flex items-center">
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+          <div className="relative flex flex-1 items-center sm:flex-initial">
             <Search
               className="pointer-events-none absolute left-2.5 size-3 text-muted-foreground"
               aria-hidden="true"
@@ -329,7 +329,7 @@ function ProjectsDashboardSection({
               placeholder="Search projects..."
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}
-              className="h-7 w-44 pl-7 text-xs"
+              className="h-7 w-full pl-7 text-xs sm:w-44"
             />
           </div>
 
@@ -648,7 +648,7 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
             >
               <button
                 type="button"
-                onClick={() => store.openModal("import")}
+                onClick={() => store.openModal("import", "github")}
                 className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
               >
                 <GitBranch className="size-3.5" aria-hidden="true" />
@@ -656,7 +656,7 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
               </button>
               <button
                 type="button"
-                onClick={() => store.openModal("import")}
+                onClick={() => store.openModal("import", "folder")}
                 className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
               >
                 <FolderUp className="size-3.5" aria-hidden="true" />
@@ -664,7 +664,7 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
               </button>
               <button
                 type="button"
-                onClick={() => store.openModal("import")}
+                onClick={() => store.openModal("import", "zip")}
                 className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
               >
                 <FileArchive className="size-3.5" aria-hidden="true" />
@@ -773,7 +773,7 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
         <PersonalizedSuggestionsSection snapshot={snapshot} store={store} />
       </main>
 
-      <footer className="mx-auto flex w-full max-w-4xl items-center justify-center gap-2 px-4 py-6 text-xs text-muted-foreground">
+      <footer className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-center gap-2 px-4 py-6 text-xs text-muted-foreground">
         <span className="font-mono">vibecel</span>
         <span aria-hidden="true">·</span>
         <a
@@ -783,6 +783,15 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
           className="transition-colors hover:text-foreground"
         >
           Powered by VibeCloud
+        </a>
+        <span aria-hidden="true">·</span>
+        <a
+          href="https://slop.tech/"
+          target="_blank"
+          rel="noreferrer"
+          className="transition-colors hover:text-foreground"
+        >
+          slop.tech
         </a>
         <span aria-hidden="true">·</span>
         <a href="/privacy" className="transition-colors hover:text-foreground">

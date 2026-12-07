@@ -1,9 +1,11 @@
 import { useState } from "react";
 import type { VibeCloudBackendCapability } from "@repo/contracts";
 import {
+  ArrowUpRight,
   Check,
   ChevronRight,
   CloudUpload,
+  Copy,
   Database,
   Download,
   ExternalLink,
@@ -14,6 +16,7 @@ import {
   Play,
   RefreshCw,
   Rocket,
+  Terminal,
 } from "lucide-react";
 import {
   Alert,
@@ -29,7 +32,13 @@ import {
   TabsTrigger,
   Textarea,
 } from "@repo/ui";
-import type { PlatformSnapshot, PlatformStore } from "../state/platform-store.ts";
+import {
+  buildSlopHandoffPrompt,
+  detectProjectStack,
+  SLOP_AGENT_OPTIONS,
+  SLOP_TECH_URL,
+} from "../lib/slop-handoff.ts";
+import type { PlatformSnapshot, PlatformStore, PublishModalTab } from "../state/platform-store.ts";
 
 export interface PublishDialogProps {
   readonly snapshot: PlatformSnapshot;
@@ -982,19 +991,146 @@ function IntegrationsSecondaryTab({ snapshot, store }: PublishDialogProps) {
 
       <Separator />
 
-      <p className="text-xs leading-relaxed text-muted-foreground">
-        Phase 2 seam: <span className="font-mono text-foreground">ElizaOS</span> &amp;{" "}
-        <span className="font-mono text-foreground">Eliza Cloud</span> plug into the same runtime
-        and managed-cloud adapters with zero UI rewrite.
-      </p>
+      <SlopTechHandoffSection snapshot={snapshot} store={store} />
     </div>
   );
 }
 
+function SlopTechHandoffSection({ snapshot, store }: PublishDialogProps) {
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const title = snapshot.activeWorkspace?.title ?? "Vibecel App";
+  const fileCount = Object.keys(snapshot.files).length;
+  const stack = detectProjectStack(snapshot.files);
+  const githubRepoUrl = snapshot.cloud.github.lastPush?.repoUrl ?? null;
+
+  const copyPromptToClipboard = (promptText: string) => {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(promptText).catch(() => undefined);
+    }
+  };
+
+  const handleOpenInSlop = () => {
+    const promptText = buildSlopHandoffPrompt({
+      title,
+      files: snapshot.files,
+      githubRepoUrl,
+    });
+    copyPromptToClipboard(promptText);
+    setFeedback("Copied handoff prompt!");
+    if (typeof window !== "undefined") {
+      window.open(SLOP_TECH_URL, "_blank", "noopener,noreferrer");
+    }
+  };
+
+  const handleCopyForAgent = (agentLabel: string) => {
+    const promptText = buildSlopHandoffPrompt({
+      title,
+      files: snapshot.files,
+      githubRepoUrl,
+      agentName: agentLabel,
+    });
+    copyPromptToClipboard(promptText);
+    setFeedback(`Copied prompt for ${agentLabel}!`);
+  };
+
+  return (
+    <section
+      aria-label="Ship on slop.tech"
+      className="flex flex-col gap-3.5 rounded-xl border border-border bg-card p-4"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+          <Terminal className="size-4 text-muted-foreground" aria-hidden="true" />
+          <span>Ship on slop.tech</span>
+        </div>
+        <span className="font-mono text-xs text-muted-foreground tabular-nums">
+          {stack.slice(0, 3).join(" · ")} · {String(fileCount)} {fileCount === 1 ? "file" : "files"}
+        </span>
+      </div>
+
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        Ready for cloud sandboxes, CI checks, production Cloudflare hosting, or iOS/Android builds?
+        Hand your project straight to slop.tech.
+      </p>
+
+      {githubRepoUrl && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs">
+          <span className="text-muted-foreground">GitHub repo included in handoff</span>
+          <a
+            href={githubRepoUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 font-mono text-foreground underline underline-offset-4"
+          >
+            <span>{snapshot.cloud.github.lastPush?.repoFullName ?? githubRepoUrl}</span>
+            <ExternalLink className="size-3" aria-hidden="true" />
+          </a>
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          variant="primary"
+          size="sm"
+          onClick={handleOpenInSlop}
+          className="h-8 gap-1.5 px-3 text-xs"
+        >
+          <span>Open in slop.tech</span>
+          <ArrowUpRight className="size-3.5" aria-hidden="true" />
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => void store.exportWorkspaceZip()}
+          className="h-8 gap-1.5 px-3 text-xs"
+        >
+          <Download className="size-3.5" aria-hidden="true" />
+          <span>Download ZIP for slop.tech</span>
+        </Button>
+        {feedback && (
+          <span
+            role="status"
+            aria-live="polite"
+            className="inline-flex items-center gap-1 font-mono text-xs text-ok"
+          >
+            <Check className="size-3.5" aria-hidden="true" />
+            <span>{feedback}</span>
+          </span>
+        )}
+      </div>
+
+      <div className="flex flex-col gap-2 border-t border-border/80 pt-3">
+        <span className="text-xs font-medium text-muted-foreground">Open in your agent</span>
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Open in your agent">
+          {SLOP_AGENT_OPTIONS.map((agent) => (
+            <button
+              key={agent.id}
+              type="button"
+              onClick={() => handleCopyForAgent(agent.label)}
+              className="inline-flex h-7 items-center gap-1.5 rounded-full border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/40 hover:bg-accent"
+            >
+              <Copy className="size-3 text-muted-foreground" aria-hidden="true" />
+              <span>{agent.label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function UserOwnedPublishView({ snapshot, store }: PublishDialogProps) {
+  const activeTab = snapshot.publishTab;
+
   return (
     <div className="flex flex-col gap-4">
-      <Tabs defaultValue="zip" className="flex flex-col gap-4">
+      <Tabs
+        value={activeTab}
+        onValueChange={(value) => store.setPublishTab(value as PublishModalTab)}
+        className="flex flex-col gap-4"
+      >
         <TabsList className="w-fit flex-wrap">
           <TabsTrigger value="zip" className="gap-1.5 text-xs">
             <Download className="size-3.5" aria-hidden="true" />
@@ -1011,6 +1147,10 @@ function UserOwnedPublishView({ snapshot, store }: PublishDialogProps) {
           <TabsTrigger value="supabase" className="gap-1.5 text-xs">
             <Database className="size-3.5" aria-hidden="true" />
             <span>Supabase</span>
+          </TabsTrigger>
+          <TabsTrigger value="slop" className="gap-1.5 text-xs">
+            <ArrowUpRight className="size-3.5" aria-hidden="true" />
+            <span>slop.tech</span>
           </TabsTrigger>
         </TabsList>
 
@@ -1049,16 +1189,33 @@ function UserOwnedPublishView({ snapshot, store }: PublishDialogProps) {
         <TabsContent value="supabase">
           <SupabaseSection snapshot={snapshot} store={store} />
         </TabsContent>
+
+        <TabsContent value="slop">
+          <SlopTechHandoffSection snapshot={snapshot} store={store} />
+        </TabsContent>
       </Tabs>
 
-      <section className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted/20 px-4 py-3 text-xs">
-        <div className="flex items-center gap-2">
-          <CloudUpload className="size-3.5 text-muted-foreground" aria-hidden="true" />
-          <span className="font-medium text-foreground">Vibecel Hosting</span>
-          <span className="text-muted-foreground">One-click built-in hosting</span>
-        </div>
-        <span className="font-mono text-muted-foreground">Coming soon</span>
-      </section>
+      {activeTab !== "slop" && (
+        <section className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted/20 px-4 py-3 text-xs">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <Terminal className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span className="font-medium text-foreground">Ship on slop.tech</span>
+            <span className="text-muted-foreground">
+              Cloud sandboxes, CI checks, Cloudflare hosting &amp; mobile builds
+            </span>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => store.setPublishTab("slop")}
+            className="h-7 shrink-0 gap-1 px-2.5 text-xs"
+          >
+            <span>Hand off</span>
+            <ArrowUpRight className="size-3" aria-hidden="true" />
+          </Button>
+        </section>
+      )}
     </div>
   );
 }
@@ -1077,10 +1234,10 @@ export function PublishDialog({ snapshot, store }: PublishDialogProps) {
       title="Publish"
       description={
         managedProvisioningPaused
-          ? "Download a ZIP or publish with your own GitHub, Vercel, or Supabase account."
+          ? "Download a ZIP, publish with GitHub, Vercel, or Supabase, or ship on slop.tech."
           : showVibeCloudFirst
-            ? "Ship your live workspace to VibeCloud, deploy to Vercel & Supabase, or export a runnable ZIP."
-            : "Deploy directly to Vercel, bind Supabase Postgres, export a runnable ZIP, or connect self-hosted VibeCloud."
+            ? "Ship your live workspace to VibeCloud, deploy to Vercel & Supabase, or hand off to slop.tech."
+            : "Deploy directly to Vercel, bind Supabase Postgres, export a ZIP, or ship on slop.tech."
       }
       className="w-[min(94vw,44rem)]"
     >

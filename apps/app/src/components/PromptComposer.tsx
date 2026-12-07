@@ -461,7 +461,7 @@ function ComposerToolbar({
   readonly onStop?: () => void;
 }) {
   return (
-    <div className="flex items-center justify-between gap-2 pt-1">
+    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
       <div className="flex flex-wrap items-center gap-1">
         <Input
           ref={fileInputRef}
@@ -604,6 +604,47 @@ function ComposerToolbar({
   );
 }
 
+function InlineMentionListbox({
+  files,
+  activeIndex,
+  onHover,
+  onSelect,
+}: {
+  readonly files: readonly string[];
+  readonly activeIndex: number;
+  readonly onHover: (index: number) => void;
+  readonly onSelect: (filePath: string) => void;
+}) {
+  if (files.length === 0) return null;
+  return (
+    <div
+      role="listbox"
+      aria-label="Matching workspace files"
+      className="flex flex-wrap items-center gap-1 rounded-lg border border-border bg-muted/40 p-1.5"
+    >
+      {files.map((filePath, idx) => {
+        const active = idx === activeIndex;
+        return (
+          <button
+            key={filePath}
+            type="button"
+            role="option"
+            aria-selected={active}
+            onMouseEnter={() => onHover(idx)}
+            onClick={() => onSelect(filePath)}
+            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono text-xs text-foreground transition-colors ${
+              active ? "bg-accent ring-1 ring-border" : "bg-background hover:bg-accent"
+            }`}
+          >
+            <FileCode2 className="size-3 text-muted-foreground" aria-hidden="true" />
+            <span>{filePath}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function PromptComposer({
   lane,
   tier,
@@ -634,6 +675,8 @@ export function PromptComposer({
   const [attachments, setAttachments] = useState<readonly ImageAttachment[]>([]);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [dismissedMentionDraft, setDismissedMentionDraft] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const canUseReasoning = tier === "scale";
 
@@ -709,18 +752,23 @@ export function PromptComposer({
 
   const mentionMatch = onAddContextFile ? /(?:^|\s)@([a-zA-Z0-9_./-]*)$/.exec(draft) : null;
   const mentionQuery = mentionMatch?.[1]?.toLowerCase() ?? null;
-  const inlineMentionFiles =
-    mentionQuery !== null
+  const rawMentionFiles =
+    mentionQuery !== null && dismissedMentionDraft !== draft
       ? availableFiles
           .filter((filePath) => !contextFiles.includes(filePath))
           .filter((filePath) => filePath.toLowerCase().includes(mentionQuery))
           .slice(0, 5)
       : [];
+  const inlineMentionFiles = rawMentionFiles;
+  const activeMentionIndex =
+    inlineMentionFiles.length > 0 ? mentionIndex % inlineMentionFiles.length : 0;
 
   const applyInlineMention = (filePath: string) => {
     if (!onAddContextFile) return;
     onAddContextFile(filePath);
     setDraft((prev) => prev.replace(/(?:^|\s)@[a-zA-Z0-9_./-]*$/, " ").trimStart());
+    setMentionIndex(0);
+    setDismissedMentionDraft(null);
   };
 
   return (
@@ -755,25 +803,12 @@ export function PromptComposer({
         onClear={onClearSelectedElement}
       />
 
-      {inlineMentionFiles.length > 0 && (
-        <div
-          role="listbox"
-          aria-label="Matching workspace files"
-          className="flex flex-wrap items-center gap-1 rounded-lg border border-border bg-muted/40 p-1.5"
-        >
-          {inlineMentionFiles.map((filePath) => (
-            <button
-              key={filePath}
-              type="button"
-              onClick={() => applyInlineMention(filePath)}
-              className="inline-flex items-center gap-1 rounded-md bg-background px-2 py-0.5 font-mono text-xs text-foreground transition-colors hover:bg-accent"
-            >
-              <FileCode2 className="size-3 text-muted-foreground" aria-hidden="true" />
-              <span>{filePath}</span>
-            </button>
-          ))}
-        </div>
-      )}
+      <InlineMentionListbox
+        files={inlineMentionFiles}
+        activeIndex={activeMentionIndex}
+        onHover={setMentionIndex}
+        onSelect={applyInlineMention}
+      />
 
       {attachmentError && (
         <p role="alert" className="px-1 text-xs text-destructive">
@@ -789,7 +824,11 @@ export function PromptComposer({
         value={draft}
         rows={compact ? 2 : 3}
         disabled={disabled || busy}
-        onChange={(event) => setDraft(event.target.value)}
+        onChange={(event) => {
+          setDraft(event.target.value);
+          setMentionIndex(0);
+          setDismissedMentionDraft(null);
+        }}
         onPaste={(event) => {
           const files = event.clipboardData?.files;
           if (files && files.length > 0) {
@@ -801,6 +840,33 @@ export function PromptComposer({
           }
         }}
         onKeyDown={(event) => {
+          if (inlineMentionFiles.length > 0 && !event.nativeEvent.isComposing) {
+            if (event.key === "ArrowDown" || event.key === "ArrowRight") {
+              event.preventDefault();
+              setMentionIndex((prev) => (prev + 1) % inlineMentionFiles.length);
+              return;
+            }
+            if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
+              event.preventDefault();
+              setMentionIndex(
+                (prev) => (prev - 1 + inlineMentionFiles.length) % inlineMentionFiles.length,
+              );
+              return;
+            }
+            if (event.key === "Escape") {
+              event.preventDefault();
+              setDismissedMentionDraft(draft);
+              return;
+            }
+            if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
+              const chosen = inlineMentionFiles[activeMentionIndex];
+              if (chosen) {
+                event.preventDefault();
+                applyInlineMention(chosen);
+                return;
+              }
+            }
+          }
           if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
             event.preventDefault();
             submitNow();

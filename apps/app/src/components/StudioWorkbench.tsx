@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  ArrowUpRight,
   Check,
   ChevronRight,
   Code2,
@@ -371,7 +372,9 @@ function StudioChatRail({
             <article className="flex flex-col gap-2 px-0.5 text-sm text-foreground">
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <Spinner size="sm" aria-hidden />
-                <span>Applying changes...</span>
+                <span>
+                  {snapshot.chatIntent === "discuss" ? "Thinking..." : "Applying changes..."}
+                </span>
               </div>
               {streamingDraft.text && <ChatMarkdown content={streamingDraft.text} />}
               {streamingDraft.fileOps.length > 0 && (
@@ -497,7 +500,7 @@ function StudioPreviewStage({
             <div className="flex flex-col gap-1">
               <p className="text-sm font-medium text-foreground">Starting live preview</p>
               <p className="max-w-xs text-xs text-muted-foreground">
-                Mounting your app inside an isolated browser runtime.
+                Preparing your live app preview.
               </p>
             </div>
           </div>
@@ -669,7 +672,7 @@ function StudioWorkbenchToolbar({
               />
             </form>
 
-            <div className="inline-flex items-center rounded-lg border border-border bg-card p-0.5">
+            <div className="hidden items-center rounded-lg border border-border bg-card p-0.5 sm:inline-flex">
               <Button
                 variant={previewViewport === "desktop" ? "secondary" : "ghost"}
                 size="icon"
@@ -735,6 +738,21 @@ function StudioWorkbenchToolbar({
                 </a>
               </Button>
             )}
+
+            {snapshot.health?.managedProvisioningEnabled === false && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-label="Ship on slop.tech"
+                title="Hand off to slop.tech"
+                onClick={() => store.openModal("publish", "slop")}
+                className="hidden h-8 gap-1 rounded-lg px-2.5 text-xs text-muted-foreground hover:text-foreground lg:inline-flex"
+              >
+                <span>slop.tech</span>
+                <ArrowUpRight className="size-3" aria-hidden="true" />
+              </Button>
+            )}
           </>
         )}
       </div>
@@ -766,6 +784,11 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
   const attachStudioShortcuts = (node: HTMLElement | null) => {
     if (!node || typeof window === "undefined") return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && store.getSnapshot().inspectorEnabled) {
+        event.preventDefault();
+        store.toggleInspectorMode(false);
+        return;
+      }
       if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
       const key = event.key.toLowerCase();
       if (key === "b") {

@@ -35,22 +35,28 @@ import {
   isFreeOpenRouterAccount,
   isHybridFreeModeAvailable,
   isRealFreeTierAccount,
+  type BillingModalTab,
+  type ImportModalTab,
   type PlatformSnapshot,
   type PlatformStore,
+  type PublishModalTab,
   type StoreKernel,
   type ThemePreference,
 } from "./types.ts";
 
 export type {
   AutoRepairState,
+  BillingModalTab,
   ByokState,
   CloudDeployState,
   GitHubDeployState,
+  ImportModalTab,
   LaneSelection,
   ModalKind,
   PlatformSnapshot,
   PlatformStore,
   PreviewViewport,
+  PublishModalTab,
   PuterAuthState,
   SnapshotHistoryState,
   StarterBlockReason,
@@ -184,6 +190,8 @@ function createInitialSnapshot(): PlatformSnapshot {
     cloud: DEFAULT_CLOUD,
     openModal: null,
     billingTab: null,
+    importTab: null,
+    publishTab: "zip",
     theme: initialTheme,
     resolvedTheme: applyThemeToDocument(initialTheme),
     announcement: "",
@@ -545,6 +553,11 @@ function attachWindowStoreHandlers(
       event.preventDefault();
       const cur = getState();
       setState({ sidebarOpen: !cur.sidebarOpen });
+    } else if (event.key === "Escape" && !event.defaultPrevented) {
+      const cur = getState();
+      if (cur.openModal === null && cur.sidebarOpen && window.innerWidth < 1024) {
+        setState({ sidebarOpen: false });
+      }
     }
   };
   window.addEventListener("popstate", onPopState);
@@ -780,6 +793,32 @@ function createStudioUiControlActions(
   };
 }
 
+function resolveOpenModalPatch(
+  modal: PlatformSnapshot["openModal"],
+  initialTab: BillingModalTab | ImportModalTab | PublishModalTab | undefined,
+  currentPublishTab: PublishModalTab,
+): Pick<PlatformSnapshot, "openModal" | "billingTab" | "importTab" | "publishTab"> {
+  const billingTab: BillingModalTab | null =
+    modal === "billing" && (initialTab === "plans" || initialTab === "models")
+      ? initialTab
+      : null;
+  const importTab: ImportModalTab | null =
+    modal === "import" &&
+    (initialTab === "github" || initialTab === "folder" || initialTab === "zip")
+      ? initialTab
+      : null;
+  const publishTab: PublishModalTab =
+    modal === "publish" &&
+    (initialTab === "zip" ||
+      initialTab === "github" ||
+      initialTab === "vercel" ||
+      initialTab === "supabase" ||
+      initialTab === "slop")
+      ? initialTab
+      : currentPublishTab;
+  return { openModal: modal, billingTab, importTab, publishTab };
+}
+
 export function createPlatformStore(
   api: PlatformApiClient = createPlatformApiClient(),
   options?: {
@@ -977,8 +1016,8 @@ export function createPlatformStore(
       studioController?.syncPreviewTheme(resolvedTheme);
       setState({ theme: pref, resolvedTheme });
     },
-    openModal: (modal, billingTab) => {
-      setState({ openModal: modal, billingTab: modal === "billing" ? (billingTab ?? null) : null });
+    openModal: (modal, initialTab) => {
+      setState(resolveOpenModalPatch(modal, initialTab, state.publishTab));
       if (modal === "billing") {
         void cloudBillingActions.refreshBilling();
         void cloudBillingActions.refreshByok();
@@ -988,6 +1027,7 @@ export function createPlatformStore(
         void cloudBillingActions.refreshVibeCloudBackendOverview();
       }
     },
+    setPublishTab: (publishTab) => setState({ publishTab }),
     clearAlert: () => setState({ urgentAlert: null, quotaBlocked: null }),
     dismissStarterNotice: () => setState({ starterNotice: null }),
     ...puterActions,

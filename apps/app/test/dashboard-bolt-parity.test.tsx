@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type {
   AuthMeResponse,
   BillingSummaryResponse,
@@ -21,6 +21,7 @@ import {
   loadLockedFiles,
   saveLockedFiles,
 } from "../src/lib/project-import.ts";
+import { buildSlopHandoffPrompt, detectProjectStack } from "../src/lib/slop-handoff.ts";
 import { PlatformApp } from "../src/PlatformApp.tsx";
 import { createPlatformStore } from "../src/state/platform-store.ts";
 import { buildLocalFileTree, createTestStudioController } from "../src/vivari/bridge.ts";
@@ -524,18 +525,179 @@ describe("Dashboard, Sidebar, Imports, Studio Power-Up & User-Owned Publish", ()
     expect(mock.forkCalls).toHaveLength(1);
     expect(store.getSnapshot().activeWorkspace?.title).toBe("Studio Fork");
 
+    const copiedTexts: string[] = [];
+    const openedUrls: string[] = [];
+    const origClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: (text: string) => {
+          copiedTexts.push(text);
+          return Promise.resolve();
+        },
+      },
+    });
+    const openSpy = vi.spyOn(window, "open").mockImplementation((url?: string | URL) => {
+      openedUrls.push(String(url ?? ""));
+      return null;
+    });
+
+    try {
+      await act(() => {
+        store.openModal("publish");
+        return Promise.resolve();
+      });
+      const publishDialog = [...container.querySelectorAll("dialog")].find((d) =>
+        d.textContent?.includes("Download ZIP"),
+      );
+      const dialogText = publishDialog?.textContent ?? "";
+      expect(dialogText).toContain("Download ZIP");
+      expect(dialogText).toContain("GitHub");
+      expect(dialogText).toContain("Vercel");
+      expect(dialogText).toContain("Supabase");
+      expect(dialogText).toContain("slop.tech");
+      expect(dialogText).toContain("Ship on slop.tech");
+      expect(dialogText).not.toContain("Vibecel Hosting");
+      expect(dialogText).not.toContain("Coming soon");
+      expect(dialogText).not.toContain("Paused");
+
+      const slopTab = [...(publishDialog?.querySelectorAll('button[role="tab"]') ?? [])].find(
+        (btn) => btn.textContent?.trim() === "slop.tech",
+      );
+      expect(slopTab).toBeDefined();
+      await act(() => {
+        slopTab?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+        slopTab?.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+        return Promise.resolve();
+      });
+      expect(store.getSnapshot().publishTab).toBe("slop");
+      expect(publishDialog?.textContent).toContain(
+        "Ready for cloud sandboxes, CI checks, production Cloudflare hosting, or iOS/Android builds? Hand your project straight to slop.tech.",
+      );
+      expect(publishDialog?.textContent).toContain("Download ZIP for slop.tech");
+      expect(publishDialog?.textContent).toContain("Claude Desktop");
+      expect(publishDialog?.textContent).toContain("Antigravity");
+      expect(publishDialog?.textContent).toContain("Grok Build");
+      expect(publishDialog?.textContent).toContain("ChatGPT");
+
+      const openSlopBtn = [...(publishDialog?.querySelectorAll("button") ?? [])].find((btn) =>
+        btn.textContent?.includes("Open in slop.tech"),
+      );
+      await act(() => {
+        openSlopBtn?.click();
+        return Promise.resolve();
+      });
+      expect(openedUrls).toEqual(["https://slop.tech/"]);
+      expect(copiedTexts[0]).toContain("Project: Studio Fork");
+      expect(copiedTexts[0]).toContain("src/App.tsx");
+      expect(publishDialog?.textContent).toContain("Copied handoff prompt!");
+
+      const claudeBtn = [...(publishDialog?.querySelectorAll("button") ?? [])].find((btn) =>
+        btn.textContent?.includes("Claude Desktop"),
+      );
+      await act(() => {
+        claudeBtn?.click();
+        return Promise.resolve();
+      });
+      expect(copiedTexts[1]).toContain("Claude Desktop");
+      expect(publishDialog?.textContent).toContain("Copied prompt for Claude Desktop!");
+
+      await act(() => {
+        store.openModal(null);
+        store.openModal("publish");
+        return Promise.resolve();
+      });
+      expect(store.getSnapshot().publishTab).toBe("slop");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: origClipboard });
+      openSpy.mockRestore();
+    }
+
+    const studioSidebarToggle = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Show projects sidebar"], button[aria-label="Hide projects sidebar"]',
+    );
+    expect(studioSidebarToggle).not.toBeNull();
+
     await act(() => {
-      store.openModal("publish");
+      store.openModal(null);
+      store.toggleInspectorMode(true);
       return Promise.resolve();
     });
-    const dialogText = container.querySelector("dialog")?.textContent ?? "";
-    expect(dialogText).toContain("Download ZIP");
-    expect(dialogText).toContain("GitHub");
-    expect(dialogText).toContain("Vercel");
-    expect(dialogText).toContain("Supabase");
-    expect(dialogText).toContain("Vibecel Hosting");
-    expect(dialogText).toContain("Coming soon");
-    expect(dialogText).not.toContain("Paused");
+    expect(store.getSnapshot().inspectorEnabled).toBe(true);
+    await act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      return Promise.resolve();
+    });
+    expect(store.getSnapshot().inspectorEnabled).toBe(false);
+  });
+
+  it("builds structured slop.tech handoff prompts, routes import pills to matching tabs, and supports @file keyboard navigation", async () => {
+    const sampleFiles = {
+      "package.json": JSON.stringify({
+        dependencies: { react: "^19.0.0", "@supabase/supabase-js": "^2.0.0" },
+        devDependencies: { vite: "^6.0.0", typescript: "^5.8.0", tailwindcss: "^4.0.0" },
+      }),
+      "src/App.tsx": "export function App() { return <main>Hi</main>; }",
+      "src/lib/api.ts": "export const ping = () => 'pong';",
+    };
+    expect(detectProjectStack(sampleFiles)).toEqual([
+      "React",
+      "Vite",
+      "TypeScript",
+      "Tailwind CSS",
+      "Supabase",
+    ]);
+    const promptWithRepo = buildSlopHandoffPrompt({
+      title: "Ops Dashboard",
+      files: sampleFiles,
+      githubRepoUrl: "https://github.com/acme/ops-dashboard",
+    });
+    expect(promptWithRepo).toContain("Project: Ops Dashboard");
+    expect(promptWithRepo).toContain("Stack: React, Vite, TypeScript, Tailwind CSS, Supabase");
+    expect(promptWithRepo).toContain("GitHub: https://github.com/acme/ops-dashboard");
+    expect(promptWithRepo).toContain("- src/App.tsx");
+
+    const ws = makeWorkspace("ws-kb-1", "Keyboard Test", Date.now());
+    const mock = makeParityMockApi({ initialWorkspaces: [ws] });
+    const { store, container, root } = mountApp(mock.api);
+    await act(async () => {
+      await store.hydrate();
+      root.render(<PlatformApp store={store} />);
+    });
+
+    const uploadFolderPill = [...container.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("Upload Folder"),
+    );
+    await act(() => {
+      uploadFolderPill?.click();
+      return Promise.resolve();
+    });
+    expect(store.getSnapshot().openModal).toBe("import");
+    expect(store.getSnapshot().importTab).toBe("folder");
+
+    await act(async () => {
+      store.openModal(null);
+      await store.openWorkspace(ws.id);
+    });
+    const studioTextarea = container.querySelector<HTMLTextAreaElement>("#studio-prompt-input");
+    expect(studioTextarea).not.toBeNull();
+    await act(() => {
+      if (studioTextarea) {
+        Reflect.set(HTMLTextAreaElement.prototype, "value", "Inspect @src/", studioTextarea);
+        studioTextarea.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      return Promise.resolve();
+    });
+    expect(container.querySelector('[role="listbox"]')).not.toBeNull();
+    await act(() => {
+      studioTextarea?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      return Promise.resolve();
+    });
+    await act(() => {
+      studioTextarea?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      return Promise.resolve();
+    });
+    expect(store.getSnapshot().contextFiles).toContain("src/utils/math.ts");
   });
 
   it("supports full-text code search, collapsible folders, file rename, browser console logs, and restart server", async () => {
