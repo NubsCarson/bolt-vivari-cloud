@@ -59,6 +59,9 @@ export type LaneSelection = "auto" | "free_starter" | PuterPresetId | ModelLane;
 export type StudioTab = "preview" | "code" | "console" | "launch" | "eliza_ceo";
 export type PreviewViewport = "desktop" | "tablet" | "mobile";
 export type ModalKind = "billing" | "privacy" | "publish" | "env" | "command" | "import" | null;
+export type BillingModalTab = "plans" | "models";
+export type ImportModalTab = "github" | "folder" | "zip";
+export type PublishModalTab = "zip" | "github" | "vercel" | "supabase" | "slop";
 export type StarterBlockReason = "limit_reached" | "pool_exhausted" | "disabled" | null;
 
 export interface PuterAuthState {
@@ -296,7 +299,9 @@ export interface PlatformSnapshot {
   readonly cloud: CloudDeployState;
   readonly growth: GrowthState;
   readonly openModal: ModalKind;
-  readonly billingTab: "plans" | "models" | null;
+  readonly billingTab: BillingModalTab | null;
+  readonly importTab: ImportModalTab | null;
+  readonly publishTab: PublishModalTab;
   readonly theme: ThemePreference;
   readonly resolvedTheme: "light" | "dark";
   readonly announcement: string;
@@ -347,7 +352,11 @@ export interface PlatformStore {
   readonly runTerminalCommand: (command: string) => Promise<void>;
   readonly clearTerminal: () => void;
   readonly setTheme: (pref: ThemePreference) => void;
-  readonly openModal: (modal: ModalKind, billingTab?: "plans" | "models") => void;
+  readonly openModal: (
+    modal: ModalKind,
+    initialTab?: BillingModalTab | ImportModalTab | PublishModalTab,
+  ) => void;
+  readonly setPublishTab: (tab: PublishModalTab) => void;
   readonly clearAlert: () => void;
   readonly returnHome: () => void;
   readonly openWorkspace: (workspaceId: string) => Promise<void>;

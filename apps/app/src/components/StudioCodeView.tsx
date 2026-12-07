@@ -400,7 +400,7 @@ function FileTreeBranch({
                 className={`inline-flex size-5 shrink-0 items-center justify-center rounded transition-opacity hover:bg-background/80 hover:text-foreground focus-visible:opacity-100 ${
                   isLocked
                     ? "text-foreground opacity-100"
-                    : "text-muted-foreground opacity-0 group-hover:opacity-100"
+                    : "text-muted-foreground opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
                 }`}
               >
                 {isLocked ? (
@@ -416,7 +416,7 @@ function FileTreeBranch({
                   aria-label={`Rename ${node.path}`}
                   title={isLocked ? "Unlock file before renaming" : `Rename ${node.path}`}
                   onClick={() => onStartRename(node.path)}
-                  className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-background/80 hover:text-foreground focus-visible:opacity-100 disabled:pointer-events-none disabled:opacity-30 group-hover:opacity-100"
+                  className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-background/80 hover:text-foreground focus-visible:opacity-100 disabled:pointer-events-none disabled:opacity-30 sm:opacity-0 sm:group-hover:opacity-100"
                 >
                   <Pencil className="size-3" aria-hidden="true" />
                 </button>
@@ -428,7 +428,7 @@ function FileTreeBranch({
                   aria-label={`Delete ${node.path}`}
                   title={isLocked ? "Unlock file before deleting" : `Delete ${node.path}`}
                   onClick={() => onDeleteFile(node.path)}
-                  className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-background/80 hover:text-destructive focus-visible:opacity-100 disabled:pointer-events-none disabled:opacity-30 group-hover:opacity-100"
+                  className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-background/80 hover:text-destructive focus-visible:opacity-100 disabled:pointer-events-none disabled:opacity-30 sm:opacity-0 sm:group-hover:opacity-100"
                 >
                   <Trash2 className="size-3" aria-hidden="true" />
                 </button>
@@ -815,7 +815,7 @@ function CodeFilesSidebar({
   return (
     <aside
       aria-label="Workspace files"
-      className="flex min-h-0 flex-col overflow-hidden border-b border-border sm:border-r sm:border-b-0"
+      className="flex max-h-48 min-h-0 flex-col overflow-hidden border-b border-border sm:max-h-none sm:border-r sm:border-b-0"
     >
       <div className="flex shrink-0 items-center justify-between gap-1 border-b border-border px-2 py-1.5">
         <div className="inline-flex items-center rounded-md border border-border bg-background p-0.5 text-xs">
@@ -1300,7 +1300,7 @@ export function StudioCodeView({
           )
         ) : (
           <div className="flex flex-1 items-center justify-center p-6 text-xs text-muted-foreground">
-            Send a build prompt to generate project files in Vivari.
+            Send a prompt to generate project files.
           </div>
         )}
       </div>

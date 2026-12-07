@@ -187,7 +187,7 @@ function SidebarWorkspaceRow({
             className={`inline-flex size-5 items-center justify-center rounded transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 ${
               workspace.pinned
                 ? "text-foreground opacity-100"
-                : "text-muted-foreground opacity-0 group-hover:opacity-100"
+                : "text-muted-foreground opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
             }`}
           >
             <Star
@@ -200,7 +200,7 @@ function SidebarWorkspaceRow({
             aria-label={`Rename ${workspace.title}`}
             title="Rename"
             onClick={onStartRename}
-            className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+            className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
           >
             <Pencil className="size-3" aria-hidden="true" />
           </button>
@@ -209,7 +209,7 @@ function SidebarWorkspaceRow({
             aria-label={`Duplicate ${workspace.title}`}
             title="Duplicate"
             onClick={onDuplicate}
-            className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+            className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
           >
             <Copy className="size-3" aria-hidden="true" />
           </button>
@@ -218,7 +218,7 @@ function SidebarWorkspaceRow({
             aria-label={`Delete ${workspace.title}`}
             title="Delete"
             onClick={onRequestDelete}
-            className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-background hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100"
+            className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-destructive focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
           >
             <Trash2 className="size-3" aria-hidden="true" />
           </button>

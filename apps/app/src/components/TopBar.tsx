@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { Button, Input, Kbd, Popover, Separator } from "@repo/ui";
 import type { PlatformSnapshot, PlatformStore, ThemePreference } from "../state/platform-store.ts";
+import { isRealFreeTierAccount } from "../state/types.ts";
 import { VersionHistoryPopover } from "./VersionHistoryPopover.tsx";
 
 export interface TopBarProps {
@@ -105,7 +106,8 @@ function AccountMenu({ snapshot, store }: TopBarProps) {
   const billing = auth.billing;
   const tierLabel = billing ? billing.tier.charAt(0).toUpperCase() + billing.tier.slice(1) : "Free";
   const availableCents = billing ? (billing.availableBalanceCents ?? billing.availableCredits) : 150;
-  const balanceLabel = formatUsdCents(availableCents);
+  const showBalance = !(isRealFreeTierAccount(snapshot) && availableCents <= 0);
+  const balanceLabel = showBalance ? `${tierLabel} · ${formatUsdCents(availableCents)}` : tierLabel;
 
   return (
     <Popover
@@ -153,7 +155,7 @@ function AccountMenu({ snapshot, store }: TopBarProps) {
               <span>Plans &amp; Billing</span>
             </span>
             <span className="font-mono text-xs text-muted-foreground tabular-nums">
-              {tierLabel} · {balanceLabel}
+              {balanceLabel}
             </span>
           </button>
           <button
@@ -176,7 +178,7 @@ function AccountMenu({ snapshot, store }: TopBarProps) {
             className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-accent"
           >
             <Upload className="size-3.5 text-muted-foreground" aria-hidden="true" />
-            <span>Publish &amp; Cloud</span>
+            <span>Publish</span>
           </button>
           <Separator className="my-1" />
           <button
@@ -368,13 +370,30 @@ export function TopBar({ snapshot, store }: TopBarProps) {
   const { auth, workspaces, activeWorkspace, theme, route, envVars, health } = snapshot;
   const showDemoBadge = auth.authenticated && auth.isDemo && health?.allowDemoMode !== false;
   const availableCredits = auth.billing?.availableBalanceCents ?? auth.billing?.availableCredits ?? null;
-  const showLowCredits = auth.authenticated && availableCredits !== null && availableCredits < 20;
+  const showLowCredits =
+    auth.authenticated &&
+    !isRealFreeTierAccount(snapshot) &&
+    availableCredits !== null &&
+    availableCredits < 20;
   const envCount = Object.keys(envVars).length;
 
   if (route.kind === "studio") {
     return (
       <header className="sticky top-0 z-30 flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border bg-background/90 px-3 backdrop-blur-xl">
         <div className="flex min-w-0 items-center gap-1.5">
+          {auth.authenticated && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label={snapshot.sidebarOpen ? "Hide projects sidebar" : "Show projects sidebar"}
+              title="Projects sidebar (⌘\)"
+              onClick={() => store.toggleSidebar()}
+              className="size-8 shrink-0 text-muted-foreground hover:text-foreground"
+            >
+              <PanelLeft className="size-4" aria-hidden="true" />
+            </Button>
+          )}
           <Wordmark onClick={() => store.returnHome()} />
           <span className="text-muted-foreground/60" aria-hidden="true">
             /

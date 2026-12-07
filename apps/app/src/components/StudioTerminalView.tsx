@@ -241,6 +241,9 @@ export function StudioTerminalView({
 
   const activeCount = pane === "runtime" ? chunks.length : browserLogs.length;
   const isCopied = copiedCount !== null && copiedCount === activeCount;
+  const hasBrowserError = browserLogs.some(
+    (entry) => entry.level === "error" || entry.level === "network",
+  );
   const keyedChunks = buildKeyedChunks(chunks);
 
   return (
@@ -281,6 +284,9 @@ export function StudioTerminalView({
               <Globe className="size-3" aria-hidden="true" />
               <span>Browser</span>
               <span className="font-mono text-[10px] opacity-75">{browserLogs.length}</span>
+              {hasBrowserError && (
+                <span className="size-1.5 rounded-full bg-destructive" aria-hidden="true" />
+              )}
             </button>
           </div>
 
