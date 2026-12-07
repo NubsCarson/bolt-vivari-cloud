@@ -41,7 +41,7 @@ function StagedImportCard({
 }) {
   return (
     <form
-      className="flex flex-col gap-3 rounded-xl border border-border bg-card p-3.5"
+      className="flex flex-col gap-3 rounded-xl border border-border bg-surface-chrome/85 p-3.5 shadow-panel"
       onSubmit={(event) => {
         event.preventDefault();
         onConfirm();
@@ -328,7 +328,7 @@ export function ImportProjectDialog({ snapshot, store }: ImportProjectDialogProp
                 type="button"
                 disabled={busy}
                 onClick={() => folderInputRef.current?.click()}
-                className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-muted/20 px-4 py-7 text-center transition-colors hover:border-foreground/40 hover:bg-accent/40 disabled:opacity-50"
+                className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-surface-chrome/60 px-4 py-7 text-center shadow-inset transition-colors hover:border-input hover:bg-surface-elevated disabled:opacity-50"
               >
                 <Upload className="size-5 text-muted-foreground" aria-hidden="true" />
                 <span className="text-xs font-medium text-foreground">
@@ -363,7 +363,7 @@ export function ImportProjectDialog({ snapshot, store }: ImportProjectDialogProp
                 type="button"
                 disabled={busy}
                 onClick={() => zipInputRef.current?.click()}
-                className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-muted/20 px-4 py-7 text-center transition-colors hover:border-foreground/40 hover:bg-accent/40 disabled:opacity-50"
+                className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-surface-chrome/60 px-4 py-7 text-center shadow-inset transition-colors hover:border-input hover:bg-surface-elevated disabled:opacity-50"
               >
                 <FileArchive className="size-5 text-muted-foreground" aria-hidden="true" />
                 <span className="text-xs font-medium text-foreground">

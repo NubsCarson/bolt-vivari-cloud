@@ -40,7 +40,7 @@ export function VersionHistoryPopover({ snapshot, store }: VersionHistoryPopover
   return (
     <Popover
       triggerLabel="Version history"
-      triggerClassName="h-8 rounded-lg border-border/80 bg-transparent px-2.5 text-xs font-mono text-muted-foreground hover:text-foreground"
+      triggerClassName="h-8 rounded-lg border-border bg-surface-elevated/80 px-2.5 text-xs font-mono text-muted-foreground shadow-control hover:bg-accent hover:text-foreground"
       contentClassName="w-80 p-3"
       trigger={
         <span
@@ -105,7 +105,10 @@ export function VersionHistoryPopover({ snapshot, store }: VersionHistoryPopover
               Snapshots appear automatically after each edit.
             </p>
           ) : (
-            <ul className="flex max-h-48 flex-col gap-1 overflow-y-auto">
+            <ul
+              data-obsidian="scroll"
+              className="flex max-h-48 flex-col gap-1 overflow-y-auto"
+            >
               {snapshotHistory.snapshots.map((item) => {
                 const isSelected = selectedDetail?.snapshot.id === item.id;
                 return (

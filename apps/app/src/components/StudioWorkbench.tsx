@@ -251,23 +251,24 @@ function StudioChatRail({
       aria-label="Studio chat"
       hidden={!open}
       style={{ flexBasis: `${splitPercent}%` }}
-      className={`${open ? "flex" : "hidden"} h-full max-h-[45%] min-h-0 shrink-0 flex-col overflow-hidden border-b border-border bg-background lg:max-h-none lg:border-r lg:border-b-0`}
+      className={`${open ? "flex" : "hidden"} h-full max-h-[45%] min-h-0 shrink-0 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-panel lg:max-h-none`}
     >
-      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-3.5">
-        <p aria-hidden="true" className="truncate text-xs font-medium text-foreground">
+      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-chrome/70 px-3.5">
+        <p aria-hidden="true" className="truncate text-xs font-semibold tracking-tight text-foreground">
           {activeWorkspace?.title ?? "Builder Studio"}
         </p>
         <div className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
           {autoRepair.active ? (
-            <span className="inline-flex items-center gap-1.5 text-warn">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-2 py-0.5 text-warn shadow-control">
               <Spinner size="sm" aria-hidden />
-              <span>
+              <span className="font-mono text-[11px]">
                 Repair {autoRepair.attempt}/{autoRepair.maxAttempts}
               </span>
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1.5">
+            <span className="inline-flex items-center gap-2 rounded-full border border-border bg-surface-elevated px-2.5 py-0.5 shadow-control">
               <span
+                data-obsidian={runtimeStatus === "ready" ? "status-ping" : undefined}
                 className={`size-1.5 rounded-full ${
                   runtimeStatus === "ready"
                     ? "bg-ok"
@@ -276,7 +277,17 @@ function StudioChatRail({
                       : "bg-muted-foreground"
                 }`}
               />
-              <span>{runtimeStatus === "ready" ? "Ready" : runtimeStatus}</span>
+              {runtimeStatus === "ready" && (
+                <span className="inline-flex items-end gap-0.5" aria-hidden="true">
+                  <span data-obsidian="status-bar" className="h-2 w-0.5 rounded-full bg-ok/70" />
+                  <span data-obsidian="status-bar" className="h-3 w-0.5 rounded-full bg-ok/85" />
+                  <span data-obsidian="status-bar" className="h-2.5 w-0.5 rounded-full bg-ok" />
+                  <span data-obsidian="status-bar" className="h-3 w-0.5 rounded-full bg-ok" />
+                </span>
+              )}
+              <span className="font-mono text-[11px] text-foreground">
+                {runtimeStatus === "ready" ? "Ready" : runtimeStatus}
+              </span>
             </span>
           )}
         </div>
@@ -300,6 +311,7 @@ function StudioChatRail({
 
       <div
         data-scroll="chat"
+        data-obsidian="scroll"
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-4"
       >
         <div className="flex flex-col gap-5">
@@ -308,7 +320,7 @@ function StudioChatRail({
               key={msg.id}
               className={
                 msg.role === "user"
-                  ? "ml-8 flex flex-col gap-2 rounded-xl bg-muted/70 px-3.5 py-2.5 text-sm text-foreground"
+                  ? "ml-8 flex flex-col gap-2 rounded-xl border border-border bg-surface-elevated px-3.5 py-2.5 text-sm text-foreground shadow-control"
                   : "flex flex-col gap-2.5 px-0.5 text-sm text-foreground"
               }
             >
@@ -596,7 +608,7 @@ function StudioWorkbenchToolbar({
           )}
         </Button>
 
-        <TabsList className="h-8 bg-card/80">
+        <TabsList className="h-8 rounded-lg p-0.5">
           <TabsTrigger value="preview" className="h-7 px-2.5 text-xs">
             <Eye className="size-3.5" aria-hidden="true" />
             <span>Preview</span>
@@ -668,11 +680,14 @@ function StudioWorkbenchToolbar({
                 onChange={(event) => onPreviewPathDraftChange(event.target.value)}
                 onBlur={onCommitPreviewPath}
                 placeholder="/"
-                className="h-8 w-36 rounded-lg bg-card px-2.5 font-mono text-xs md:w-48"
+                className="h-8 w-36 rounded-lg bg-background/75 px-2.5 font-mono text-xs shadow-inset md:w-48"
               />
             </form>
 
-            <div className="hidden items-center rounded-lg border border-border bg-card p-0.5 sm:inline-flex">
+            <div
+              data-obsidian="segmented"
+              className="hidden items-center rounded-lg p-0.5 sm:inline-flex"
+            >
               <Button
                 variant={previewViewport === "desktop" ? "secondary" : "ghost"}
                 size="icon"
@@ -835,7 +850,7 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
   return (
     <main
       ref={attachStudioShortcuts}
-      className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row"
+      className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden bg-background p-2 lg:flex-row lg:gap-0 lg:p-2.5"
     >
       <h1 id="studio-heading" tabIndex={-1} className="sr-only">
         {snapshot.activeWorkspace?.title ?? "Builder Studio"}
@@ -859,16 +874,16 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
             if (event.key === "ArrowLeft") setSplitPercent((pct) => Math.max(24, pct - 3));
             if (event.key === "ArrowRight") setSplitPercent((pct) => Math.min(56, pct + 3));
           }}
-          className="group hidden w-2 -mx-1 shrink-0 cursor-col-resize items-center justify-center focus-visible:outline-none lg:flex"
+          className="group hidden w-2.5 shrink-0 cursor-col-resize items-center justify-center focus-visible:outline-none lg:flex"
         >
-          <span className="h-full w-px bg-border transition-colors group-hover:bg-foreground/50 group-focus-visible:bg-foreground" />
+          <span className="h-12 w-1 rounded-full bg-border transition-colors group-hover:bg-foreground/50 group-focus-visible:bg-foreground" />
         </div>
       )}
 
       <section
         data-pane="studio"
         aria-label="Browser builder workbench"
-        className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-muted/20 p-3"
+        className="flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-card p-2.5 shadow-panel"
       >
         <Tabs
           value={activeTab}

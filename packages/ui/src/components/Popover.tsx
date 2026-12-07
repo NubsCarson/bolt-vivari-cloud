@@ -144,7 +144,7 @@ export function Popover({
         }}
         className={cn(
           focusRing,
-          "inline-flex items-center gap-2 rounded-md border border-border bg-card px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent",
+          "inline-flex items-center gap-2 rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5 text-xs font-medium text-foreground shadow-control transition-[background-color,border-color,box-shadow] hover:bg-accent",
           triggerClassName,
         )}
       >
@@ -155,8 +155,9 @@ export function Popover({
           ref={attachNativePanel}
           id={panelId}
           {...({ popover: "auto" } as Record<string, string>)}
+          data-obsidian="glass"
           className={cn(
-            "fixed inset-auto m-0 w-64 rounded-xl border border-border bg-popover p-2 text-popover-foreground shadow-lg",
+            "fixed inset-auto m-0 w-64 rounded-xl border border-border bg-popover p-2 text-popover-foreground shadow-menu",
             contentClassName,
           )}
         >
@@ -166,8 +167,9 @@ export function Popover({
         fallbackOpen && (
           <div
             id={panelId}
+            data-obsidian="glass"
             className={cn(
-              "absolute top-full right-0 z-50 mt-2 w-64 rounded-xl border border-border bg-popover p-2 text-popover-foreground shadow-lg",
+              "absolute top-full right-0 z-50 mt-2 w-64 rounded-xl border border-border bg-popover p-2 text-popover-foreground shadow-menu",
               contentClassName,
             )}
           >

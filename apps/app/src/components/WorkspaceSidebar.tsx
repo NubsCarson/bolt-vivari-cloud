@@ -145,17 +145,18 @@ function SidebarWorkspaceRow({
 
   return (
     <li
-      className={`group flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs transition-colors ${
+      className={`group flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs transition-[background-color,color,box-shadow] ${
         isActive
-          ? "bg-accent text-foreground"
-          : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+          ? "bg-surface-elevated text-foreground shadow-control"
+          : "text-muted-foreground hover:bg-surface-elevated/60 hover:text-foreground"
       }`}
     >
       <button
         type="button"
         onClick={onOpen}
-        className="flex min-w-0 flex-1 items-center gap-1.5 text-left font-medium"
+        className="flex min-w-0 flex-1 items-center gap-2 text-left font-medium"
       >
+        {isActive && <span className="size-1.5 shrink-0 rounded-full bg-ok" aria-hidden="true" />}
         <span className="truncate">{workspace.title}</span>
       </button>
 
@@ -259,7 +260,7 @@ export function WorkspaceSidebar({ snapshot, store }: WorkspaceSidebarProps) {
       />
       <aside
         aria-label="Projects sidebar"
-        className="fixed inset-y-0 left-0 z-40 flex h-dvh w-64 shrink-0 flex-col border-r border-border bg-background lg:static lg:z-auto lg:h-auto lg:bg-card/40"
+        className="fixed inset-y-0 left-0 z-40 flex h-dvh w-64 shrink-0 flex-col border-r border-border bg-surface-chrome shadow-elevated lg:static lg:z-auto lg:h-auto lg:shadow-none"
       >
         <div className="flex shrink-0 items-center gap-1.5 border-b border-border p-2.5">
           <Button
@@ -270,14 +271,14 @@ export function WorkspaceSidebar({ snapshot, store }: WorkspaceSidebarProps) {
               store.returnHome();
               closeOnMobile();
             }}
-            className="h-8 flex-1 justify-start gap-1.5 rounded-lg px-2.5 text-xs font-medium"
+            className="h-8 flex-1 justify-start gap-1.5 rounded-lg bg-surface-elevated px-2.5 text-xs font-medium text-foreground shadow-control hover:bg-accent"
           >
             <Plus className="size-3.5" aria-hidden="true" />
             <span>New project</span>
           </Button>
           <Button
             type="button"
-            variant="ghost"
+            variant="outline"
             size="icon"
             aria-label="Import project"
             title="Import project"
@@ -285,7 +286,7 @@ export function WorkspaceSidebar({ snapshot, store }: WorkspaceSidebarProps) {
               store.openModal("import");
               closeOnMobile();
             }}
-            className="size-8 shrink-0 rounded-lg text-muted-foreground hover:text-foreground"
+            className="size-8 shrink-0 rounded-lg bg-surface-elevated text-muted-foreground shadow-control hover:bg-accent hover:text-foreground"
           >
             <FolderInput className="size-3.5" aria-hidden="true" />
           </Button>
@@ -301,7 +302,7 @@ export function WorkspaceSidebar({ snapshot, store }: WorkspaceSidebarProps) {
           </Button>
         </div>
 
-        <div className="shrink-0 border-b border-border/70 p-2.5">
+        <div className="shrink-0 border-b border-border/80 p-2.5">
           <div className="relative flex items-center">
             <Search
               className="pointer-events-none absolute left-2.5 size-3 text-muted-foreground"
@@ -314,21 +315,24 @@ export function WorkspaceSidebar({ snapshot, store }: WorkspaceSidebarProps) {
               placeholder="Search projects..."
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}
-              className="h-8 pl-7 text-xs"
+              className="h-8 bg-background/75 pl-7 text-xs shadow-inset"
             />
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
+        <div
+          data-obsidian="scroll"
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2.5"
+        >
           {groups.length === 0 ? (
             <p className="px-2 py-6 text-center text-xs text-muted-foreground">
               {snapshot.workspaces.length === 0 ? "No projects yet." : "No matching projects."}
             </p>
           ) : (
-            <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-4">
               {groups.map((group) => (
                 <section key={group.key} aria-label={group.label} className="flex flex-col gap-1">
-                  <h2 className="px-2 font-mono text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                  <h2 className="px-2 font-mono text-[10px] font-medium uppercase tracking-widest text-muted-foreground/80">
                     {group.label}
                   </h2>
                   <ul className="flex flex-col gap-0.5">

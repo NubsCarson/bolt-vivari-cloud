@@ -60,13 +60,14 @@ export function PlatformApp({ store }: PlatformAppProps) {
         <div
           role="region"
           aria-label="Sandbox Demo notice"
-          className="shrink-0 border-b border-border/80 bg-card/70 px-4 py-1.5"
+          className="shrink-0 border-b border-border bg-surface-chrome/90 px-4 py-1.5"
         >
-          <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-            <span>
+          <div className="mx-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span className="inline-flex items-center gap-2">
+              <span className="size-1.5 rounded-full bg-info" aria-hidden="true" />
               <span className="font-mono font-medium text-foreground">Sandbox Demo</span>
-              {" · "}
-              Canned preview templates &amp; simulated billing.
+              <span>·</span>
+              <span>Canned preview templates &amp; simulated billing.</span>
             </span>
             <button
               type="button"

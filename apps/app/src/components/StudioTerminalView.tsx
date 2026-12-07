@@ -241,26 +241,31 @@ export function StudioTerminalView({
 
   const activeCount = pane === "runtime" ? chunks.length : browserLogs.length;
   const isCopied = copiedCount !== null && copiedCount === activeCount;
-  const hasBrowserError = browserLogs.some(
+  const browserErrorCount = browserLogs.filter(
     (entry) => entry.level === "error" || entry.level === "network",
-  );
+  ).length;
+  const hasBrowserError = browserErrorCount > 0;
   const keyedChunks = buildKeyedChunks(chunks);
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-card">
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-3 py-2">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-panel">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-chrome/80 px-3 py-2">
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <div className="inline-flex items-center rounded-md border border-border bg-background p-0.5">
+          <div
+            data-obsidian="segmented"
+            className="inline-flex items-center rounded-lg p-0.5"
+          >
             <button
               type="button"
               aria-pressed={pane === "runtime"}
+              data-obsidian={pane === "runtime" ? "segmented-active" : undefined}
               onClick={() => {
                 setPane("runtime");
                 setCopiedCount(null);
               }}
-              className={`inline-flex items-center gap-1.5 rounded px-2 py-0.5 text-xs font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-0.5 text-xs font-medium transition-[background-color,color,box-shadow] ${
                 pane === "runtime"
-                  ? "bg-accent text-foreground"
+                  ? "text-foreground"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
@@ -271,13 +276,14 @@ export function StudioTerminalView({
             <button
               type="button"
               aria-pressed={pane === "browser"}
+              data-obsidian={pane === "browser" ? "segmented-active" : undefined}
               onClick={() => {
                 setPane("browser");
                 setCopiedCount(null);
               }}
-              className={`inline-flex items-center gap-1.5 rounded px-2 py-0.5 text-xs font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-0.5 text-xs font-medium transition-[background-color,color,box-shadow] ${
                 pane === "browser"
-                  ? "bg-accent text-foreground"
+                  ? "text-foreground"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
@@ -290,9 +296,19 @@ export function StudioTerminalView({
             </button>
           </div>
 
+          {browserErrorCount > 0 && (
+            <Badge variant="destructive" className="font-mono text-[10px] tabular-nums">
+              {String(browserErrorCount)} {browserErrorCount === 1 ? "error" : "errors"}
+            </Badge>
+          )}
+
           {runningCommand && (
-            <Badge variant="outline" className="gap-1.5 font-mono text-[11px]">
-              <span className="size-1.5 rounded-full bg-ok" aria-hidden="true" />
+            <Badge variant="outline" className="gap-1.5 bg-surface-elevated font-mono text-[11px] shadow-control">
+              <span
+                data-obsidian="status-ping"
+                className="size-1.5 rounded-full bg-ok"
+                aria-hidden="true"
+              />
               <span className="max-w-36 truncate">{runningCommand}</span>
             </Badge>
           )}
@@ -376,6 +392,7 @@ export function StudioTerminalView({
       {pane === "runtime" ? (
         <div
           data-scroll="console"
+          data-obsidian="scroll"
           role="log"
           aria-label="Workspace console output"
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-background p-3 font-mono text-xs leading-relaxed"

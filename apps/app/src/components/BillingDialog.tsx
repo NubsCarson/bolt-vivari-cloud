@@ -308,10 +308,12 @@ function BottomFreeCard({
   return (
     <section
       aria-label="Free building option"
-      className="flex flex-col gap-3 rounded-xl border border-border bg-muted/20 p-4 sm:flex-row sm:items-center sm:justify-between"
+      className="flex flex-col gap-3 rounded-xl border border-border bg-surface-chrome/90 p-4 shadow-panel sm:flex-row sm:items-center sm:justify-between"
     >
       <div className="flex min-w-0 flex-col gap-1">
-        <h2 className="text-sm font-semibold text-foreground">Want to build for free?</h2>
+        <h2 className="text-sm font-semibold tracking-tight text-foreground">
+          Want to build for free?
+        </h2>
         <p className="text-xs leading-relaxed text-muted-foreground">
           You get {dailyLimit} free builds a day. Connect a free Puter account for unlimited free
           builds — no card needed.
@@ -319,7 +321,7 @@ function BottomFreeCard({
       </div>
       <div className="shrink-0">
         {puter.signedIn ? (
-          <span className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 font-mono text-xs text-foreground">
+          <span className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-3 py-1.5 font-mono text-xs text-foreground shadow-control">
             @{puter.username ?? "puter"} connected · Unlimited free builds
           </span>
         ) : (
@@ -328,7 +330,7 @@ function BottomFreeCard({
             variant="outline"
             size="sm"
             onClick={onOpenPuterBridge}
-            className="h-8 gap-1.5 px-3 text-xs"
+            className="h-8 gap-1.5 bg-surface-elevated px-3 text-xs shadow-control"
           >
             <Sparkles className="size-3.5" aria-hidden="true" />
             <span>Continue with Puter</span>
@@ -477,21 +479,37 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
         {PAID_TIERS.map((tierId) => {
           const def = TIER_DEFINITIONS[tierId];
           const isCurrent = currentTier === tierId && (paidActive || snapshot.auth.isDemo);
+          const isRecommended = tierId === "pro";
           const bullets = PLAN_BULLETS[tierId];
           return (
-            <Card key={tierId} className="justify-between gap-4 p-4">
-              <div className="flex flex-col gap-2.5">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-semibold text-foreground">{def.displayName}</h2>
-                  {isCurrent && <Badge variant="ok">Current</Badge>}
+            <Card
+              key={tierId}
+              className={`justify-between gap-4 rounded-xl p-5 ${
+                isRecommended
+                  ? "border-input bg-surface-elevated shadow-elevated"
+                  : "border-border bg-card shadow-panel"
+              }`}
+            >
+              <div className="flex flex-col gap-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold tracking-tight text-foreground">
+                    {def.displayName}
+                  </h2>
+                  {isCurrent ? (
+                    <Badge variant="ok">Current</Badge>
+                  ) : isRecommended ? (
+                    <Badge variant="outline" className="bg-background/70 font-mono text-[10px]">
+                      Popular
+                    </Badge>
+                  ) : null}
                 </div>
-                <p className="font-mono text-2xl font-semibold tabular-nums">
+                <p className="font-mono text-2xl font-semibold tracking-tight tabular-nums">
                   {formatWholeDollars(def.priceMonthlyUsdCents)}
                   <span className="font-sans text-xs font-normal text-muted-foreground">/mo</span>
                 </p>
-                <ul className="flex flex-col gap-1.5 text-xs text-muted-foreground">
+                <ul className="flex flex-col gap-2 text-xs text-muted-foreground">
                   {bullets.map((bullet) => (
-                    <li key={bullet} className="flex items-center gap-1.5">
+                    <li key={bullet} className="flex items-center gap-2">
                       <Check className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
                       <span>{bullet}</span>
                     </li>
@@ -505,6 +523,7 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
                 disabled={isCurrent}
                 loading={snapshot.busyBilling}
                 onClick={() => void store.checkoutSubscription(tierId)}
+                className="shadow-control"
               >
                 {isCurrent ? "Current plan" : `Get ${def.displayName}`}
               </Button>
@@ -515,8 +534,8 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
 
       <section className="flex flex-col gap-2.5">
         <div className="flex items-baseline justify-between gap-2">
-          <h2 className="text-sm font-semibold text-foreground">Extra credits</h2>
-          <span className="text-xs text-muted-foreground">Never expire</span>
+          <h2 className="text-sm font-semibold tracking-tight text-foreground">Extra credits</h2>
+          <span className="font-mono text-xs text-muted-foreground">Never expire</span>
         </div>
         <div className="grid gap-2.5 sm:grid-cols-3">
           {TOP_UP_PACKS.map((pack) => {
@@ -524,7 +543,7 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
             return (
               <Card
                 key={pack.id}
-                className="flex-row items-center justify-between gap-3 px-4 py-3"
+                className="flex-row items-center justify-between gap-3 rounded-xl bg-surface-chrome/90 px-4 py-3 shadow-panel"
               >
                 <span className="font-mono text-base font-semibold text-foreground tabular-nums">
                   {amount}
@@ -535,7 +554,7 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
                   aria-label={`Add ${amount} in extra credits`}
                   loading={snapshot.busyBilling}
                   onClick={() => void store.checkoutTopUp(pack.id)}
-                  className="h-8 px-3 text-xs"
+                  className="h-8 bg-surface-elevated px-3 text-xs shadow-control"
                 >
                   Add
                 </Button>

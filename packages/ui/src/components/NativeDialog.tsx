@@ -104,14 +104,15 @@ export function NativeDialog({
       aria-labelledby={titleId}
       aria-describedby={description ? descriptionId : undefined}
       {...({ closedby: "any" } as Record<string, string>)}
+      data-obsidian="glass"
       className={cn(
-        "m-auto w-[min(92vw,42rem)] max-h-[88dvh] overflow-y-auto rounded-xl border border-border bg-popover p-6 text-popover-foreground shadow-lg backdrop:bg-foreground/40 backdrop:backdrop-blur-xs dark:backdrop:bg-background/80",
+        "m-auto w-[min(92vw,42rem)] max-h-[88dvh] overflow-y-auto rounded-xl border border-border bg-popover p-6 text-popover-foreground shadow-elevated",
         className,
       )}
     >
       <div className="flex items-start justify-between gap-4 border-b border-border pb-4">
         <div className="flex flex-col gap-1">
-          <h1 id={titleId} className="text-lg leading-tight font-semibold text-foreground">
+          <h1 id={titleId} className="text-lg leading-tight font-semibold tracking-tight text-foreground">
             {title}
           </h1>
           {description && (
@@ -126,7 +127,7 @@ export function NativeDialog({
           onClick={() => onOpenChange(false)}
           className={cn(
             focusRing,
-            "inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
+            "inline-flex size-8 shrink-0 items-center justify-center rounded-lg border border-transparent text-muted-foreground transition-colors hover:border-border hover:bg-surface-elevated hover:text-foreground hover:shadow-control",
           )}
         >
           <X className="size-4" aria-hidden="true" />

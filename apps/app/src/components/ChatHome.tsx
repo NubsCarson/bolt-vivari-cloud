@@ -1,6 +1,10 @@
 import { useState } from "react";
 import {
+  Activity,
   ArrowRight,
+  BarChart3,
+  Briefcase,
+  Calendar,
   Check,
   Copy,
   Download,
@@ -8,10 +12,14 @@ import {
   FolderGit2,
   FolderUp,
   GitBranch,
+  Layout,
+  MessageSquare,
   Pencil,
+  Receipt,
   RefreshCw,
   Search,
   ShieldCheck,
+  ShoppingBag,
   Star,
   Trash2,
   X,
@@ -50,6 +58,17 @@ function formatProjectUpdatedAt(timestamp: number): string {
   return new Date(timestamp).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
+function TemplateIcon({ starterId }: { readonly starterId: string }) {
+  if (starterId === "invoice-tracker") return <Receipt className="size-4 text-foreground" aria-hidden="true" />;
+  if (starterId === "landing-page") return <Layout className="size-4 text-foreground" aria-hidden="true" />;
+  if (starterId === "habit-dashboard") return <Activity className="size-4 text-foreground" aria-hidden="true" />;
+  if (starterId === "booking-portal") return <Calendar className="size-4 text-foreground" aria-hidden="true" />;
+  if (starterId === "saas-dashboard") return <BarChart3 className="size-4 text-foreground" aria-hidden="true" />;
+  if (starterId === "ecommerce-store") return <ShoppingBag className="size-4 text-foreground" aria-hidden="true" />;
+  if (starterId === "ai-chat-app") return <MessageSquare className="size-4 text-foreground" aria-hidden="true" />;
+  return <Briefcase className="size-4 text-foreground" aria-hidden="true" />;
+}
+
 function TemplatesStripSection({
   busyChat,
   onLaunchStarter,
@@ -60,27 +79,43 @@ function TemplatesStripSection({
   return (
     <section aria-labelledby="templates-heading" className="flex flex-col gap-3">
       <div className="flex items-center justify-between gap-2">
-        <h2 id="templates-heading" className="text-xs font-medium text-foreground">
-          Templates
-        </h2>
-        <span className="font-mono text-xs text-muted-foreground tabular-nums">
-          {QUICK_BUILD_STARTERS.length}
-        </span>
+        <div className="flex items-center gap-2">
+          <h2
+            id="templates-heading"
+            className="font-mono text-[11px] font-medium uppercase tracking-widest text-muted-foreground"
+          >
+            Templates
+          </h2>
+          <span className="rounded-md border border-border bg-surface-elevated px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground tabular-nums">
+            {QUICK_BUILD_STARTERS.length}
+          </span>
+        </div>
       </div>
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {QUICK_BUILD_STARTERS.map((starter) => (
           <button
             key={starter.id}
             type="button"
             disabled={busyChat}
             onClick={() => onLaunchStarter(starter.prompt)}
-            className="group flex flex-col gap-1 rounded-xl border border-border bg-card p-3 text-left transition-colors hover:border-foreground/30 hover:bg-accent/40 disabled:opacity-50"
+            className="group flex flex-col gap-2.5 rounded-xl border border-border bg-card p-3.5 text-left shadow-panel transition-[background-color,border-color,box-shadow] hover:border-input hover:bg-surface-elevated hover:shadow-elevated disabled:opacity-50"
           >
-            <span className="font-mono text-[11px] text-muted-foreground">{starter.category}</span>
-            <span className="text-xs font-medium text-foreground">{starter.label}</span>
-            <span className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
-              {starter.description}
-            </span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex size-8 items-center justify-center rounded-lg border border-border bg-surface-elevated shadow-control transition-colors group-hover:bg-accent">
+                <TemplateIcon starterId={starter.id} />
+              </span>
+              <span className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+                {starter.category}
+              </span>
+            </div>
+            <div className="flex flex-col gap-1">
+              <span className="text-xs font-semibold tracking-tight text-foreground">
+                {starter.label}
+              </span>
+              <span className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
+                {starter.description}
+              </span>
+            </div>
           </button>
         ))}
       </div>
@@ -122,19 +157,21 @@ function DashboardProjectCard({
   readonly onCancelDelete: () => void;
 }) {
   return (
-    <div className="group flex flex-col justify-between gap-2.5 rounded-xl border border-border bg-card px-3.5 py-3 transition-colors hover:border-foreground/30 hover:bg-accent/40">
+    <div className="group flex flex-col justify-between gap-3 rounded-xl border border-border bg-card p-4 shadow-panel transition-[background-color,border-color,box-shadow] hover:border-input hover:bg-surface-elevated hover:shadow-elevated">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <FolderGit2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <span className="rounded border border-border/80 bg-background px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-md border border-border bg-surface-elevated shadow-control">
+            <FolderGit2 className="size-3 text-muted-foreground" aria-hidden="true" />
+          </span>
+          <span className="rounded-md border border-border bg-background/70 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
             {workspace.mode === "studio" ? "App" : "Chat"}
           </span>
-          <span className="truncate font-mono text-xs text-muted-foreground">
+          <span className="truncate font-mono text-[11px] text-muted-foreground tabular-nums">
             {formatProjectUpdatedAt(workspace.updatedAt)}
           </span>
         </div>
         {isConfirmingDelete ? (
-          <div className="flex items-center gap-1">
+          <div className="ml-auto flex shrink-0 items-center gap-1">
             <button
               type="button"
               onClick={onConfirmDelete}
@@ -152,13 +189,49 @@ function DashboardProjectCard({
             </button>
           </div>
         ) : (
-          <div className="flex items-center gap-0.5">
+          <div className="ml-auto flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              aria-label={`Rename ${workspace.title}`}
+              title="Rename"
+              onClick={onStartRename}
+              className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+            >
+              <Pencil className="size-3" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label={`Duplicate ${workspace.title}`}
+              title="Duplicate"
+              onClick={onDuplicate}
+              className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+            >
+              <Copy className="size-3" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label={`Download ${workspace.title} ZIP`}
+              title="Download ZIP"
+              onClick={onDownloadZip}
+              className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+            >
+              <Download className="size-3" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label={`Delete ${workspace.title}`}
+              title="Delete"
+              onClick={onRequestDelete}
+              className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-destructive focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+            >
+              <Trash2 className="size-3" aria-hidden="true" />
+            </button>
             <button
               type="button"
               aria-label={workspace.pinned ? `Unpin ${workspace.title}` : `Pin ${workspace.title}`}
               title={workspace.pinned ? "Unpin" : "Pin"}
               onClick={onPin}
-              className={`inline-flex size-5 items-center justify-center rounded transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 ${
+              className={`inline-flex size-6 items-center justify-center rounded-md transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 ${
                 workspace.pinned
                   ? "text-foreground opacity-100"
                   : "text-muted-foreground opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
@@ -168,42 +241,6 @@ function DashboardProjectCard({
                 className={`size-3 ${workspace.pinned ? "fill-current" : ""}`}
                 aria-hidden="true"
               />
-            </button>
-            <button
-              type="button"
-              aria-label={`Rename ${workspace.title}`}
-              title="Rename"
-              onClick={onStartRename}
-              className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
-            >
-              <Pencil className="size-3" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              aria-label={`Duplicate ${workspace.title}`}
-              title="Duplicate"
-              onClick={onDuplicate}
-              className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
-            >
-              <Copy className="size-3" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              aria-label={`Download ${workspace.title} ZIP`}
-              title="Download ZIP"
-              onClick={onDownloadZip}
-              className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
-            >
-              <Download className="size-3" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              aria-label={`Delete ${workspace.title}`}
-              title="Delete"
-              onClick={onRequestDelete}
-              className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-destructive focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
-            >
-              <Trash2 className="size-3" aria-hidden="true" />
             </button>
           </div>
         )}
@@ -308,10 +345,13 @@ function ProjectsDashboardSection({
     <section aria-labelledby="projects-dashboard-heading" className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <h2 id="projects-dashboard-heading" className="text-xs font-medium text-foreground">
+          <h2
+            id="projects-dashboard-heading"
+            className="font-mono text-[11px] font-medium uppercase tracking-widest text-muted-foreground"
+          >
             Your projects
           </h2>
-          <span className="font-mono text-xs text-muted-foreground tabular-nums">
+          <span className="rounded-md border border-border bg-surface-elevated px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground tabular-nums">
             {visibleProjects.length}
           </span>
         </div>
@@ -329,18 +369,22 @@ function ProjectsDashboardSection({
               placeholder="Search projects..."
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}
-              className="h-7 w-full pl-7 text-xs sm:w-44"
+              className="h-7 w-full bg-surface-chrome/80 pl-7 text-xs shadow-inset sm:w-44"
             />
           </div>
 
-          <div className="inline-flex items-center rounded-lg border border-border bg-card p-0.5 text-xs">
+          <div
+            data-obsidian="segmented"
+            className="inline-flex items-center rounded-lg p-0.5 text-xs"
+          >
             <button
               type="button"
               aria-pressed={filterMode === "all"}
+              data-obsidian={filterMode === "all" ? "segmented-active" : undefined}
               onClick={() => setFilterMode("all")}
-              className={`rounded-md px-2 py-0.5 transition-colors ${
+              className={`rounded-md px-2.5 py-0.5 font-medium transition-[background-color,color,box-shadow] ${
                 filterMode === "all"
-                  ? "bg-accent text-foreground"
+                  ? "text-foreground"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
@@ -349,10 +393,11 @@ function ProjectsDashboardSection({
             <button
               type="button"
               aria-pressed={filterMode === "pinned"}
+              data-obsidian={filterMode === "pinned" ? "segmented-active" : undefined}
               onClick={() => setFilterMode("pinned")}
-              className={`rounded-md px-2 py-0.5 transition-colors ${
+              className={`rounded-md px-2.5 py-0.5 font-medium transition-[background-color,color,box-shadow] ${
                 filterMode === "pinned"
-                  ? "bg-accent text-foreground"
+                  ? "text-foreground"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
@@ -360,14 +405,18 @@ function ProjectsDashboardSection({
             </button>
           </div>
 
-          <div className="inline-flex items-center rounded-lg border border-border bg-card p-0.5 text-xs">
+          <div
+            data-obsidian="segmented"
+            className="inline-flex items-center rounded-lg p-0.5 text-xs"
+          >
             <button
               type="button"
               aria-pressed={sortMode === "recent"}
+              data-obsidian={sortMode === "recent" ? "segmented-active" : undefined}
               onClick={() => setSortMode("recent")}
-              className={`rounded-md px-2 py-0.5 transition-colors ${
+              className={`rounded-md px-2.5 py-0.5 font-medium transition-[background-color,color,box-shadow] ${
                 sortMode === "recent"
-                  ? "bg-accent text-foreground"
+                  ? "text-foreground"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
@@ -376,10 +425,11 @@ function ProjectsDashboardSection({
             <button
               type="button"
               aria-pressed={sortMode === "alpha"}
+              data-obsidian={sortMode === "alpha" ? "segmented-active" : undefined}
               onClick={() => setSortMode("alpha")}
-              className={`rounded-md px-2 py-0.5 transition-colors ${
+              className={`rounded-md px-2.5 py-0.5 font-medium transition-[background-color,color,box-shadow] ${
                 sortMode === "alpha"
-                  ? "bg-accent text-foreground"
+                  ? "text-foreground"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
@@ -390,11 +440,11 @@ function ProjectsDashboardSection({
       </div>
 
       {visibleProjects.length === 0 ? (
-        <p className="rounded-xl border border-border bg-card px-4 py-6 text-center text-xs text-muted-foreground">
+        <p className="rounded-xl border border-border bg-card px-4 py-8 text-center text-xs text-muted-foreground shadow-panel">
           No matching projects.
         </p>
       ) : (
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {visibleProjects.map((ws) => (
             <DashboardProjectCard
               key={ws.id}
@@ -583,34 +633,45 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
       : DEFAULT_VIBECLOUD_SITE_URL;
 
   return (
-    <div className="flex flex-1 flex-col">
+    <div
+      data-obsidian="hero-glow"
+      className="relative flex flex-1 flex-col overflow-x-clip"
+    >
+      <div
+        aria-hidden="true"
+        data-obsidian="wordmark-bg"
+        className="pointer-events-none absolute inset-x-0 top-10 flex justify-center overflow-hidden font-mono text-7xl font-bold tracking-tighter select-none sm:text-9xl"
+      >
+        &lt;vibecel/&gt;
+      </div>
       <main
-        className={`mx-auto flex w-full flex-1 flex-col gap-8 px-4 sm:px-6 ${
-          auth.authenticated ? "max-w-5xl py-8 sm:py-10" : "max-w-3xl justify-center py-12 sm:py-16"
+        className={`relative z-10 mx-auto flex w-full flex-1 flex-col gap-9 px-4 sm:px-6 ${
+          auth.authenticated ? "max-w-5xl py-8 sm:py-10" : "max-w-3xl justify-center py-14 sm:py-20"
         }`}
       >
-        <section className="flex flex-col items-center gap-2.5 text-center">
+        <section className="flex flex-col items-center gap-3 text-center">
           <h1
             id="home-heading"
             tabIndex={-1}
-            className="text-3xl font-semibold tracking-tight text-foreground outline-none sm:text-4xl"
+            className="text-3xl font-semibold tracking-tighter text-foreground outline-none sm:text-5xl"
           >
             {firstName ? `What should we build, ${firstName}?` : "What would you like to build?"}
           </h1>
-          <p className="max-w-lg text-sm text-muted-foreground">
+          <p className="max-w-lg text-sm leading-relaxed text-muted-foreground">
             {freeByok && !hybridFree
               ? "Build and preview an app in your browser using your own OpenRouter key."
               : "Describe an app or attach a screenshot, then preview it in your browser."}
           </p>
         </section>
 
-        <section className="mx-auto flex w-full max-w-2xl flex-col gap-3.5">
+        <section className="mx-auto flex w-full max-w-2xl flex-col gap-4">
           <HomeConversation snapshot={snapshot} />
           <PromptComposer
             lane={selectedLane}
             tier={tier}
             busy={busyChat}
             busyEnhance={busyEnhance}
+            hero={!auth.authenticated}
             freeStarter={freeStarter}
             puter={snapshot.puter}
             hybridFreeEnabled={hybridFree}
@@ -649,7 +710,7 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
               <button
                 type="button"
                 onClick={() => store.openModal("import", "github")}
-                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
+                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-3.5 text-xs font-medium text-muted-foreground shadow-control transition-colors hover:border-input hover:bg-accent hover:text-foreground"
               >
                 <GitBranch className="size-3.5" aria-hidden="true" />
                 <span>Import GitHub</span>
@@ -657,7 +718,7 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
               <button
                 type="button"
                 onClick={() => store.openModal("import", "folder")}
-                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
+                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-3.5 text-xs font-medium text-muted-foreground shadow-control transition-colors hover:border-input hover:bg-accent hover:text-foreground"
               >
                 <FolderUp className="size-3.5" aria-hidden="true" />
                 <span>Upload Folder</span>
@@ -665,7 +726,7 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
               <button
                 type="button"
                 onClick={() => store.openModal("import", "zip")}
-                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
+                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-3.5 text-xs font-medium text-muted-foreground shadow-control transition-colors hover:border-input hover:bg-accent hover:text-foreground"
               >
                 <FileArchive className="size-3.5" aria-hidden="true" />
                 <span>Import ZIP</span>
@@ -682,9 +743,9 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
                   type="button"
                   disabled={busyChat}
                   onClick={() => void store.sendPrompt(starter.prompt, true)}
-                  className="inline-flex h-8 items-center rounded-full border border-border bg-card px-3.5 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground disabled:opacity-50"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-3.5 text-xs font-medium text-muted-foreground shadow-control transition-colors hover:border-input hover:bg-accent hover:text-foreground disabled:opacity-50"
                 >
-                  {starter.label}
+                  <span>{starter.label}</span>
                 </button>
               ))}
             </div>

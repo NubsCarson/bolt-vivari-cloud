@@ -5,7 +5,7 @@
 @source not "./**/*.stories.tsx";
 
 :root {
-  color-scheme: dark light;
+  color-scheme: light dark;
 }
 
 .light {
@@ -28,6 +28,7 @@ html {
 }
 
 body {
+  font-feature-settings: "cv11";
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizelegibility;
@@ -43,8 +44,36 @@ dialog:modal {
 }
 
 dialog::backdrop {
+  background: var(--obsidian-backdrop);
+  backdrop-filter: blur(6px);
   overflow: hidden;
   overscroll-behavior: contain;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog:modal,
+  [popover] {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+    transition-property: opacity, transform, display, overlay;
+    transition-duration: var(--duration-base);
+    transition-timing-function: var(--ease-standard);
+    transition-behavior: allow-discrete;
+  }
+
+  dialog:modal[open],
+  [popover]:popover-open {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+
+  @starting-style {
+    dialog:modal[open],
+    [popover]:popover-open {
+      opacity: 0;
+      transform: translateY(6px) scale(0.985);
+    }
+  }
 }
 
 [data-vt="composer"] {
