@@ -84,6 +84,13 @@ export {
 } from "./eliza-cloud-adapter-stub.ts";
 
 export {
+  injectViralGrowthAssets,
+  renderViralOgCardSvg,
+} from "./viral-injector.ts";
+
+export { injectStripePaywallKit } from "./stripe-kit.ts";
+
+export {
   createVibeCloudBridgeAdapter,
   DEFAULT_VIBECLOUD_API_URL,
   DEFAULT_VIBECLOUD_APP_URL,

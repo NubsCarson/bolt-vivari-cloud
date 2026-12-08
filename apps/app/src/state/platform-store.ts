@@ -21,12 +21,14 @@ import {
 } from "../vivari/bridge.ts";
 import { createChatAndRepairActions, savePendingPrompt } from "./chat-actions.ts";
 import { createCloudAndBillingActions, deriveGitHubDeployState } from "./cloud-billing-actions.ts";
+import { createGrowthActions } from "./growth-actions.ts";
 import { createWorkspaceParityActions } from "./parity-actions.ts";
 import {
   DEFAULT_AUTH,
   DEFAULT_BYOK,
   DEFAULT_CLOUD,
   DEFAULT_CONTEXT,
+  DEFAULT_GROWTH,
   DEFAULT_PUTER,
   DEFAULT_REPAIR,
   DEFAULT_SNAPSHOT_HISTORY,
@@ -50,6 +52,7 @@ export type {
   ByokState,
   CloudDeployState,
   GitHubDeployState,
+  GrowthState,
   ImportModalTab,
   LaneSelection,
   ModalKind,
@@ -188,6 +191,7 @@ function createInitialSnapshot(): PlatformSnapshot {
     starterNotice: null,
     byok: DEFAULT_BYOK,
     cloud: DEFAULT_CLOUD,
+    growth: DEFAULT_GROWTH,
     openModal: null,
     billingTab: null,
     importTab: null,
@@ -297,6 +301,7 @@ async function fetchAuthenticatedData(
     billingResult,
     cloudResult,
     byokResult,
+    portfolioResult,
     vibeCloudResult,
   ] = await Promise.allSettled([
     api.getContextProfile(),
@@ -304,6 +309,7 @@ async function fetchAuthenticatedData(
     api.getBillingSummary(),
     api.getCloudStatus(),
     api.getByokStatus(),
+    api.getPortfolioSummary ? api.getPortfolioSummary() : Promise.resolve(null),
     api.getVibeCloudStatus ? api.getVibeCloudStatus() : Promise.resolve(null),
   ]);
   const cur = getState();
@@ -312,6 +318,7 @@ async function fetchAuthenticatedData(
   const nextBilling = billingResult.status === "fulfilled" ? billingResult.value : null;
   const nextCloudStatus = cloudResult.status === "fulfilled" ? cloudResult.value : null;
   const nextByok = byokResult.status === "fulfilled" ? byokResult.value : null;
+  const nextPortfolio = portfolioResult.status === "fulfilled" ? portfolioResult.value : cur.growth.portfolio;
   const nextVibeCloud = vibeCloudResult.status === "fulfilled" ? vibeCloudResult.value : null;
   const nextFreeStarter =
     nextBilling?.freeStarter ?? nextBilling?.summary.freeStarter ?? cur.auth.freeStarter;
@@ -348,6 +355,7 @@ async function fetchAuthenticatedData(
           }
         : {}),
     },
+    growth: { ...cur.growth, portfolio: nextPortfolio },
     viewState: cur.route.kind === "home" ? deriveHomeViewState(cur.auth, nextContext) : cur.viewState,
   });
 }
@@ -927,6 +935,7 @@ export function createPlatformStore(
     },
   };
 
+  const growthActions = createGrowthActions(api, kernel);
   const navigate = options?.navigate ?? defaultBrowserNavigate;
   const puterActions = createPuterAuthActions(() => state, setState, navigate, options?.puterSdk);
 
@@ -938,10 +947,15 @@ export function createPlatformStore(
   const chatActions = createChatAndRepairActions(api, kernel, {
     puterSdk: options?.puterSdk,
     navigate,
+    onGoalCommand: growthActions.submitGoal,
   });
   const cloudBillingActions = createCloudAndBillingActions(api, kernel);
   const contextActions = createContextActions(api, () => state, setState);
-  const parityActions = createWorkspaceParityActions(api, kernel);
+  const parityActions = createWorkspaceParityActions(
+    api,
+    kernel,
+    growthActions.refreshWorkspaceGrowth,
+  );
 
   const hydrate = (): Promise<void> =>
     runHydrateFlow(
@@ -997,6 +1011,10 @@ export function createPlatformStore(
       });
     },
     ...uiControlActions,
+    setActiveTab: (tab) => {
+      uiControlActions.setActiveTab(tab);
+      if (tab === "launch" || tab === "eliza_ceo") void growthActions.refreshWorkspaceGrowth();
+    },
     selectFile: (filePath) => {
       studioController?.selectFile(filePath);
       setState({ selectedFilePath: filePath });
@@ -1018,20 +1036,14 @@ export function createPlatformStore(
     },
     openModal: (modal, initialTab) => {
       setState(resolveOpenModalPatch(modal, initialTab, state.publishTab));
-      if (modal === "billing") {
-        void cloudBillingActions.refreshBilling();
-        void cloudBillingActions.refreshByok();
-      }
-      if (modal === "publish") {
-        void cloudBillingActions.refreshCloud();
-        void cloudBillingActions.refreshVibeCloudBackendOverview();
-      }
+      if (modal === "billing") { void cloudBillingActions.refreshBilling(); void cloudBillingActions.refreshByok(); }
+      if (modal === "publish") { void cloudBillingActions.refreshCloud(); void cloudBillingActions.refreshVibeCloudBackendOverview(); }
     },
     setPublishTab: (publishTab) => setState({ publishTab }),
     clearAlert: () => setState({ urgentAlert: null, quotaBlocked: null }),
     dismissStarterNotice: () => setState({ starterNotice: null }),
     ...puterActions,
-    returnHome,
+    returnHome: () => { returnHome(); void growthActions.refreshPortfolio(); },
     ...parityActions,
     attachPreviewIframe: (frame) => {
       attachedIframe = frame;
@@ -1066,6 +1078,7 @@ export function createPlatformStore(
     ...contextActions,
     ...chatActions,
     ...cloudBillingActions,
+    ...growthActions,
     saveByokKey: (provider, apiKey, label) => saveKeyAndResumePendingPrompt(
       () => cloudBillingActions.saveByokKey(provider, apiKey, label), provider,
       () => state, setState, chatActions.sendPrompt,

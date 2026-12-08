@@ -37,6 +37,7 @@ import {
 } from "../state/types.ts";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
 import { FreeAiContinueCard } from "./FreeAiContinueCard.tsx";
+import { PortfolioPulseSection } from "./PortfolioPulseSection.tsx";
 import { PromptComposer } from "./PromptComposer.tsx";
 
 export interface ChatHomeProps {
@@ -660,7 +661,7 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
           <p className="max-w-lg text-sm leading-relaxed text-muted-foreground">
             {freeByok && !hybridFree
               ? "Build and preview an app in your browser using your own OpenRouter key."
-              : "Describe an app or attach a screenshot, then preview it in your browser."}
+              : "Describe an app in plain English, drop in a screenshot, or run a /goal to publish and grow live."}
           </p>
         </section>
 
@@ -677,7 +678,7 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
             hybridFreeEnabled={hybridFree}
             usingFreeStarter={usingFreeStarter}
             onConnectPuter={() => store.openPuterAuthBridge()}
-            placeholder="Describe an app to build, or attach a screenshot..."
+            placeholder="Describe an app to build, attach a screenshot, or run '/goal ...'..."
             onLaneChange={(lane) => store.setLane(lane)}
             onSubmit={(prompt, attachments) => void store.sendPrompt(prompt, false, attachments)}
             onEnhance={auth.authenticated ? (prompt) => store.enhancePrompt(prompt) : undefined}
@@ -832,6 +833,8 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
         )}
 
         <PersonalizedSuggestionsSection snapshot={snapshot} store={store} />
+
+        <PortfolioPulseSection snapshot={snapshot} store={store} />
       </main>
 
       <footer className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-center gap-2 px-4 py-6 text-xs text-muted-foreground">

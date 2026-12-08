@@ -9,6 +9,7 @@ import {
   resolveActiveFreeWorkspaceMode,
   type PlatformSnapshot,
   type StoreKernel,
+  type StudioTab,
 } from "./types.ts";
 
 function sortWorkspaces(list: readonly Workspace[]): Workspace[] {
@@ -645,7 +646,11 @@ function createImportExportActions(
   };
 }
 
-export function createWorkspaceParityActions(api: PlatformApiClient, kernel: StoreKernel) {
+export function createWorkspaceParityActions(
+  api: PlatformApiClient,
+  kernel: StoreKernel,
+  onWorkspaceOpened?: (workspaceId: string) => Promise<void>,
+) {
   let previewBootAbort: AbortController | null = null;
   let bootingWorkspaceId: string | null = null;
 
@@ -798,9 +803,16 @@ export function createWorkspaceParityActions(api: PlatformApiClient, kernel: Sto
     }
   };
 
-  const openWorkspace = async (workspaceId: string): Promise<void> => {
+  const openWorkspaceWithTab = async (
+    workspaceId: string,
+    initialTab?: StudioTab,
+  ): Promise<void> => {
     kernel.transitionToStudio(workspaceId, "STUDIO_BOOTING");
-    kernel.setState({ autoRepair: DEFAULT_REPAIR, snapshotHistory: DEFAULT_SNAPSHOT_HISTORY });
+    kernel.setState({
+      autoRepair: DEFAULT_REPAIR,
+      snapshotHistory: DEFAULT_SNAPSHOT_HISTORY,
+      ...(initialTab ? { activeTab: initialTab } : {}),
+    });
     try {
       const [detail, snapshot, snapshotList, backendOverviewRes] = await Promise.all([
         api.getWorkspace(workspaceId),
@@ -843,6 +855,9 @@ export function createWorkspaceParityActions(api: PlatformApiClient, kernel: Sto
         },
         viewState: "STUDIO_READY",
       });
+      if (onWorkspaceOpened) {
+        void onWorkspaceOpened(workspaceId);
+      }
       await ensureWorkspacePreviewRunning(controller, detail.workspace.id, files);
     } catch (err) {
       kernel.setState({
@@ -851,6 +866,11 @@ export function createWorkspaceParityActions(api: PlatformApiClient, kernel: Sto
       });
     }
   };
+
+  const openWorkspace = (workspaceId: string): Promise<void> => openWorkspaceWithTab(workspaceId);
+
+  const openWorkspaceTab = (workspaceId: string, tab: StudioTab): Promise<void> =>
+    openWorkspaceWithTab(workspaceId, tab);
 
   const ideActions = createStudioIdeFileAndTerminalActions(api, kernel);
   const crudActions = createWorkspaceCrudActions(api, kernel, openWorkspace);
@@ -868,6 +888,7 @@ export function createWorkspaceParityActions(api: PlatformApiClient, kernel: Sto
 
   return {
     openWorkspace,
+    openWorkspaceTab,
     refreshSnapshots,
     inspectSnapshot,
     restoreSnapshot,

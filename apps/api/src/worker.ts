@@ -511,7 +511,11 @@ async function handleApiWorkerRequest(
     if (authShortcut) {
       return finalizeApiResponse(boundedRequest, authShortcut);
     }
-  } else if (extractRawSessionCookie(boundedRequest) === null) {
+  } else if (
+    !url.pathname.startsWith("/api/growth/og/") &&
+    !url.pathname.startsWith("/api/growth/ref/") &&
+    extractRawSessionCookie(boundedRequest) === null
+  ) {
     return finalizeApiResponse(
       boundedRequest,
       jsonResponse({ error: "Authentication required" }, 401),
@@ -650,7 +654,17 @@ export default {
     }
 
     if (url.pathname.startsWith("/api/")) {
-      return await handleApiWorkerRequest(request, url, env);
+      const apiResponse = await handleApiWorkerRequest(request, url, env);
+      if (url.pathname.startsWith("/api/growth/og/")) {
+        const headers = new Headers(apiResponse.headers);
+        headers.set("cross-origin-resource-policy", "cross-origin");
+        return new Response(apiResponse.body, {
+          status: apiResponse.status,
+          statusText: apiResponse.statusText,
+          headers,
+        });
+      }
+      return apiResponse;
     }
 
     if (!env.ASSETS) {

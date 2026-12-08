@@ -15,25 +15,38 @@ import type {
   EnhancePromptResponse,
   FreeStarterStatus,
   FreeWorkspaceMode,
+  GenerateGtmPlaybookRequest,
   GitHubPushWorkspaceResult,
+  GtmArtifactStatus,
+  GtmPlaybook,
   ImageAttachment,
+  InjectStripePaywallRequest,
+  InjectViralGrowthRequest,
   ModelLane,
+  OperatorExecutionMode,
+  PortfolioSummaryResponse,
   QuotaExceededPayload,
   SqlMigrationInput,
+  StepOperatorGoalRequest,
+  StripePaywallInjectionResult,
   StudioViewState,
   SubscriptionTier,
   TopUpPackId,
+  UpdateGrowthConfigRequest,
+  UpsertTractionWeekRequest,
   VibeCloudBackendCapability,
   VibeCloudBackendOverview,
   VibeCloudBackendProvisionResult,
   VibeCloudDeployResult,
   VibeCloudProbeStatus,
+  ViralInjectionResult,
   VivariBrowserLogEntry,
   VivariFileNode,
   VivariPreviewState,
   VivariSelectedElement,
   VivariTerminalChunk,
   Workspace,
+  WorkspaceGrowthOverviewResponse,
   WorkspaceSnapshotDetailResponse,
   WorkspaceSnapshotSummary,
 } from "@repo/contracts";
@@ -43,7 +56,7 @@ import type { VivariStudioController } from "../vivari/bridge.ts";
 
 export type ThemePreference = "system" | "light" | "dark";
 export type LaneSelection = "auto" | "free_starter" | PuterPresetId | ModelLane;
-export type StudioTab = "preview" | "code" | "console";
+export type StudioTab = "preview" | "code" | "console" | "launch" | "eliza_ceo";
 export type PreviewViewport = "desktop" | "tablet" | "mobile";
 export type ModalKind = "billing" | "privacy" | "publish" | "env" | "command" | "import" | null;
 export type BillingModalTab = "plans" | "models";
@@ -124,6 +137,17 @@ export interface ByokState {
   readonly byokAllowed: boolean;
   readonly preferredProvider: ByokProvider | null;
   readonly busy: boolean;
+}
+
+export interface GrowthState {
+  readonly portfolio: PortfolioSummaryResponse | null;
+  readonly overview: WorkspaceGrowthOverviewResponse | null;
+  readonly lastPlaybook: GtmPlaybook | null;
+  readonly lastViralResult: ViralInjectionResult | null;
+  readonly lastStripeResult: StripePaywallInjectionResult | null;
+  readonly ogRefreshNonce: number;
+  readonly busy: boolean;
+  readonly busyGoal: boolean;
 }
 
 export function isFreeOpenRouterAccount({ auth, health }: Pick<PlatformSnapshot, "auth" | "health">): boolean {
@@ -273,6 +297,7 @@ export interface PlatformSnapshot {
   readonly starterNotice: StarterBlockReason;
   readonly byok: ByokState;
   readonly cloud: CloudDeployState;
+  readonly growth: GrowthState;
   readonly openModal: ModalKind;
   readonly billingTab: BillingModalTab | null;
   readonly importTab: ImportModalTab | null;
@@ -335,6 +360,7 @@ export interface PlatformStore {
   readonly clearAlert: () => void;
   readonly returnHome: () => void;
   readonly openWorkspace: (workspaceId: string) => Promise<void>;
+  readonly openWorkspaceTab: (workspaceId: string, tab: StudioTab) => Promise<void>;
   readonly renameWorkspace: (workspaceId: string, title: string) => Promise<void>;
   readonly pinWorkspace: (workspaceId: string, pinned: boolean) => Promise<void>;
   readonly duplicateWorkspace: (workspaceId: string) => Promise<void>;
@@ -416,6 +442,21 @@ export interface PlatformStore {
   readonly openPuterAuthBridge: (pendingPrompt?: { readonly prompt: string; readonly forceStudio: boolean }) => void;
   readonly dismissStarterNotice: () => void;
   readonly reportPreviewCrash: (message: string) => void;
+  readonly refreshPortfolio: () => Promise<void>;
+  readonly refreshWorkspaceGrowth: (workspaceId?: string) => Promise<void>;
+  readonly updateGrowthConfig: (input: UpdateGrowthConfigRequest) => Promise<void>;
+  readonly injectViralGrowth: (input?: InjectViralGrowthRequest) => Promise<void>;
+  readonly injectStripePaywall: (input: InjectStripePaywallRequest) => Promise<void>;
+  readonly generateGtmPlaybook: (input?: GenerateGtmPlaybookRequest) => Promise<void>;
+  readonly updateGtmArtifactStatus: (artifactId: string, status: GtmArtifactStatus) => Promise<void>;
+  readonly upsertTractionWeek: (input: UpsertTractionWeekRequest) => Promise<void>;
+  readonly submitGoal: (goalText: string, executionMode?: OperatorExecutionMode) => Promise<void>;
+  readonly approveOperatorTask: (
+    goalId: string,
+    taskId: string,
+    decision: "approve" | "skip",
+  ) => Promise<void>;
+  readonly stepOperatorGoal: (goalId: string, input?: StepOperatorGoalRequest) => Promise<void>;
 }
 
 export const DEFAULT_AUTH: AuthMeResponse = {
@@ -503,6 +544,17 @@ export const DEFAULT_REPAIR: AutoRepairState = {
   maxAttempts: 3,
   diagnosis: null,
   manualError: null,
+};
+
+export const DEFAULT_GROWTH: GrowthState = {
+  portfolio: null,
+  overview: null,
+  lastPlaybook: null,
+  lastViralResult: null,
+  lastStripeResult: null,
+  ogRefreshNonce: 0,
+  busy: false,
+  busyGoal: false,
 };
 
 export const DEFAULT_SNAPSHOT_HISTORY: SnapshotHistoryState = {

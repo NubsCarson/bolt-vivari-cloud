@@ -120,6 +120,8 @@ function applyFreeStarterPatch(
   });
 }
 
+const GOAL_COMMAND_PATTERN = /^\/goal(?:\s+([\s\S]*))?$/i;
+
 export function resolveTurnExecutionRoute(
   state: PlatformSnapshot,
   forceStudio: boolean,
@@ -545,10 +547,17 @@ async function runPromptTurn(
   setAbort: (abort: AbortController | null) => void,
   puterSdk: PuterSdkClient | undefined,
   navigate: (path: string) => void,
+  onGoalCommand?: (goalText: string) => Promise<void>,
 ): Promise<void> {
   const prompt = rawPrompt.trim();
   const safeAttachments = attachments && attachments.length > 0 ? [...attachments] : undefined;
   if (!prompt || kernel.getState().busyChat) return;
+
+  const goalMatch = GOAL_COMMAND_PATTERN.exec(prompt);
+  if (goalMatch && onGoalCommand) {
+    await onGoalCommand(goalMatch[1]?.trim() ?? "");
+    return;
+  }
 
   try {
     if (!kernel.getState().auth.authenticated) {
@@ -799,6 +808,7 @@ export function createChatAndRepairActions(
   options?: {
     readonly puterSdk?: PuterSdkClient;
     readonly navigate?: (path: string) => void;
+    readonly onGoalCommand?: (goalText: string) => Promise<void>;
   },
 ) {
   let activeAbort: AbortController | null = null;
@@ -832,6 +842,7 @@ export function createChatAndRepairActions(
       setAbort,
       options?.puterSdk,
       navigate,
+      options?.onGoalCommand,
     );
 
   const enhancePrompt = async (rawPrompt: string): Promise<EnhancePromptResponse | null> => {

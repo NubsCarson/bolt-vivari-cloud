@@ -61,6 +61,7 @@ import {
 import { createCloudRoutes } from "./routes/cloud.ts";
 import { createContextRoutes } from "./routes/context.ts";
 import { createGitHubImportRoutes } from "./routes/github-import.ts";
+import { createGrowthRoutes, seedDemoPortfolioForUser } from "./routes/growth.ts";
 import { applyFileOpsToFiles, findSnapshotWithPosition } from "./routes/snapshot-utils.ts";
 import {
   checkStorageQuotaForWrite,
@@ -146,6 +147,7 @@ const KNOWN_EXACT_API_PATHS = new Set([
   "/api/cloud/vercel/deploy",
   "/api/cloud/eliza/roadmap",
   "/api/cloud/eliza/provision",
+  "/api/growth/portfolio",
 ]);
 
 const KNOWN_DYNAMIC_API_PATTERNS: readonly RegExp[] = [
@@ -161,6 +163,8 @@ const KNOWN_DYNAMIC_API_PATTERNS: readonly RegExp[] = [
   /^\/api\/workspaces\/[^/]+\/snapshots\/latest$/,
   /^\/api\/workspaces\/[^/]+\/snapshots\/[^/]+$/,
   /^\/api\/workspaces\/[^/]+\/snapshots\/[^/]+\/restore$/,
+  /^\/api\/workspaces\/[^/]+\/(?:growth|goals)(?:\/|$)/,
+  /^\/api\/growth\//,
   /^\/api\/cloud\/byok\/[^/]+$/,
   /^\/api\/cloud\/vercel\/deployments\/[^/]+\/events$/,
 ];
@@ -580,6 +584,29 @@ export function finalizeApiResponse(request: Request, response: Response): Respo
       headers,
     });
   }
+  if (pathname.startsWith("/api/growth/og/")) {
+    const headers = new Headers(response.headers);
+    headers.set("x-content-type-options", "nosniff");
+    headers.set("referrer-policy", "strict-origin-when-cross-origin");
+    if (!headers.has("cross-origin-resource-policy")) {
+      headers.set("cross-origin-resource-policy", "cross-origin");
+    }
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  }
+  if (pathname.startsWith("/api/growth/ref/")) {
+    const headers = new Headers(response.headers);
+    headers.set("x-content-type-options", "nosniff");
+    headers.set("referrer-policy", "strict-origin-when-cross-origin");
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  }
   return applySecurityHeaders(response, {
     allowSameOriginResource: pathname === "/api/auth/avatar",
   });
@@ -878,6 +905,63 @@ function buildApiContextRoutes(params: {
   });
 }
 
+function buildApiAuthRoutes(params: {
+  readonly db: DbStore;
+  readonly repos: DbRepositories;
+  readonly cipher: FieldCipher;
+  readonly billingService: BillingService;
+  readonly googleOAuth: GoogleOAuthConfig | null;
+  readonly allowDemoMode: boolean;
+  readonly resolveTier: (userId: string) => SubscriptionTier;
+  readonly getFreeStarterStatus: (userId: string) => FreeStarterStatus;
+  readonly fetchImpl?: typeof fetch;
+}) {
+  const {
+    db,
+    repos,
+    cipher,
+    billingService,
+    googleOAuth,
+    allowDemoMode,
+    resolveTier,
+    getFreeStarterStatus,
+    fetchImpl,
+  } = params;
+  return createAuthRoutes({
+    db,
+    repos,
+    cipher,
+    googleOAuth,
+    allowDemoMode,
+    hasLiveStripe: billingService.isStripeLiveConfigured(),
+    getFreeStarterStatus,
+    getCreditSummary: (userId) => {
+      const user = repos.users.findById(userId);
+      return billingService.getCreditSummary(userId, { isDemo: user?.isDemo ?? false });
+    },
+    onDemoSeeded: (userId) => {
+      billingService.ensureAccount(userId, { tier: resolveTier(userId) });
+      const syncedAt = Date.now();
+      const profile = repos.contextProfiles.upsert({
+        userId,
+        sourceMode: "demo_seed",
+        profile: DEMO_MAYA_LIN_PROFILE,
+        sourceStats: {
+          emailsAnalyzed: 18,
+          calendarEventsAnalyzed: 12,
+          lastWindowDays: 30,
+          syncedAt,
+        },
+      });
+      if (repos.buildSuggestions.listByUserId(userId).length === 0) {
+        repos.buildSuggestions.replaceForUser(userId, profile.id, DEMO_MAYA_LIN_SUGGESTIONS);
+      }
+      seedDemoPortfolioForUser(repos, userId, profile.profile);
+    },
+    ...(fetchImpl ? { fetchImpl } : {}),
+  });
+}
+
 function createApiRequestHandler(params: {
   readonly repos: DbRepositories;
   readonly allowDemoMode: boolean;
@@ -888,6 +972,7 @@ function createApiRequestHandler(params: {
   readonly maybeRunHousekeeping: () => void;
   readonly authRoutes: { handle(request: Request): Promise<Response | null> };
   readonly billingRoutes: { handleWebhook(request: Request): Promise<Response> };
+  readonly growthRoutes: { handlePublic(request: Request): Response | null };
   readonly dispatchAuthenticated: (
     request: Request,
     session: AuthenticatedSession,
@@ -934,6 +1019,11 @@ function createApiRequestHandler(params: {
         boundedRequest,
         await params.billingRoutes.handleWebhook(boundedRequest),
       );
+    }
+
+    const publicGrowthResponse = params.growthRoutes.handlePublic(boundedRequest);
+    if (publicGrowthResponse) {
+      return finalizeResponse(boundedRequest, publicGrowthResponse);
     }
 
     if (url.pathname === "/api/auth/avatar" && method === "GET") {
@@ -1116,36 +1206,15 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
     };
   };
 
-  const authRoutes = createAuthRoutes({
+  const authRoutes = buildApiAuthRoutes({
     db,
     repos,
     cipher,
+    billingService,
     googleOAuth,
     allowDemoMode,
-    hasLiveStripe: billingService.isStripeLiveConfigured(),
+    resolveTier,
     getFreeStarterStatus,
-    getCreditSummary: (userId) => {
-      const user = repos.users.findById(userId);
-      return billingService.getCreditSummary(userId, { isDemo: user?.isDemo ?? false });
-    },
-    onDemoSeeded: (userId) => {
-      billingService.ensureAccount(userId, { tier: resolveTier(userId) });
-      const syncedAt = Date.now();
-      const profile = repos.contextProfiles.upsert({
-        userId,
-        sourceMode: "demo_seed",
-        profile: DEMO_MAYA_LIN_PROFILE,
-        sourceStats: {
-          emailsAnalyzed: 18,
-          calendarEventsAnalyzed: 12,
-          lastWindowDays: 30,
-          syncedAt,
-        },
-      });
-      if (repos.buildSuggestions.listByUserId(userId).length === 0) {
-        repos.buildSuggestions.replaceForUser(userId, profile.id, DEMO_MAYA_LIN_SUGGESTIONS);
-      }
-    },
     ...(fetchImpl ? { fetchImpl } : {}),
   });
 
@@ -1193,6 +1262,12 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
     managedProvisioningEnabled,
     ...(env.GITHUB_BASE_URL?.trim() ? { githubBaseUrl: env.GITHUB_BASE_URL.trim() } : {}),
     ...(fetchImpl ? { fetchImpl } : {}),
+  });
+
+  const growthRoutes = createGrowthRoutes({
+    repos,
+    appBaseUrl,
+    gatewayConfig,
   });
 
   const githubImportRoutes = createGitHubImportRoutes({
@@ -1288,6 +1363,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
   ): Promise<Response | null> {
     const handlers = [
       () => chatRoutes.handle(request, session),
+      () => growthRoutes.handle(request, session),
       () => workspaceRoutes.handle(request, session),
       () => githubImportRoutes.handle(request, session),
       () => contextRoutes.handle(request, session),
@@ -1313,6 +1389,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
     maybeRunHousekeeping,
     authRoutes,
     billingRoutes,
+    growthRoutes,
     dispatchAuthenticated,
   });
 

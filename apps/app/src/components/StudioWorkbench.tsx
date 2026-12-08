@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   ArrowUpRight,
+  Bot,
   Check,
   ChevronRight,
   Code2,
@@ -15,6 +16,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   RefreshCw,
+  Rocket,
   RotateCcw,
   Smartphone,
   Tablet,
@@ -45,7 +47,9 @@ import {
   isUsingFreeStarterLane,
 } from "../state/types.ts";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
+import { ElizaCeoPanel } from "./ElizaCeoPanel.tsx";
 import { FreeAiContinueCard } from "./FreeAiContinueCard.tsx";
+import { LaunchGtmPanel } from "./LaunchGtmPanel.tsx";
 import { PromptComposer } from "./PromptComposer.tsx";
 import { StudioCodeView } from "./StudioCodeView.tsx";
 import { StudioTerminalView } from "./StudioTerminalView.tsx";
@@ -447,7 +451,7 @@ function StudioChatRail({
               ? "Opening workspace…"
               : snapshot.chatIntent === "discuss"
                 ? "Ask a question or plan changes without editing files..."
-                : "Ask for a change, fix, or new feature..."
+                : "Ask for a change, fix, or run '/goal <objective>' for Eliza CEO..."
           }
           onLaneChange={(lane) => store.setLane(lane)}
           onSubmit={(prompt, attachments) => void store.sendPrompt(prompt, true, attachments)}
@@ -623,6 +627,14 @@ function StudioWorkbenchToolbar({
             {detectedError && !autoRepair.active && (
               <span className="size-1.5 rounded-full bg-destructive" aria-hidden="true" />
             )}
+          </TabsTrigger>
+          <TabsTrigger value="launch" className="h-7 px-2.5 text-xs">
+            <Rocket className="size-3.5" aria-hidden="true" />
+            <span>Launch</span>
+          </TabsTrigger>
+          <TabsTrigger value="eliza_ceo" className="h-7 px-2.5 text-xs">
+            <Bot className="size-3.5" aria-hidden="true" />
+            <span>Eliza CEO</span>
           </TabsTrigger>
         </TabsList>
       </div>
@@ -942,6 +954,13 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
               onClear={() => store.clearTerminal()}
               onClearBrowserLogs={() => store.clearBrowserLogs()}
             />
+          </TabsContent>
+          <TabsContent value="launch" className="min-h-0 flex-1 overflow-y-auto rounded-xl border border-border bg-card p-4">
+            <LaunchGtmPanel snapshot={snapshot} store={store} />
+          </TabsContent>
+
+          <TabsContent value="eliza_ceo" className="min-h-0 flex-1 overflow-y-auto rounded-xl border border-border bg-card p-4">
+            <ElizaCeoPanel snapshot={snapshot} store={store} />
           </TabsContent>
         </Tabs>
       </section>
