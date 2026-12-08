@@ -58,7 +58,7 @@ function ProviderApiKeyRow({
   const meta = PROVIDER_META[provider];
 
   return (
-    <Card className="gap-2.5 p-3.5">
+    <Card className="gap-2.5 bg-surface-chrome/80 p-3.5 shadow-panel">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <span className="text-sm font-semibold text-foreground">{meta.name}</span>
@@ -139,7 +139,7 @@ export function ModelsByokPanel({ snapshot, store }: ModelsByokPanelProps) {
     <div className="flex flex-col gap-4">
       {hybridFree && (
         <>
-          <Card className="gap-3 p-4">
+          <Card className="gap-3 bg-surface-elevated p-4 shadow-elevated">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex min-w-0 flex-col gap-1">
                 <div className="flex items-center gap-2">

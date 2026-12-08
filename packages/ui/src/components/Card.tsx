@@ -11,12 +11,12 @@ export type CardTitleProps = ComponentProps<"h3">;
 /** A surface that groups what belongs to one thing. */
 export function Card({ asChild = false, className, ...props }: CardProps) {
   const Comp = asChild ? Slot : "div";
-  return <Comp className={cn("flex flex-col gap-4 rounded-lg border border-border bg-card p-6 text-card-foreground transition-colors", className)} {...props} />;
+  return <Comp className={cn("flex flex-col gap-4 rounded-xl border border-border bg-card p-6 text-card-foreground shadow-panel transition-[background-color,border-color,box-shadow]", className)} {...props} />;
 }
 
 /** The name of what a `Card` holds. */
 export function CardTitle({ className, ...props }: CardTitleProps) {
-  return <h3 className={cn("text-base leading-none font-semibold", className)} {...props} />;
+  return <h3 className={cn("text-base leading-none font-semibold tracking-tight", className)} {...props} />;
 }
 
 /** The actions of a `Card`, in a row at its end. */

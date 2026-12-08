@@ -127,17 +127,21 @@ export function PuterAuthBridge({
   return (
     <main
       ref={attachStatusCheck}
+      data-obsidian="hero-glow"
       className="flex min-h-dvh w-full items-center justify-center bg-background px-4 py-12 text-foreground"
     >
-      <div className="w-full max-w-md rounded-xl border border-border bg-card/80 p-6 shadow-sm sm:p-8">
+      <div
+        data-obsidian="glass"
+        className="w-full max-w-md rounded-xl border border-border p-6 shadow-elevated sm:p-8"
+      >
         <div className="flex items-center justify-between gap-3">
           <BridgeWordmark />
-          <span className="rounded-md border border-border bg-background/80 px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
+          <span className="rounded-md border border-border bg-surface-elevated px-2 py-0.5 font-mono text-[11px] text-muted-foreground shadow-control">
             Free AI
           </span>
         </div>
 
-        <h1 className="mt-6 text-xl font-semibold tracking-tight text-foreground">
+        <h1 className="mt-6 text-xl font-semibold tracking-tighter text-foreground">
           {connectedUser ? "Puter connected" : "Continue free with Puter"}
         </h1>
         <p className="mt-2 text-sm leading-relaxed text-muted-foreground">

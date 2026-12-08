@@ -16,9 +16,9 @@ export function Progress({ value, max = 100, className, ...props }: ProgressProp
   const done = value == null ? null : max > 0 ? Math.min(Math.max(value, 0), max) : 0;
   const ratio = done === null || max <= 0 ? 0 : done / max;
   return (
-    <ProgressPrimitive.Root value={done} max={safeMax} className={cn("h-2 w-full overflow-hidden rounded-lg bg-secondary", className)} {...props}>
+    <ProgressPrimitive.Root value={done} max={safeMax} className={cn("h-2 w-full overflow-hidden rounded-full border border-border bg-background/80 shadow-inset", className)} {...props}>
       <ProgressPrimitive.Indicator
-        className={cn("size-full origin-left bg-primary transition-transform", done === null && "animate-pulse")}
+        className={cn("size-full origin-left rounded-full bg-primary transition-transform", done === null && "animate-pulse")}
         style={done === null ? undefined : { transform: `scaleX(${ratio})` }}
       />
     </ProgressPrimitive.Root>

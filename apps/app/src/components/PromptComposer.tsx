@@ -28,6 +28,7 @@ export interface PromptComposerProps {
   readonly busyEnhance?: boolean;
   readonly placeholder: string;
   readonly compact?: boolean;
+  readonly hero?: boolean;
   readonly freeStarter?: FreeStarterStatus | null;
   readonly puter?: PuterAuthState;
   readonly hybridFreeEnabled?: boolean;
@@ -167,7 +168,7 @@ function LanePickerPopover({
   return (
     <Popover
       triggerLabel="Select model lane"
-      triggerClassName="h-8 max-w-44 rounded-lg border-transparent bg-transparent px-2 text-xs font-normal text-muted-foreground hover:bg-accent hover:text-foreground"
+      triggerClassName="h-7 max-w-36 shrink-0 rounded-lg border-transparent bg-transparent px-2 text-xs font-normal text-muted-foreground hover:bg-surface-elevated hover:text-foreground"
       contentClassName="w-64 p-1.5"
       trigger={
         <>
@@ -333,7 +334,7 @@ function ContextFilePickerPopover({
   return (
     <Popover
       triggerLabel="Add file context"
-      triggerClassName="size-8 rounded-lg border-transparent bg-transparent p-0 text-muted-foreground hover:bg-accent hover:text-foreground"
+      triggerClassName="size-7 shrink-0 rounded-lg border-transparent bg-transparent p-0 text-muted-foreground hover:bg-surface-elevated hover:text-foreground"
       contentClassName="w-64 p-2"
       trigger={<AtSign className="size-3.5" aria-hidden="true" />}
     >
@@ -411,6 +412,7 @@ function SelectedElementChip({
 
 function ComposerToolbar({
   compact,
+  hero,
   disabled,
   busy,
   busyEnhance,
@@ -436,6 +438,7 @@ function ComposerToolbar({
   onStop,
 }: {
   readonly compact: boolean;
+  readonly hero: boolean;
   readonly disabled: boolean;
   readonly busy: boolean;
   readonly busyEnhance: boolean;
@@ -461,8 +464,8 @@ function ComposerToolbar({
   readonly onStop?: () => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-      <div className="flex flex-wrap items-center gap-1">
+    <div className="flex flex-nowrap items-center justify-between gap-1.5 pt-1">
+      <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1 overflow-x-auto">
         <Input
           ref={fileInputRef}
           id={compact ? "studio-image-upload" : "home-image-upload"}
@@ -496,9 +499,9 @@ function ComposerToolbar({
             attachmentsCount >= MAX_CHAT_IMAGE_ATTACHMENTS
           }
           onClick={() => fileInputRef.current?.click()}
-          className="size-8 rounded-lg text-muted-foreground hover:text-foreground"
+          className="size-7 shrink-0 rounded-lg text-muted-foreground hover:bg-surface-elevated hover:text-foreground"
         >
-          <ImagePlus className="size-4" aria-hidden="true" />
+          <ImagePlus className="size-3.5" aria-hidden="true" />
         </Button>
 
         {onAddContextFile && availableFiles.length > 0 && (
@@ -513,15 +516,17 @@ function ComposerToolbar({
           <div
             role="group"
             aria-label="Chat mode"
-            className="inline-flex items-center rounded-lg border border-border bg-background p-0.5 text-xs"
+            data-obsidian="segmented"
+            className="inline-flex shrink-0 items-center rounded-lg p-0.5 text-xs"
           >
             <button
               type="button"
               aria-pressed={chatIntent === "build"}
+              data-obsidian={chatIntent === "build" ? "segmented-active" : undefined}
               onClick={() => onChatIntentChange("build")}
-              className={`rounded-md px-2 py-0.5 font-medium transition-colors ${
+              className={`rounded-md px-2 py-0.5 font-medium transition-[background-color,color,box-shadow] ${
                 chatIntent === "build"
-                  ? "bg-accent text-foreground"
+                  ? "text-foreground"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
@@ -530,10 +535,11 @@ function ComposerToolbar({
             <button
               type="button"
               aria-pressed={chatIntent === "discuss"}
+              data-obsidian={chatIntent === "discuss" ? "segmented-active" : undefined}
               onClick={() => onChatIntentChange("discuss")}
-              className={`rounded-md px-2 py-0.5 font-medium transition-colors ${
+              className={`rounded-md px-2 py-0.5 font-medium transition-[background-color,color,box-shadow] ${
                 chatIntent === "discuss"
-                  ? "bg-accent text-foreground"
+                  ? "text-foreground"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
@@ -551,14 +557,14 @@ function ComposerToolbar({
             title="Enhance prompt"
             disabled={disabled || busy || busyEnhance || !draftHasText}
             onClick={onEnhance}
-            className="h-8 gap-1.5 rounded-lg px-2 text-xs text-muted-foreground hover:text-foreground"
+            className="h-7 shrink-0 gap-1 rounded-lg px-2 text-xs text-muted-foreground hover:bg-surface-elevated hover:text-foreground"
           >
             {busyEnhance ? (
               <Spinner size="sm" aria-hidden />
             ) : (
               <Wand2 className="size-3.5" aria-hidden="true" />
             )}
-            <span className={compact ? "hidden sm:inline" : undefined}>Enhance</span>
+            <span className={compact ? "hidden xl:inline" : undefined}>Enhance</span>
           </Button>
         )}
 
@@ -575,7 +581,7 @@ function ComposerToolbar({
         />
       </div>
 
-      <div className="flex items-center gap-1.5">
+      <div className="flex shrink-0 items-center gap-1.5">
         {busy && onStop ? (
           <Button
             type="button"
@@ -583,10 +589,21 @@ function ComposerToolbar({
             size="icon"
             aria-label="Stop generation"
             onClick={onStop}
-            className="size-8 rounded-full"
+            className="size-8 rounded-full shadow-control"
           >
             <Square className="size-3" aria-hidden="true" />
           </Button>
+        ) : hero && !compact ? (
+          <button
+            type="submit"
+            disabled={disabled || !draftHasText || busy}
+            aria-label="Send prompt"
+            data-obsidian="discover-cta"
+            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-primary px-3.5 text-xs font-medium text-primary-foreground shadow-control transition-opacity disabled:pointer-events-none disabled:opacity-45"
+          >
+            <span>Build</span>
+            <ArrowUp className="size-3.5" aria-hidden="true" />
+          </button>
         ) : (
           <Button
             type="submit"
@@ -594,7 +611,7 @@ function ComposerToolbar({
             size="icon"
             disabled={disabled || !draftHasText || busy}
             aria-label="Send prompt"
-            className="size-8 rounded-full"
+            className="size-8 rounded-full shadow-control"
           >
             <ArrowUp className="size-4" aria-hidden="true" />
           </Button>
@@ -620,7 +637,8 @@ function InlineMentionListbox({
     <div
       role="listbox"
       aria-label="Matching workspace files"
-      className="flex flex-wrap items-center gap-1 rounded-lg border border-border bg-muted/40 p-1.5"
+      data-obsidian="glass"
+      className="flex flex-wrap items-center gap-1 rounded-xl border border-border p-1.5 shadow-menu"
     >
       {files.map((filePath, idx) => {
         const active = idx === activeIndex;
@@ -633,7 +651,9 @@ function InlineMentionListbox({
             onMouseEnter={() => onHover(idx)}
             onClick={() => onSelect(filePath)}
             className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono text-xs text-foreground transition-colors ${
-              active ? "bg-accent ring-1 ring-border" : "bg-background hover:bg-accent"
+              active
+                ? "bg-surface-elevated shadow-control"
+                : "bg-transparent hover:bg-surface-elevated/70"
             }`}
           >
             <FileCode2 className="size-3 text-muted-foreground" aria-hidden="true" />
@@ -653,6 +673,7 @@ export function PromptComposer({
   busyEnhance = false,
   placeholder,
   compact = false,
+  hero = false,
   freeStarter = null,
   puter,
   hybridFreeEnabled = false,
@@ -790,8 +811,8 @@ export function PromptComposer({
         event.preventDefault();
         submitNow();
       }}
-      className={`flex flex-col gap-2 rounded-xl border bg-card p-3 transition-colors focus-within:border-foreground/30 ${
-        dragActive ? "border-foreground/50 bg-accent/40" : "border-border"
+      className={`flex flex-col gap-2 rounded-xl border bg-card p-3 shadow-elevated transition-[border-color,box-shadow] focus-within:border-ring ${
+        dragActive ? "border-ring bg-surface-elevated" : "border-border"
       }`}
     >
       <AttachmentStrip attachments={attachments} onRemove={removeAttachment} />
@@ -877,6 +898,7 @@ export function PromptComposer({
 
       <ComposerToolbar
         compact={compact}
+        hero={hero}
         disabled={disabled}
         busy={busy}
         busyEnhance={busyEnhance}

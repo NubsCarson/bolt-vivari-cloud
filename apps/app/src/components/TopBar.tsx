@@ -42,14 +42,21 @@ function themeLabel(current: ThemePreference): string {
   return "System theme (switch to dark)";
 }
 
-function Wordmark({ onClick }: { readonly onClick: () => void }) {
+function Wordmark({
+  onClick,
+  compactOnMobile = false,
+}: {
+  readonly onClick: () => void;
+  readonly compactOnMobile?: boolean;
+}) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className="inline-flex items-center gap-1.5 rounded-lg px-1.5 py-1 font-mono text-sm font-semibold tracking-tight text-foreground transition-colors hover:bg-accent"
+      aria-label="vibecel home"
+      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-1.5 py-1 font-mono text-xs font-semibold whitespace-nowrap tracking-tight text-foreground transition-colors hover:bg-accent sm:text-sm"
     >
-      <svg viewBox="0 0 64 64" className="size-4.5 shrink-0 text-foreground" aria-hidden="true">
+      <svg viewBox="0 0 64 64" className="size-4 shrink-0 text-foreground sm:size-4.5" aria-hidden="true">
         <polygon points="4,8 60,8 32,58" fill="currentColor" />
         <rect x="11" y="19" width="42" height="5" fill="var(--background)" />
         <rect x="13" y="24" width="16" height="6" fill="var(--background)" />
@@ -61,7 +68,7 @@ function Wordmark({ onClick }: { readonly onClick: () => void }) {
         <rect x="38" y="25" width="3" height="3" fill="currentColor" />
         <rect x="42" y="28" width="3" height="3" fill="currentColor" />
       </svg>
-      <span>
+      <span className={compactOnMobile ? "hidden sm:inline" : undefined}>
         <span className="text-muted-foreground">&lt;</span>
         <span>vibecel</span>
         <span className="text-muted-foreground">/&gt;</span>
@@ -112,7 +119,7 @@ function AccountMenu({ snapshot, store }: TopBarProps) {
   return (
     <Popover
       triggerLabel="Account menu"
-      triggerClassName="h-8 rounded-lg border-border/80 bg-transparent px-2 text-xs text-foreground"
+      triggerClassName="h-8 rounded-lg border border-border bg-surface-elevated/90 px-2.5 text-xs text-foreground shadow-control transition-colors hover:bg-accent"
       trigger={
         <>
           {auth.user?.avatarUrl ? (
@@ -379,7 +386,7 @@ export function TopBar({ snapshot, store }: TopBarProps) {
 
   if (route.kind === "studio") {
     return (
-      <header className="sticky top-0 z-30 flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border bg-background/90 px-3 backdrop-blur-xl">
+      <header className="sticky top-0 z-30 flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-chrome/90 px-3 backdrop-blur-xl">
         <div className="flex min-w-0 items-center gap-1.5">
           {auth.authenticated && (
             <Button
@@ -389,18 +396,18 @@ export function TopBar({ snapshot, store }: TopBarProps) {
               aria-label={snapshot.sidebarOpen ? "Hide projects sidebar" : "Show projects sidebar"}
               title="Projects sidebar (⌘\)"
               onClick={() => store.toggleSidebar()}
-              className="size-8 shrink-0 text-muted-foreground hover:text-foreground"
+              className="size-8 shrink-0 rounded-lg text-muted-foreground hover:bg-surface-elevated hover:text-foreground"
             >
               <PanelLeft className="size-4" aria-hidden="true" />
             </Button>
           )}
-          <Wordmark onClick={() => store.returnHome()} />
-          <span className="text-muted-foreground/60" aria-hidden="true">
+          <Wordmark onClick={() => store.returnHome()} compactOnMobile />
+          <span className="hidden text-muted-foreground/60 sm:inline" aria-hidden="true">
             /
           </span>
           <Popover
             triggerLabel="Switch workspace"
-            triggerClassName="h-8 max-w-52 rounded-lg border-transparent bg-transparent px-2 text-xs font-medium text-foreground hover:border-border hover:bg-accent"
+            triggerClassName="h-8 max-w-28 rounded-lg border-transparent bg-transparent px-1.5 text-xs font-medium text-foreground hover:border-border hover:bg-surface-elevated hover:shadow-control sm:max-w-52 sm:px-2"
             trigger={
               <>
                 <span className="truncate">{activeWorkspace?.title ?? "Untitled"}</span>
@@ -442,7 +449,7 @@ export function TopBar({ snapshot, store }: TopBarProps) {
           </Popover>
         </div>
 
-        <nav aria-label="Studio toolbar" className="flex items-center gap-1.5">
+        <nav aria-label="Studio toolbar" className="flex shrink-0 items-center gap-1 sm:gap-1.5">
           <VersionHistoryPopover snapshot={snapshot} store={store} />
 
           <Button
@@ -450,10 +457,10 @@ export function TopBar({ snapshot, store }: TopBarProps) {
             size="sm"
             onClick={() => store.openModal("env")}
             aria-label="Environment variables"
-            className="h-8 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+            className="hidden h-8 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground sm:inline-flex"
           >
             <KeyRound className="size-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">Env</span>
+            <span className="hidden md:inline">Env</span>
             {envCount > 0 && (
               <span className="font-mono text-xs text-foreground tabular-nums">{envCount}</span>
             )}
@@ -464,17 +471,17 @@ export function TopBar({ snapshot, store }: TopBarProps) {
             size="sm"
             onClick={() => void store.exportWorkspaceZip()}
             aria-label="Export workspace as ZIP"
-            className="h-8 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+            className="hidden h-8 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground sm:inline-flex"
           >
             <Download className="size-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">Export</span>
+            <span className="hidden md:inline">Export</span>
           </Button>
 
           <Button
             variant="primary"
             size="sm"
             onClick={() => store.openModal("publish")}
-            className="h-8 rounded-lg px-3 text-xs font-medium"
+            className="h-8 rounded-lg px-2.5 text-xs font-medium whitespace-nowrap shadow-control sm:px-3.5"
           >
             Publish
           </Button>
@@ -482,7 +489,7 @@ export function TopBar({ snapshot, store }: TopBarProps) {
           <ThemeToggleButton theme={theme} onToggle={() => store.setTheme(nextTheme(theme))} />
 
           {showDemoBadge && (
-            <span className="hidden h-6 items-center rounded-md border border-border bg-card px-2 font-mono text-xs text-muted-foreground md:inline-flex">
+            <span className="hidden h-6 items-center rounded-md border border-border bg-surface-elevated px-2 font-mono text-xs text-muted-foreground shadow-control md:inline-flex">
               Sandbox Demo
             </span>
           )}
@@ -507,9 +514,9 @@ export function TopBar({ snapshot, store }: TopBarProps) {
   }
 
   return (
-    <header className="sticky top-0 z-30 w-full px-4 pt-4">
-      <div className="mx-auto flex h-12 w-full max-w-4xl items-center justify-between gap-3 rounded-xl border border-border/70 bg-background/80 px-3 backdrop-blur-xl">
-        <div className="flex min-w-0 items-center gap-2">
+    <header className="sticky top-0 z-30 w-full px-2.5 pt-3 sm:px-4 sm:pt-3.5">
+      <div className="mx-auto flex h-12 w-full max-w-5xl items-center justify-between gap-1.5 rounded-xl border border-border bg-surface-chrome/85 px-2 shadow-elevated backdrop-blur-xl sm:gap-3 sm:px-3">
+        <div className="flex min-w-0 items-center gap-1 sm:gap-1.5">
           {auth.authenticated && (
             <Button
               type="button"
@@ -518,7 +525,7 @@ export function TopBar({ snapshot, store }: TopBarProps) {
               aria-label={snapshot.sidebarOpen ? "Hide projects sidebar" : "Show projects sidebar"}
               title="Projects sidebar (⌘\)"
               onClick={() => store.toggleSidebar()}
-              className="size-8 shrink-0 text-muted-foreground hover:text-foreground"
+              className="size-8 shrink-0 rounded-lg text-muted-foreground hover:bg-surface-elevated hover:text-foreground"
             >
               <PanelLeft className="size-4" aria-hidden="true" />
             </Button>
@@ -527,7 +534,7 @@ export function TopBar({ snapshot, store }: TopBarProps) {
           {auth.authenticated && workspaces.length > 0 && (
             <Popover
               triggerLabel="Workspaces"
-              triggerClassName="hidden h-7 rounded-lg border-transparent bg-transparent px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground sm:inline-flex"
+              triggerClassName="hidden h-7 rounded-lg border-transparent bg-transparent px-2 text-xs text-muted-foreground hover:bg-surface-elevated hover:text-foreground sm:inline-flex"
               trigger={
                 <>
                   <span>Projects</span>
@@ -556,23 +563,23 @@ export function TopBar({ snapshot, store }: TopBarProps) {
           )}
         </div>
 
-        <nav aria-label="Workspace controls" className="flex items-center gap-2">
+        <nav aria-label="Workspace controls" className="flex shrink-0 items-center gap-1 sm:gap-1.5">
           <button
             type="button"
             onClick={() => store.openModal("command")}
             aria-label="Open command palette"
-            className="inline-flex h-8 items-center gap-2 rounded-lg border border-border/80 bg-card/70 px-2.5 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
+            className="inline-flex size-8 shrink-0 items-center justify-center gap-2 rounded-lg border border-border bg-background/75 text-xs text-muted-foreground shadow-inset transition-colors hover:border-input hover:text-foreground sm:w-auto sm:px-2.5"
           >
-            <Search className="size-3.5" aria-hidden="true" />
+            <Search className="size-3.5 shrink-0" aria-hidden="true" />
             <span className="hidden sm:inline">Search...</span>
-            <Kbd>⌘K</Kbd>
+            <Kbd className="hidden sm:inline-flex">⌘K</Kbd>
           </button>
 
           {showLowCredits && availableCredits !== null && (
             <button
               type="button"
               onClick={() => store.openModal("billing")}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-warn/40 bg-warn/10 px-2.5 font-mono text-xs text-warn tabular-nums transition-colors hover:bg-warn/15"
+              className="hidden h-8 items-center gap-1.5 rounded-lg border border-warn/40 bg-warn/10 px-2.5 font-mono text-xs text-warn tabular-nums transition-colors hover:bg-warn/15 sm:inline-flex"
             >
               {formatUsdCents(availableCredits)} left
             </button>
@@ -581,7 +588,7 @@ export function TopBar({ snapshot, store }: TopBarProps) {
           <ThemeToggleButton theme={theme} onToggle={() => store.setTheme(nextTheme(theme))} />
 
           {showDemoBadge && (
-            <span className="hidden h-6 items-center rounded-md border border-border bg-card px-2 font-mono text-xs text-muted-foreground md:inline-flex">
+            <span className="hidden h-6 items-center rounded-md border border-border bg-surface-elevated px-2 font-mono text-xs text-muted-foreground shadow-control md:inline-flex">
               Sandbox Demo
             </span>
           )}
@@ -590,12 +597,12 @@ export function TopBar({ snapshot, store }: TopBarProps) {
             <AccountMenu snapshot={snapshot} store={store} />
           ) : (
             <Button
-              variant="ghost"
+              variant="outline"
               size="sm"
               aria-label="Sign in with Google"
               data-auth-url="/api/auth/google/start?mode=signin"
               onClick={() => void store.startGoogleAuth("signin")}
-              className="h-8 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+              className="h-8 shrink-0 rounded-lg px-2.5 text-xs font-medium whitespace-nowrap shadow-control sm:px-3"
             >
               Sign in
             </Button>

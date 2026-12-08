@@ -33,7 +33,7 @@ export function FreeAiContinueCard({ snapshot, store, compact = false }: FreeAiC
     <section
       role="region"
       aria-label="Continue building options"
-      className={`flex flex-col gap-3 rounded-xl border border-border bg-card/90 text-left ${
+      className={`flex flex-col gap-3 rounded-xl border border-border bg-surface-chrome/90 text-left shadow-panel ${
         compact ? "p-3" : "p-4"
       }`}
     >

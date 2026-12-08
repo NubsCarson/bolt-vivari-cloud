@@ -596,7 +596,8 @@ function OpenFileTabsBar({
     <div
       role="tablist"
       aria-label="Open files"
-      className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border bg-muted/20 px-2 py-1"
+      data-obsidian="scroll"
+      className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border bg-surface-chrome/70 px-2 py-1.5"
     >
       {tabs.map((tabPath) => {
         const isActive = tabPath === activePath;
@@ -605,10 +606,10 @@ function OpenFileTabsBar({
         return (
           <div
             key={tabPath}
-            className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-xs transition-colors ${
+            className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-xs transition-[background-color,color,box-shadow] ${
               isActive
-                ? "border-border bg-background text-foreground"
-                : "border-transparent bg-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                ? "border-border bg-surface-elevated text-foreground shadow-control"
+                : "border-transparent bg-transparent text-muted-foreground hover:bg-surface-elevated/50 hover:text-foreground"
             }`}
           >
             <button
@@ -815,17 +816,21 @@ function CodeFilesSidebar({
   return (
     <aside
       aria-label="Workspace files"
-      className="flex max-h-48 min-h-0 flex-col overflow-hidden border-b border-border sm:max-h-none sm:border-r sm:border-b-0"
+      className="flex max-h-48 min-h-0 flex-col overflow-hidden border-b border-border bg-surface-chrome sm:max-h-none sm:border-r sm:border-b-0"
     >
       <div className="flex shrink-0 items-center justify-between gap-1 border-b border-border px-2 py-1.5">
-        <div className="inline-flex items-center rounded-md border border-border bg-background p-0.5 text-xs">
+        <div
+          data-obsidian="segmented"
+          className="inline-flex items-center rounded-lg p-0.5 text-xs"
+        >
           <button
             type="button"
             aria-pressed={sidebarMode === "files"}
+            data-obsidian={sidebarMode === "files" ? "segmented-active" : undefined}
             onClick={() => onSidebarModeChange("files")}
-            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors ${
+            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-[background-color,color,box-shadow] ${
               sidebarMode === "files"
-                ? "bg-accent text-foreground"
+                ? "text-foreground"
                 : "text-muted-foreground hover:text-foreground"
             }`}
           >
@@ -835,10 +840,11 @@ function CodeFilesSidebar({
           <button
             type="button"
             aria-pressed={sidebarMode === "search"}
+            data-obsidian={sidebarMode === "search" ? "segmented-active" : undefined}
             onClick={() => onSidebarModeChange("search")}
-            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors ${
+            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-[background-color,color,box-shadow] ${
               sidebarMode === "search"
-                ? "bg-accent text-foreground"
+                ? "text-foreground"
                 : "text-muted-foreground hover:text-foreground"
             }`}
           >
@@ -871,7 +877,7 @@ function CodeFilesSidebar({
               placeholder="Filter files..."
               value={filterQuery}
               onChange={(event) => onFilterChange(event.target.value)}
-              className="h-7 pl-7 text-xs"
+              className="h-7 bg-background/75 pl-7 text-xs shadow-inset"
             />
           </div>
         ) : (
@@ -887,7 +893,7 @@ function CodeFilesSidebar({
               placeholder="Search in files..."
               value={contentQuery}
               onChange={(event) => onContentQueryChange(event.target.value)}
-              className="h-7 pl-7 text-xs"
+              className="h-7 bg-background/75 pl-7 text-xs shadow-inset"
             />
           </div>
         )}
@@ -927,6 +933,7 @@ function CodeFilesSidebar({
 
       <div
         data-scroll="files"
+        data-obsidian="scroll"
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5"
       >
         {sidebarMode === "search" ? (
@@ -984,7 +991,7 @@ function CodeEditorHeader({
   readonly onCopy: () => void;
 }) {
   return (
-    <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-3 py-1.5">
+    <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-chrome/60 px-3 py-1.5">
       <div className="flex min-w-0 items-center gap-2">
         <span className="truncate font-mono text-xs text-foreground">
           {activePath ?? "Select a file"}
@@ -999,27 +1006,38 @@ function CodeEditorHeader({
       <div className="flex shrink-0 items-center gap-1">
         {activePath && (
           <>
-            <div className="inline-flex items-center rounded-md border border-border bg-background p-0.5">
-              <Button
+            <div
+              data-obsidian="segmented"
+              className="inline-flex items-center rounded-lg p-0.5"
+            >
+              <button
                 type="button"
-                variant={viewMode === "code" ? "secondary" : "ghost"}
-                size="sm"
+                aria-pressed={viewMode === "code"}
+                data-obsidian={viewMode === "code" ? "segmented-active" : undefined}
                 onClick={() => onViewModeChange("code")}
-                className="h-6 gap-1 rounded px-2 text-xs"
+                className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs font-medium transition-[background-color,color,box-shadow] ${
+                  viewMode === "code"
+                    ? "text-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
               >
                 <Code2 className="size-3" aria-hidden="true" />
                 <span>Code</span>
-              </Button>
-              <Button
+              </button>
+              <button
                 type="button"
-                variant={viewMode === "diff" ? "secondary" : "ghost"}
-                size="sm"
+                aria-pressed={viewMode === "diff"}
+                data-obsidian={viewMode === "diff" ? "segmented-active" : undefined}
                 onClick={() => onViewModeChange("diff")}
-                className="h-6 gap-1 rounded px-2 text-xs"
+                className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs font-medium transition-[background-color,color,box-shadow] ${
+                  viewMode === "diff"
+                    ? "text-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
               >
                 <GitCompareArrows className="size-3" aria-hidden="true" />
                 <span>Diff</span>
-              </Button>
+              </button>
             </div>
             <Button
               type="button"

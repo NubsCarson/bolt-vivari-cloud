@@ -255,11 +255,14 @@ export function CommandPalette({ snapshot, store }: CommandPaletteProps) {
                 filtered[0].run();
               }
             }}
-            className="h-9 pl-9 text-xs"
+            className="h-9 bg-background/75 pl-9 text-xs shadow-inset"
           />
         </div>
 
-        <div className="flex max-h-80 flex-col gap-3 overflow-y-auto">
+        <div
+          data-obsidian="scroll"
+          className="flex max-h-80 flex-col gap-3 overflow-y-auto"
+        >
           {filtered.length === 0 ? (
             <p className="py-6 text-center text-xs text-muted-foreground">No matching commands.</p>
           ) : (
@@ -268,14 +271,16 @@ export function CommandPalette({ snapshot, store }: CommandPaletteProps) {
               if (groupItems.length === 0) return null;
               return (
                 <div key={groupName} className="flex flex-col gap-1">
-                  <span className="px-2 font-mono text-xs text-muted-foreground">{groupName}</span>
+                  <span className="px-2 font-mono text-[10px] font-medium uppercase tracking-widest text-muted-foreground/80">
+                    {groupName}
+                  </span>
                   <ul className="flex flex-col gap-0.5">
                     {groupItems.map((item) => (
                       <li key={item.id}>
                         <button
                           type="button"
                           onClick={item.run}
-                          className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-foreground transition-colors hover:bg-accent sm:items-center"
+                          className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-foreground transition-colors hover:bg-surface-elevated sm:items-center"
                         >
                           <span className="mt-0.5 shrink-0 sm:mt-0">
                             {item.icon === "theme" && snapshot.resolvedTheme === "light" ? (

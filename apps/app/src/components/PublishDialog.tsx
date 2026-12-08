@@ -1036,14 +1036,16 @@ function SlopTechHandoffSection({ snapshot, store }: PublishDialogProps) {
   return (
     <section
       aria-label="Ship on slop.tech"
-      className="flex flex-col gap-3.5 rounded-xl border border-border bg-card p-4"
+      className="flex flex-col gap-3.5 rounded-xl border border-border bg-card p-4 shadow-panel"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-          <Terminal className="size-4 text-muted-foreground" aria-hidden="true" />
+        <div className="flex items-center gap-2 text-sm font-semibold tracking-tight text-foreground">
+          <span className="inline-flex size-7 items-center justify-center rounded-lg border border-border bg-surface-elevated shadow-control">
+            <Terminal className="size-3.5 text-foreground" aria-hidden="true" />
+          </span>
           <span>Ship on slop.tech</span>
         </div>
-        <span className="font-mono text-xs text-muted-foreground tabular-nums">
+        <span className="rounded-md border border-border bg-surface-chrome px-2 py-0.5 font-mono text-[11px] text-muted-foreground tabular-nums">
           {stack.slice(0, 3).join(" · ")} · {String(fileCount)} {fileCount === 1 ? "file" : "files"}
         </span>
       </div>
@@ -1054,7 +1056,7 @@ function SlopTechHandoffSection({ snapshot, store }: PublishDialogProps) {
       </p>
 
       {githubRepoUrl && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface-chrome/80 px-3 py-2 text-xs shadow-inset">
           <span className="text-muted-foreground">GitHub repo included in handoff</span>
           <a
             href={githubRepoUrl}
@@ -1074,7 +1076,7 @@ function SlopTechHandoffSection({ snapshot, store }: PublishDialogProps) {
           variant="primary"
           size="sm"
           onClick={handleOpenInSlop}
-          className="h-8 gap-1.5 px-3 text-xs"
+          className="h-8 gap-1.5 rounded-lg px-3.5 text-xs shadow-control"
         >
           <span>Open in slop.tech</span>
           <ArrowUpRight className="size-3.5" aria-hidden="true" />
@@ -1084,7 +1086,7 @@ function SlopTechHandoffSection({ snapshot, store }: PublishDialogProps) {
           variant="outline"
           size="sm"
           onClick={() => void store.exportWorkspaceZip()}
-          className="h-8 gap-1.5 px-3 text-xs"
+          className="h-8 gap-1.5 rounded-lg bg-surface-elevated px-3 text-xs shadow-control"
         >
           <Download className="size-3.5" aria-hidden="true" />
           <span>Download ZIP for slop.tech</span>
@@ -1102,14 +1104,16 @@ function SlopTechHandoffSection({ snapshot, store }: PublishDialogProps) {
       </div>
 
       <div className="flex flex-col gap-2 border-t border-border/80 pt-3">
-        <span className="text-xs font-medium text-muted-foreground">Open in your agent</span>
+        <span className="font-mono text-[10px] font-medium uppercase tracking-widest text-muted-foreground">
+          Open in your agent
+        </span>
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Open in your agent">
           {SLOP_AGENT_OPTIONS.map((agent) => (
             <button
               key={agent.id}
               type="button"
               onClick={() => handleCopyForAgent(agent.label)}
-              className="inline-flex h-7 items-center gap-1.5 rounded-full border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/40 hover:bg-accent"
+              className="inline-flex h-7 items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-3 text-xs font-medium text-foreground shadow-control transition-colors hover:border-input hover:bg-accent"
             >
               <Copy className="size-3 text-muted-foreground" aria-hidden="true" />
               <span>{agent.label}</span>
@@ -1155,9 +1159,9 @@ function UserOwnedPublishView({ snapshot, store }: PublishDialogProps) {
         </TabsList>
 
         <TabsContent value="zip">
-          <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4">
+          <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4 shadow-panel">
             <div className="flex flex-col gap-0.5">
-              <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+              <div className="flex items-center gap-2 text-sm font-semibold tracking-tight text-foreground">
                 <Download className="size-4 text-muted-foreground" aria-hidden="true" />
                 <span>Download runnable ZIP</span>
               </div>
@@ -1170,7 +1174,7 @@ function UserOwnedPublishView({ snapshot, store }: PublishDialogProps) {
               variant="primary"
               size="sm"
               onClick={() => void store.exportWorkspaceZip()}
-              className="h-8 shrink-0 text-xs"
+              className="h-8 shrink-0 text-xs shadow-control"
             >
               <Download className="size-3.5" aria-hidden="true" />
               <span>Download ZIP</span>
@@ -1196,10 +1200,10 @@ function UserOwnedPublishView({ snapshot, store }: PublishDialogProps) {
       </Tabs>
 
       {activeTab !== "slop" && (
-        <section className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted/20 px-4 py-3 text-xs">
+        <section className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface-chrome/90 px-4 py-3 text-xs shadow-panel">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <Terminal className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-            <span className="font-medium text-foreground">Ship on slop.tech</span>
+            <span className="font-semibold text-foreground">Ship on slop.tech</span>
             <span className="text-muted-foreground">
               Cloud sandboxes, CI checks, Cloudflare hosting &amp; mobile builds
             </span>
@@ -1209,7 +1213,7 @@ function UserOwnedPublishView({ snapshot, store }: PublishDialogProps) {
             variant="outline"
             size="sm"
             onClick={() => store.setPublishTab("slop")}
-            className="h-7 shrink-0 gap-1 px-2.5 text-xs"
+            className="h-7 shrink-0 gap-1 bg-surface-elevated px-2.5 text-xs shadow-control"
           >
             <span>Hand off</span>
             <ArrowUpRight className="size-3" aria-hidden="true" />
