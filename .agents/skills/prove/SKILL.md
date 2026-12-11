@@ -28,7 +28,9 @@ for each one, in this order:
    simulated only. It fails again if a *new* one appears, or if the unit or
    its proof file changes: what was accepted for one text does not carry over
    to another. Read the list before recording it: an obligation that is false
-   is also "not proved".
+   is also "not proved". When unproved obligations remain at the end of the run,
+   read out what each obligation checks and explain why it was not proved, then
+   prompt the user to accept (`pnpm accept unproved`) to finish.
 
 Counting is per obligation. Dafny verifies each definition whole, and one
 that fails again with every assertion on its own; a failing `ensures` is never

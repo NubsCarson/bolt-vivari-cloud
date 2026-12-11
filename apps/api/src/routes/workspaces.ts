@@ -325,8 +325,9 @@ async function requirePaidEntitlementForWorkspaceWrite(
   const wantsStarter =
     (options?.freeMode === "starter" || options?.freeStarter === true) &&
     deps.freePlatformStarterEnabled === true;
+  const workspaceId = options?.workspaceId;
   const hasFreeActivity =
-    Boolean(options?.workspaceId) && workspaceHasFreeHybridActivity(deps.db, options!.workspaceId!);
+    workspaceId !== undefined && workspaceHasFreeHybridActivity(deps.db, workspaceId);
   if (options?.allowFreeAuthenticated || wantsPuter || wantsStarter || hasFreeActivity) {
     return null;
   }

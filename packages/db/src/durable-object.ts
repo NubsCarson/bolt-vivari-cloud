@@ -40,11 +40,11 @@ export function createDurableObjectSqlDbStore(
   options: DurableObjectSqlOptions = {},
 ): DbStore {
   const sqlStorage = isStorageContainer(storage) ? storage.sql : storage;
-  const txRunner =
-    options.transactionSync ??
-    (isStorageContainer(storage) && typeof storage.transactionSync === "function"
-      ? <T>(fn: () => T): T => storage.transactionSync!(fn)
-      : undefined);
+  const storageTx =
+    isStorageContainer(storage) && typeof storage.transactionSync === "function"
+      ? storage.transactionSync.bind(storage)
+      : undefined;
+  const txRunner = options.transactionSync ?? storageTx;
 
   const query = <Row extends Record<string, unknown>>(
     sql: string,

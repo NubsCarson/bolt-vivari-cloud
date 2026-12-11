@@ -29,6 +29,7 @@ async function collectEvents(stream: AsyncIterable<WorkspaceSseEvent>): Promise<
 }
 
 describe("studio-protocol browser action parser", () => {
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("parses intent, file ops (stripping fences), shell ops, and repair plans across tiny chunks", () => {
     const parser = createBrowserActionParser();
     const raw = [
@@ -83,6 +84,7 @@ describe("studio-protocol browser action parser", () => {
 });
 
 describe("puter-ai client wrapper & URL sanitization", () => {
+  // spec/billingQuota.md, "Story: Meter credits safely without overspend"
   it("sanitizes returnTo paths and rejects open redirects or bridge loops", () => {
     expect(sanitizeReturnToPath("/w/ws-123")).toBe("/w/ws-123");
     expect(sanitizeReturnToPath("/w/ws-123?tab=code#line=10")).toBe("/w/ws-123?tab=code#line=10");
@@ -102,6 +104,7 @@ describe("puter-ai client wrapper & URL sanitization", () => {
     expect(buildPuterAuthBridgeUrl("https://evil.com")).toBe("/auth/puter");
   });
 
+  // spec/billingQuota.md, "Story: Meter credits safely without overspend"
   it("handles Puter auth lifecycle via injected SDK", async () => {
     let signedIn = false;
     const sdk: PuterSdkClient = {
@@ -131,6 +134,7 @@ describe("puter-ai client wrapper & URL sanitization", () => {
     expect(await isPuterSignedIn(sdk)).toBe(false);
   });
 
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("streams structured studio events and falls back to next Puter model when primary fails", async () => {
     const attemptedModels: Array<string | undefined> = [];
     const sdk: PuterSdkClient = {
@@ -184,6 +188,7 @@ describe("puter-ai client wrapper & URL sanitization", () => {
     expect(events[events.length - 1]).toEqual({ type: "done", finishReason: "stop" });
   });
 
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("aborts cleanly on AbortSignal without falling back to another model", async () => {
     const attemptedModels: Array<string | undefined> = [];
     const controller = new AbortController();
@@ -218,6 +223,7 @@ describe("puter-ai client wrapper & URL sanitization", () => {
     expect(attemptedModels).toHaveLength(1);
   });
 
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("streams repair plans and patched files via streamPuterRepairTurn", async () => {
     const sdk: PuterSdkClient = {
       auth: {

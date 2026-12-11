@@ -27,6 +27,7 @@ the installed package does not ship. There, "the order example" is
 | `traces` | the application, through its drivers, `driver:` programs and recorded traces, agrees with the spec ([Conformance](#conformance)) | a stage above failed |
 | `explore` | Bombadil explores the package's page, served by its `start` or `dev` script, and the properties of `test/bombadil.ts`, or Bombadil's defaults, hold in every state it reaches ([Exploring the page](#exploring-the-page)) | a stage above failed; a `-` line on a platform Bombadil has no executable for |
 | `review` | every story, rule and contract changed since `spec/lock.json` was recorded; without sign-off a check that passes everything else records it ([Review](#review)) | never |
+| `prototype` | no note a person left on a prototype in Studio waits in `prototype/.notes.json`, and Studio can read the file | reported only while the file holds notes or cannot be read |
 
 Types and proofs start once every model is valid, and run while the simulations do; they are reported only if every simulation passed, and otherwise finish unreported before the check returns. Tests, traces and explore wait for all three.
 
@@ -237,8 +238,10 @@ or multi-target owners configure them in `vibestack.json`
     "targets": ["rust", "ts"],
     "runtime": "effect",
     "faces": { "effect": true, "store": false, "react": true, "uniffi": false, "hypothesis": false, "proptest": true },
-    "stages": { "types": "cargo", "tests": "cargo", "explore": "skip", "verify": "none" },
+    "stages": { "types": "cargo", "tests": "cargo", "explore": "skip", "verify": "none", "format": "auto", "audit": "auto" },
     "verify": "kani",
+    "testCommand": "cargo test --workspace",
+    "verifyCommand": "cargo kani --workspace",
     "drivers": { "api": { "command": "cargo run --bin driver", "timeoutMs": 15000, "cache": true } }
   }
   ```
@@ -248,14 +251,40 @@ or multi-target owners configure them in `vibestack.json`
   Supported `lang` values are `"vibelang"`, `"ts"`, `"rust"`, `"python"`,
   `"solidity"`, `"solana"`, `"swift"`, `"kotlin"`, and `"specs-only"` (auto-detected
   from `Anchor.toml`, `foundry.toml`, `Cargo.toml`, `pyproject.toml`,
-  `Package.swift`, `build.gradle.kts`, or `package.json` when omitted).
+  `Package.swift`, `build.gradle.kts`, or `package.json` when omitted); all 8
+  executable languages have registered `TargetBackend` implementations
+  (including native Swift and Kotlin backends with emission, `replay`, `types`,
+  and `tests`).
   `targets` allows one spec area to emit multiple language cores side by side.
   `faces.proptest` (default `true` for Rust) enables auto-generated `proptest`
   property tests in `gen/tests/properties.rs`, and `faces.hypothesis` enables
   auto-generated Hypothesis property suites in `gen/test_properties.py`.
-  `runtime` selects `"effect"` (default) or `"plain"` for TypeScript owners.
-  `verify` enables target-native formal verifiers (`"none"`, `"kani"`,
-  `"verus"`, `"halmos"`, `"kontrol"`, `"crosshair"`, `"custom"`). Merged with
+  `runtime` selects `"effect"` (default) or `"plain"` for TypeScript owners
+  (emitting `gen/<m>.kinds.ts` whenever `everything__plugin` `EveryEndpoint` /
+  `EveryMount` instances are present).
+  `stages.types` supports `"auto"`, `"vibelang"`, `"tsc"`, `"cargo"` (single-pass
+  strict Clippy via `CLIPPY_CONF_DIR` + `cargo fmt --check`), `"pyright"`,
+  `"basedpyright"`, `"ty"`, `"mypy"` (with `PYTHONPYCACHEPREFIX` under
+  `.spec-cache/pycache`), `"forge"`, `"anchor"`, `"swift"`, `"kotlin"`,
+  `"gradle"`, and `"skip"`; `stages.format` controls formatting checks (`"auto"`
+  or `"skip"`), and `stages.audit` (`"auto"` or `"skip"`) controls dependency
+  and static security audits (`cargo-audit`/`cargo-deny`, `pip-audit`,
+  `aderyn`/`slither`). Passing `--frozen` to `vibestack check` also enforces
+  lockfile integrity (`cargo --locked`, `uv lock --check`) in addition to
+  refusing unwritten `spec/lock.json` review changes, while
+  `vibestack check --only <stage|owner>` runs a focused subset of stages or
+  owners without modifying `spec/lock.json`.
+  `testCommand` and `verifyCommand` configure custom per-owner test/verification
+  commands (`stages.tests: "custom"` / `stages.verify: "custom"`).
+  `verify` enables target-native formal verifiers and static auditors
+  (`"none"`, `"kani"`, `"verus"`, `"halmos"`, `"kontrol"`, `"slither"`,
+  `"aderyn"`, `"audit"`, `"crosshair"`, `"custom"`). Solidity owners support
+  native Foundry trace `replay` alongside `aderyn`/`slither` audits; Solana
+  owners emit `gen/src/<m>_spec.rs`, `gen/tests/solana_replay.rs`,
+  `gen/tests/solana_properties.rs`, and `gen/<m>.solana_spec_meta.json` via
+  `packages/vibestack/src/gen/solana.ts` and verify Anchor IDL drift against
+  `anchor idl build`. Cargo workspace member crates (`crates/*`) are scanned
+  automatically for spec citations, driver isolation, and story QA. Merged with
   `package.json#specOwners`.
 - **`defaults`**, **`explore`**, **`studio`**, **`drivers`**, **`spec.dir`**,
   **`mode`**, **`cacheDir`**, **`stages`**: set default
@@ -264,7 +293,7 @@ or multi-target owners configure them in `vibestack.json`
   Studio's `dev`/`build`/`check` commands for polyglot repos, register root
   conformance drivers, or override the spec root, legacy mode (`"vibelang"`,
   `"typescript"`, or `"specs-only"`), cache directory, or stage runners
-  (`types`, `tests`, `explore`, `verify`).
+  (`types`, `tests`, `explore`, `verify`, `format`, `audit`).
 - **Open-set targets and target version locking (`packages/create-vibestack`)**:
   `create-vibestack --target <name>` resolves `npm:<pkg>` kits first, then any
   dynamically discovered directory under `targets/<name>/` (with a manifest),
@@ -329,11 +358,20 @@ it: `try Schema.decodeUnknownEffect(Schemas.SecretCard)(typed)`. The lint
 outside `gen/`; where the file has the program's types, as a TypeScript
 module of `vibestackConfig` does, it also refuses an `as` of a value, or to a
 type, that holds a secret in a field or a list, and such a value in a
-template, beside a `+`, given to `console`, `Console`, `Effect.log…` or
-`String`, or made text by its `join`, `toString` or `toLocaleString`. A
-`.vibe` file has no such types: there the compiler refuses only what it
-refuses everywhere, and a secret in a template or beside a `+` is the
-shell's to keep out. Anything else that takes `unknown`, such as
+template, beside a `+`, given to `console`, `Console`, `Effect.log…`, a log's
+or a span's annotation or attributes, `Effect.die…`, `Cause.die` or
+`Exit.die`, `String` or a built-in error such as `Error` (as its message or
+its `cause`, with or without `new`), whether called or handed on as a
+function (`Effect.tap(Effect.log)`, `.map(String)`), made a defect by
+`Effect.orDie`, or made text by its `join`, `toString` or `toLocaleString`.
+A function handed on in a pipe is judged by the value it is given, never by
+a failure or a service the effect carries. A `.vibe` file has no such types:
+there the lint follows, by what the code says, a name declared with a type
+its generated module declares `Secret<…>` (or a part of one bound in a
+pattern or a rest), a field a state's interface declares with one, a name
+bound to one by a declaration never assigned again, a value decoded through
+`Schemas.Secret…`, and a list or a record of one, into the same places.
+Anything else that takes `unknown`, such as
 `JSON.stringify`, takes a secret as its text: keep the state that holds one
 where it belongs.
 
@@ -742,6 +780,9 @@ with its `gen/`:
 - **The lint holds what types cannot.** `vibestackConfig` of
   `vibestack/eslint`, or `machineRules(files)` in a config written by hand,
   applies the `machine/*` rules; each one's message says what it refuses.
+  `vibestackConfig` also runs `vibestack/version` on `eslint.config.*` to
+  require the latest minor/point release (`pnpm exec vibestack upgrade`) and
+  warn on a newer major release (configurable via `versionCheck`).
 - **A proof or a sender belongs to its package.** Each package's copy of the
   runtime is its own, so a proof or a sender made through one package's
   `gen/` does not fit another's types, and `fileReceipt` throws on another's
@@ -773,7 +814,9 @@ package's own: an owner of `spec/app/cart.md` writes
 `test/drivers/app__cart.ts` on `gen/app__cart.conformance.ts`, records
 `test/traces/app__cart.jsonl` or names its script `driver:app__cart`, all in
 `apps/app`. `examples/order/test/drivers/index.ts` is a worked
-driver; `effectDriver` from `vibestack/testing` builds one from a `Layer`.
+driver; `effectDriver` from `vibestack/testing` builds one from a `Layer` (also
+`vibestack/testing/conformance`, which loads no test runner, for a project on a
+Vitest that `@effect/vitest` does not support).
 Run conformance standalone with `pnpm exec spec conformance [<module>] [--nightly]`.
 
 A `Driver`'s members and its `options` are documented where they are typed,
@@ -878,9 +921,13 @@ under `src/`.
 ## Checking harder
 
 Simulation is seeded from what it simulates and the fixed profile, so a run
-repeats exactly; exploring the page does not. `pnpm all check -- --nightly`
-uses the larger nightly profile, explores each page five times as long, and
-always checks afresh.
+repeats exactly; exploring the page does not. `vibestack check --nightly`
+(or `pnpm all check -- --nightly`, setting `VIBESTACK_NIGHTLY=1` for target
+runners and verifiers such as Halmos `--loop 4`, Kontrol `--max-depth 1000`,
+and Trident fuzzing) uses the larger nightly profile, explores each page five
+times as long, and always checks afresh. A
+failing `always` rule or an unreached `sometimes` goal prints its seed and the
+`pnpm exec quint run` command that replays it.
 
 To check a model exhaustively up to a depth with the Apalache model checker
 (needs Java 17+, downloads Apalache on first use):

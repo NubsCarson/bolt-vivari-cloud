@@ -329,14 +329,22 @@ function createUsersRepo(db: DbStore) {
           "UPDATE users SET google_sub = ?, email = ?, name = ?, avatar_url = ?, is_demo = 0, updated_at = ? WHERE id = ?",
           [input.googleSub, input.email, input.name, input.avatarUrl, now, existing.id],
         );
-        return findById(existing.id)!;
+        const updated = findById(existing.id);
+        if (!updated) {
+          throw new Error(`Failed to reload user ${existing.id}`);
+        }
+        return updated;
       }
       const id = `usr_${randomUUID()}`;
       db.execute(
         "INSERT INTO users (id, google_sub, email, name, avatar_url, is_demo, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)",
         [id, input.googleSub, input.email, input.name, input.avatarUrl, now, now],
       );
-      return findById(id)!;
+      const created = findById(id);
+      if (!created) {
+        throw new Error(`Failed to reload created user ${id}`);
+      }
+      return created;
     },
     upsertDemoUser(input: {
       readonly id?: string;
@@ -351,14 +359,22 @@ function createUsersRepo(db: DbStore) {
           "UPDATE users SET name = ?, avatar_url = ?, is_demo = 1, updated_at = ? WHERE id = ?",
           [input.name, input.avatarUrl, now, existing.id],
         );
-        return findById(existing.id)!;
+        const updated = findById(existing.id);
+        if (!updated) {
+          throw new Error(`Failed to reload demo user ${existing.id}`);
+        }
+        return updated;
       }
       const id = input.id ?? `usr_demo_${randomUUID()}`;
       db.execute(
         "INSERT INTO users (id, google_sub, email, name, avatar_url, is_demo, created_at, updated_at) VALUES (?, NULL, ?, ?, ?, 1, ?, ?)",
         [id, input.email, input.name, input.avatarUrl, now, now],
       );
-      return findById(id)!;
+      const created = findById(id);
+      if (!created) {
+        throw new Error(`Failed to reload created demo user ${id}`);
+      }
+      return created;
     },
   };
 }
@@ -439,7 +455,10 @@ function createOAuthTokensRepo(db: DbStore) {
         "SELECT * FROM oauth_tokens WHERE user_id = ? AND provider = ?",
         [input.userId, input.provider],
       );
-      return mapOAuthToken(updated!);
+      if (!updated) {
+        throw new Error(`Failed to reload OAuth token for user ${input.userId} provider ${input.provider}`);
+      }
+      return mapOAuthToken(updated);
     },
     deleteByUserAndProvider(userId: string, provider: AuthProvider): void {
       db.execute("DELETE FROM oauth_tokens WHERE user_id = ? AND provider = ?", [userId, provider]);
@@ -474,7 +493,11 @@ function createContextRepos(db: DbStore) {
            expires_at = excluded.expires_at`,
         [id, input.userId, input.sourceMode, JSON.stringify(input.profile), JSON.stringify(input.sourceStats), syncedAt, input.expiresAt ?? null],
       );
-      return contextProfiles.getByUserId(input.userId)!;
+      const saved = contextProfiles.getByUserId(input.userId);
+      if (!saved) {
+        throw new Error(`Failed to reload context profile for user ${input.userId}`);
+      }
+      return saved;
     },
     deleteByUserId(userId: string): void {
       db.execute("DELETE FROM context_profiles WHERE user_id = ?", [userId]);
@@ -590,7 +613,11 @@ function createWorkspacesRepo(db: DbStore) {
           now,
         ],
       );
-      return workspaces.findByIdForUser(id, input.userId)!;
+      const created = workspaces.findByIdForUser(id, input.userId);
+      if (!created) {
+        throw new Error(`Failed to reload created workspace ${id}`);
+      }
+      return created;
     },
     update(
       workspaceId: string,
@@ -966,7 +993,11 @@ function createCloudRepos(db: DbStore) {
           createdAt,
         ],
       );
-      return cloudConnections.getByUserAndProvider(input.userId, input.provider)!;
+      const saved = cloudConnections.getByUserAndProvider(input.userId, input.provider);
+      if (!saved) {
+        throw new Error(`Failed to reload cloud connection for user ${input.userId} provider ${input.provider}`);
+      }
+      return saved;
     },
     deleteByUserAndProvider(userId: string, provider: CloudConnectionProvider): boolean {
       const result = db.execute(
@@ -1025,7 +1056,11 @@ function createCloudRepos(db: DbStore) {
           now,
         ],
       );
-      return deployments.findByIdForUser(id, input.userId)!;
+      const created = deployments.findByIdForUser(id, input.userId);
+      if (!created) {
+        throw new Error(`Failed to reload created deployment ${id}`);
+      }
+      return created;
     },
     updateStatus(
       deploymentId: string,

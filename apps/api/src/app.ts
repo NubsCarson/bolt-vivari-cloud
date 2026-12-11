@@ -523,10 +523,11 @@ function resolveUserGoogleAccessToken(
   }
   const now = Date.now();
   const needsRefresh = record.expiresAt !== null && record.expiresAt <= now + 60_000;
-  if (needsRefresh && record.refreshTokenEnc && googleOAuth) {
+  const refreshTokenEnc = record.refreshTokenEnc;
+  if (needsRefresh && refreshTokenEnc && googleOAuth) {
     return (async () => {
       try {
-        const refreshToken = cipher.decrypt(record.refreshTokenEnc!, "oauth:google:refresh");
+        const refreshToken = cipher.decrypt(refreshTokenEnc, "oauth:google:refresh");
         const refreshed = await refreshGoogleAccessToken(googleOAuth, refreshToken);
         repos.oauthTokens.upsert({
           userId,

@@ -372,6 +372,7 @@ describe("Hybrid Free AI & /auth/puter Bridge", () => {
     envGlobal.IS_REACT_ACT_ENVIRONMENT = prevAct;
   });
 
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("renders /auth/puter bridge page, connects Puter, sanitizes returnTo, and handles already-signed-in state", async () => {
     const navigated: string[] = [];
     const sdk = makeMockPuterSdk({ signedIn: false, username: "nubs-puter" });
@@ -433,6 +434,7 @@ describe("Hybrid Free AI & /auth/puter Bridge", () => {
     expect(safeRedirectNavs).toEqual(["/"]);
   });
 
+  // spec/billingQuota.md, "Story: Meter credits safely without overspend"
   it("auto-routes signed-in Free users through Free Starter, blocks starter images, and shows the 3-button continue card at limit", async () => {
     const mock = makeHybridMockApi({
       freeStarter: {
@@ -564,6 +566,7 @@ describe("Hybrid Free AI & /auth/puter Bridge", () => {
     expect(container.querySelector('input[aria-label="OpenRouter API key"]')).not.toBeNull();
   });
 
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("runs client-side Puter AI when connected, updates Vivari files, syncs messages, and saves snapshots with freeMode puter", async () => {
     const mock = makeHybridMockApi({
       freeStarter: {
@@ -612,6 +615,7 @@ describe("Hybrid Free AI & /auth/puter Bridge", () => {
     expect(mock.snapshotCalls[0]?.payload).toMatchObject({ freeMode: "puter" });
   });
 
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("auto-resumes pending prompt after returning from /auth/puter and keeps 1 Sign in button when signed out", async () => {
     window.sessionStorage.setItem(
       "vibecel_pending_prompt",

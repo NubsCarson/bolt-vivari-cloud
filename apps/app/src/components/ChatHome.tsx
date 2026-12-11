@@ -607,6 +607,70 @@ function PersonalizedSuggestionsSection({
   );
 }
 
+function HomeQuickActions({
+  authenticated,
+  busyChat,
+  onOpenImport,
+  onLaunchStarter,
+}: {
+  readonly authenticated: boolean;
+  readonly busyChat: boolean;
+  readonly onOpenImport: (tab: "github" | "folder" | "zip") => void;
+  readonly onLaunchStarter: (prompt: string) => void;
+}) {
+  if (authenticated) {
+    return (
+      <div
+        aria-label="Import existing project"
+        className="flex flex-wrap items-center justify-center gap-2"
+      >
+        <button
+          type="button"
+          onClick={() => onOpenImport("github")}
+          className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-3.5 text-xs font-medium text-muted-foreground shadow-control transition-colors hover:border-input hover:bg-accent hover:text-foreground"
+        >
+          <GitBranch className="size-3.5" aria-hidden="true" />
+          <span>Import GitHub</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => onOpenImport("folder")}
+          className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-3.5 text-xs font-medium text-muted-foreground shadow-control transition-colors hover:border-input hover:bg-accent hover:text-foreground"
+        >
+          <FolderUp className="size-3.5" aria-hidden="true" />
+          <span>Upload Folder</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => onOpenImport("zip")}
+          className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-3.5 text-xs font-medium text-muted-foreground shadow-control transition-colors hover:border-input hover:bg-accent hover:text-foreground"
+        >
+          <FileArchive className="size-3.5" aria-hidden="true" />
+          <span>Import ZIP</span>
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div
+      aria-label="Quick start templates"
+      className="flex flex-wrap items-center justify-center gap-2"
+    >
+      {QUICK_BUILD_STARTERS.slice(0, 4).map((starter) => (
+        <button
+          key={starter.id}
+          type="button"
+          disabled={busyChat}
+          onClick={() => onLaunchStarter(starter.prompt)}
+          className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-3.5 text-xs font-medium text-muted-foreground shadow-control transition-colors hover:border-input hover:bg-accent hover:text-foreground disabled:opacity-50"
+        >
+          <span>{starter.label}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function ChatHome({ snapshot, store }: ChatHomeProps) {
   const {
     auth,
@@ -703,54 +767,12 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
             </div>
           )}
 
-          {auth.authenticated ? (
-            <div
-              aria-label="Import existing project"
-              className="flex flex-wrap items-center justify-center gap-2"
-            >
-              <button
-                type="button"
-                onClick={() => store.openModal("import", "github")}
-                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-3.5 text-xs font-medium text-muted-foreground shadow-control transition-colors hover:border-input hover:bg-accent hover:text-foreground"
-              >
-                <GitBranch className="size-3.5" aria-hidden="true" />
-                <span>Import GitHub</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => store.openModal("import", "folder")}
-                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-3.5 text-xs font-medium text-muted-foreground shadow-control transition-colors hover:border-input hover:bg-accent hover:text-foreground"
-              >
-                <FolderUp className="size-3.5" aria-hidden="true" />
-                <span>Upload Folder</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => store.openModal("import", "zip")}
-                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-3.5 text-xs font-medium text-muted-foreground shadow-control transition-colors hover:border-input hover:bg-accent hover:text-foreground"
-              >
-                <FileArchive className="size-3.5" aria-hidden="true" />
-                <span>Import ZIP</span>
-              </button>
-            </div>
-          ) : (
-            <div
-              aria-label="Quick start templates"
-              className="flex flex-wrap items-center justify-center gap-2"
-            >
-              {QUICK_BUILD_STARTERS.slice(0, 4).map((starter) => (
-                <button
-                  key={starter.id}
-                  type="button"
-                  disabled={busyChat}
-                  onClick={() => void store.sendPrompt(starter.prompt, true)}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-3.5 text-xs font-medium text-muted-foreground shadow-control transition-colors hover:border-input hover:bg-accent hover:text-foreground disabled:opacity-50"
-                >
-                  <span>{starter.label}</span>
-                </button>
-              ))}
-            </div>
-          )}
+          <HomeQuickActions
+            authenticated={auth.authenticated}
+            busyChat={busyChat}
+            onOpenImport={(tab) => store.openModal("import", tab)}
+            onLaunchStarter={(prompt) => void store.sendPrompt(prompt, true)}
+          />
 
           {freeByok && !hybridFree && (
             <Button

@@ -383,6 +383,7 @@ describe("Dashboard, Sidebar, Imports, Studio Power-Up & User-Owned Publish", ()
     envGlobal.IS_REACT_ACT_ENVIRONMENT = prevAct;
   });
 
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("extracts ZIP and folder bundles safely while skipping node_modules, .env, binaries, and traversal", async () => {
     const zipBytes = buildZipArchive({
       "my-app-main/src/App.tsx": "export const App = () => <main>Zip OK</main>;",
@@ -411,6 +412,7 @@ describe("Dashboard, Sidebar, Imports, Studio Power-Up & User-Owned Publish", ()
     expect(loadLockedFiles("ws-lock-1")).toEqual(["src/App.tsx"]);
   });
 
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("shows ALL projects in dashboard, sidebar, and CommandPalette search, plus 8 templates and pinning", async () => {
     const now = Date.now();
     const initialWorkspaces = Array.from({ length: 15 }, (_, idx) =>
@@ -473,6 +475,7 @@ describe("Dashboard, Sidebar, Imports, Studio Power-Up & User-Owned Publish", ()
     expect(store.getSnapshot().files["src/App.tsx"]).toContain("Imported from GitHub");
   });
 
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("enforces Discuss mode, file locking, @file context, Rewind, Fork, Checkpoints, and unlocks user-owned Publish", async () => {
     const ws = makeWorkspace("ws-studio-1", "Studio App", Date.now());
     const mock = makeParityMockApi({
@@ -631,6 +634,7 @@ describe("Dashboard, Sidebar, Imports, Studio Power-Up & User-Owned Publish", ()
     expect(store.getSnapshot().inspectorEnabled).toBe(false);
   });
 
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("builds structured slop.tech handoff prompts, routes import pills to matching tabs, and supports @file keyboard navigation", async () => {
     const sampleFiles = {
       "package.json": JSON.stringify({
@@ -700,6 +704,7 @@ describe("Dashboard, Sidebar, Imports, Studio Power-Up & User-Owned Publish", ()
     expect(store.getSnapshot().contextFiles).toContain("src/utils/math.ts");
   });
 
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("supports full-text code search, collapsible folders, file rename, browser console logs, and restart server", async () => {
     const files = {
       "src/App.tsx": "export function App() {\n  return <h1>UniqueNeedleToken</h1>;\n}",

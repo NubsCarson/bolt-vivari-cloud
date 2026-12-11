@@ -1,9 +1,9 @@
 ---
-name: worktrees
-description: Create, find and clean up git worktrees and the leftovers agents keep. Use before starting parallel work in a worktree, after a pull request merges, at the end of a session, and whenever the disk is filling up.
+name: branches
+description: Create, find and clean up git branches, PRs, worktrees and the leftovers agents keep. Use before starting parallel work in a worktree, when deciding whether to merge directly or open a PR, after a pull request merges, at the end of a session, and whenever stale branches or disk usage pile up.
 ---
 
-# Worktrees
+# Branches and worktrees
 
 Every worktree of a repository is listed in `.worktrees.json` at the main
 worktree's root, ignored by git: its path, branch, base, creation time,
@@ -69,11 +69,14 @@ than the one on your `PATH`, the worktrees it makes wait for the next
 to the project's tracked hook files, beside any of the project's own, and
 change no other command there. It records the session's id on the
 worktree's entry and, in a linked worktree with no purpose, prints the
-`note` command for it, through `.git/vibestack-hook`:
+`note` command for it, through `.git/vibestack-hook`. For Claude Code and
+Factory Droid they also add a PreToolUse hook, the guard, which refuses
+edits to what the tools own and new Markdown documents and asks before
+deleting tests or recorded traces:
 
 | Agent | File | Before it runs |
 |---|---|---|
-| Claude Code | `.agents/claude-settings.json`, linked as `.claude/settings.json` | `vibestack link` in that worktree, as its `pnpm install` runs, since the link is not committed |
+| Claude Code | `.agents/claude-settings.json`, linked as `.claude/settings.json`; beside a project's own `.claude/settings.json`, the `settings.local.json` next to it | `vibestack link` in that worktree, as its `pnpm install` runs, since neither is committed |
 | Codex | `.codex/hooks.json` | trust the project, then the hook in `/hooks` |
 | Antigravity | `.agents/hooks.json` | nothing |
 | Cursor and Grok Build's Agents Window | `.cursor/hooks.json` | trust the workspace |
@@ -89,10 +92,10 @@ registers every agent's worktrees, but where the session asks for nothing,
 in Grok Build, Grokbot and Muse, give a worktree its purpose yourself with
 `note` as soon as you are in one.
 
-To check it: `vibestack doctor` shows `worktree hook`; `vibestack worktrees`
+To check it: `vibestack doctor` shows `worktree hook` and `tool guard`; `vibestack worktrees`
 shows the agent of each worktree. `vibestack worktrees hook uninstall`
 removes the git hook, the launcher and Vibestack's entries in the agent
-hook files (commit the files it changed), and sets
+hook files, the guard included, (commit the files it changed), and sets
 `vibestack.worktreeHook=false` in the clone's git config: `link` installs
 nothing there again, `init` and `upgrade` leave the hook files you committed
 as they are, and `doctor` reports it off.
@@ -105,8 +108,10 @@ turn it back on.
 |---|---|
 | Before parallel work | `vibestack worktrees`, to reuse a worktree that fits; else `vibestack worktrees add <name> --purpose "<what it is for>"` |
 | Working in a worktree you did not make with `add` | Straight away, the `note` command the SessionStart hook prints, or `"$(git rev-parse --path-format=absolute --git-common-dir)/vibestack-hook" worktrees note . "<what it is for>"` from anywhere inside it, which needs no install |
-| After a pull request merges | `git fetch --prune`, then `vibestack clean` and `vibestack clean --apply` |
-| At the end of a session | `vibestack clean`, and say in your report what it can reclaim |
+| After a pull request merges | `git fetch --prune`, delete the merged local/remote branch, then `vibestack clean` and `vibestack clean --apply` |
+| Easy/obvious change or CI fix | Merge directly into the integration branch (`develop` where the repo uses one, else `main`) instead of opening a PR |
+| After opening a PR with no other queued work | Wait for CI and merge it into `develop` (or `main`), or merge immediately when a trivial change will obviously pass CI |
+| At the end of a session | Ensure every pushed branch is merged or has a PR, prune finished branches, review stale agent branches (`fix/*`, `fix-*`, `claude/*`, `codex/*`, etc.), run `vibestack clean`, say in your report what it can reclaim, and always read out any new, changed, or removed stories, rules, or contracts with an explanation — running `pnpm accept` / `vibestack accept` only when the user explicitly requested that feature or behavior change and the rules accurately reflect it, otherwise prompting the user to accept to finish |
 | The disk is filling up | `vibestack clean --idle --orphans --machine`; read every line before adding `--apply` |
 
 ## Classes
@@ -143,6 +148,34 @@ entries of Vibestack's own cache (`e2e-*` checkouts and logs older than 7
 days, program builds abandoned for an hour) and none of the rest; tell the
 user what they take.
 
+## Branches and PRs
+
+Keep the branch graph lean so pull requests do not stack and code does not go
+stale in unmerged branches. In repositories that maintain a `develop` branch,
+the integration branch is `develop`; otherwise it is `main`.
+
+- **Direct merge for obvious work and CI fixes:** Merge small, obvious changes
+  and CI fixes directly into `develop` (or `main`) once local checks pass
+  instead of opening a PR.
+- **No orphaned pushed branches:** Every branch that has commits and has been
+  pushed must either be merged into `develop` (or `main`) or have an open PR.
+  Never leave pushed work sitting unmerged with no PR.
+- **Merge PRs instead of letting them pile up:** After opening a PR, if you
+  have no other work to do, wait for CI to go green and merge it into `develop`
+  (or `main`) — or merge immediately when the change is trivial and obviously
+  going to pass CI.
+- **Prune finished branches:** Delete every local and remote branch as soon as
+  you are done with it or its PR merges (`git fetch --prune`,
+  `git branch -d <branch>`, `git push origin --delete <branch>`).
+- **Review stale agent branches:** Check local and remote branches that hold
+  commits and carry agent or task prefixes (`fix/*`, `fix-*`, `feat/*`,
+  `chore/*`, `claude/*`, `codex/*`, `cursor/*`, `gemini/*`, etc.). Never touch
+  long-lived, archive, release, or in-use branches (`develop`, `main`, `master`,
+  `main-old`, `develop-v3`, `archive*`, `release/*`, `trunk`, `stable`, or any
+  branch checked out in an active worktree). For each leftover agent branch,
+  inspect its diff against the base: merge or raise a PR for real unmerged
+  work, and delete branches that are already integrated or obsolete.
+
 ## Habits
 
 - Create a worktree with `vibestack worktrees add`, or in your agent's own
@@ -154,9 +187,25 @@ user what they take.
 - Never `rm -rf` a worktree, and never `git worktree prune` after moving a
   repository: `git worktree repair` relinks it. `git worktree remove` refuses
   one with changes; `vibestack clean --apply` uses it.
-- Remove your worktree once its pull request merges.
+- Remove your worktree and delete its local and remote branch once its pull
+  request merges.
+- Do not leave PRs idling or pushed agent branches unmerged: wait for CI and
+  merge when you have no other work, and merge obvious work or CI fixes
+  directly to `develop` (or `main`).
 - `vibestack clean` never deletes a remote box's sandbox: in a repository
   enabled for remote boxes, run `vibestack-remote gc` after
   `vibestack clean --apply`, and leave `gc --yes` to the user
   ([`remote` skill](../remote/SKILL.md)).
+- Before wrapping up, check that prototype changes are reflected in the spec
+  and carried through to the implementation. If a prototype or spec change
+  requires updates to an already implemented feature, tell the user what
+  changed and ask whether to apply the code updates. Keep those updates
+  pending until the user approves.
+- Before wrapping up a session, always read out any new, changed, or removed
+  stories, rules, or contracts with an explanation — whether accepted or not.
+  Run `pnpm accept` / `vibestack accept` when the user explicitly asked to
+  change a feature or how it works and the rules accurately reflect their
+  requested change; if changes go beyond or sit separate from the request, might
+  not be clear to the user, or require `accept unproved`, do not auto-accept —
+  explain the changes and prompt the user to accept to finish.
 - `vibestack doctor` counts the stale worktrees; zero is the goal.

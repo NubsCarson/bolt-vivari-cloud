@@ -450,7 +450,11 @@ function createGrowthConfigRepo(db: DbStore) {
           now,
         ],
       );
-      return this.getByWorkspaceId(input.workspaceId)!;
+      const saved = this.getByWorkspaceId(input.workspaceId);
+      if (!saved) {
+        throw new Error(`Failed to reload growth config for workspace ${input.workspaceId}`);
+      }
+      return saved;
     },
   };
 }
@@ -499,7 +503,10 @@ function createTractionWeeksRepo(db: DbStore) {
         "SELECT * FROM growth_traction_weeks WHERE workspace_id = ? AND week_start_iso = ?",
         [input.workspaceId, input.weekStartIso],
       );
-      return mapTractionWeek(updated!);
+      if (!updated) {
+        throw new Error(`Failed to reload traction week ${input.weekStartIso} for workspace ${input.workspaceId}`);
+      }
+      return mapTractionWeek(updated);
     },
   };
 }
@@ -552,7 +559,11 @@ function createGtmArtifactsRepo(db: DbStore) {
           now,
         ],
       );
-      return this.findByIdForWorkspace(id, workspaceId, userId)!;
+      const created = this.findByIdForWorkspace(id, workspaceId, userId);
+      if (!created) {
+        throw new Error(`Failed to reload GTM artifact ${id} for workspace ${workspaceId}`);
+      }
+      return created;
     },
     replaceDraftsForWorkspace(
       workspaceId: string,
@@ -671,7 +682,11 @@ function createOperatorGoalsRepo(db: DbStore) {
           goal.updatedAt,
         ],
       );
-      return this.findByIdForWorkspace(goal.id, goal.workspaceId, goal.userId)!;
+      const saved = this.findByIdForWorkspace(goal.id, goal.workspaceId, goal.userId);
+      if (!saved) {
+        throw new Error(`Failed to reload operator goal ${goal.id} for workspace ${goal.workspaceId}`);
+      }
+      return saved;
     },
   };
 }

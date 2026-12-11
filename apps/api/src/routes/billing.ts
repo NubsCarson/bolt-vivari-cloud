@@ -246,10 +246,26 @@ export function createBillingRoutes(deps: BillingRouteDeps): BillingRoutesHandle
     try {
       const baseOrigin = resolveBaseOrigin(request, deps.appBaseUrl);
       const data = parsed.data;
-      const targetId: PaidSubscriptionTier | TopUpPackId =
-        data.kind === "subscription"
-          ? ((data.tier ?? data.targetId) as PaidSubscriptionTier)
-          : normalizeTopUpPackId((data.packId ?? data.targetId) as z.infer<typeof TopUpPackIdSchema>);
+      let targetId: PaidSubscriptionTier | TopUpPackId;
+      if (data.kind === "subscription") {
+        const resolvedTier = data.tier ?? data.targetId;
+        if (!resolvedTier) {
+          return jsonResponse(
+            { error: "Subscription checkout requires tier or targetId.", code: "INVALID_CHECKOUT_TARGET" },
+            400,
+          );
+        }
+        targetId = resolvedTier;
+      } else {
+        const resolvedPack = data.packId ?? data.targetId;
+        if (!resolvedPack) {
+          return jsonResponse(
+            { error: "Top-up checkout requires packId or targetId.", code: "INVALID_CHECKOUT_TARGET" },
+            400,
+          );
+        }
+        targetId = normalizeTopUpPackId(resolvedPack);
+      }
       const defaultReturn = resolveSafeRedirectUrl(data.returnUrl, "/billing/return", baseOrigin);
       const successUrl = data.successUrl
         ? resolveSafeRedirectUrl(data.successUrl, "/billing/return", baseOrigin)

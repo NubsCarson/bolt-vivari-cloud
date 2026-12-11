@@ -127,9 +127,39 @@
     }
   }
 
+  function resolveParentTargetOrigin() {
+    if (parentOrigin) return parentOrigin;
+    try {
+      const ancestors = win.location && win.location.ancestorOrigins;
+      if (ancestors && ancestors.length > 0 && ancestors[0] && ancestors[0] !== "null") {
+        return ancestors[0];
+      }
+    } catch {
+      void 0;
+    }
+    try {
+      if (doc && typeof doc.referrer === "string" && doc.referrer) {
+        const refOrigin = new win.URL(doc.referrer).origin;
+        if (refOrigin && refOrigin !== "null") return refOrigin;
+      }
+    } catch {
+      void 0;
+    }
+    try {
+      if (win.location && typeof win.location.href === "string" && win.location.href) {
+        const locOrigin = new win.URL(win.location.href).origin;
+        if (locOrigin && locOrigin !== "null") return locOrigin;
+      }
+    } catch {
+      void 0;
+    }
+    return "";
+  }
+
   function postToParent(payload) {
     if (!win.parent || win.parent === win) return;
-    const targetOrigin = parentOrigin || "*";
+    const targetOrigin = resolveParentTargetOrigin();
+    if (!targetOrigin) return;
     win.parent.postMessage(payload, targetOrigin);
   }
 
