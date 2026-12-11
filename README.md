@@ -54,6 +54,16 @@ pnpm dev
 
 For local development, **Try instant demo** opens a seeded workspace with a Vivari preview and simulated billing. The public deployment has demo mode disabled.
 
+### Local Eliza workspace
+
+Start an Eliza v4 agent host on loopback with a test model provider. Set
+`ELIZA_AGENT_URL` to its loopback HTTP origin and `ELIZA_AGENT_TOKEN` to its
+local transport token when starting the Vibecel Node API. Open the sandbox
+demo and select **New Eliza workspace**. Give Eliza a text prompt to build
+or revise the existing Vite app. This pilot accepts edits to `src/App.tsx`.
+The local API keeps the Eliza conversation associated with the workspace
+across browser refreshes for as long as the API process runs.
+
 ---
 
 ## Production Configuration & Stripe Setup

@@ -3,6 +3,7 @@ import http from "node:http";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { API_DEFAULT_PORT, createApiApp } from "./app.ts";
+import { createLocalElizaAdapter } from "./eliza-local.ts";
 
 function loadRepoEnvFiles(repoRoot: string): void {
   for (const fileName of [".env.local", ".env"]) {
@@ -66,7 +67,9 @@ function writeResponseHeaders(res: http.ServerResponse, response: Response): voi
 }
 
 const port = resolvePort();
-const app = createApiApp({ env: process.env });
+const elizaUrl = process.env.ELIZA_AGENT_URL?.trim();
+const localEliza = elizaUrl ? createLocalElizaAdapter(elizaUrl, process.env.ELIZA_AGENT_TOKEN ?? "") : undefined;
+const app = createApiApp({ env: process.env, ...(localEliza ? { localEliza } : {}) });
 
 const server = http.createServer((req, res) => {
   const abortController = new AbortController();

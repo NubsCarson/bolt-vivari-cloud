@@ -765,6 +765,17 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
             </Button>
           )}
 
+          {auth.isDemo && snapshot.health?.localElizaAvailable && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="self-center"
+              onClick={() => void store.createElizaWorkspace()}
+            >
+              New Eliza workspace
+            </Button>
+          )}
+
           {!auth.authenticated && allowDemoMode && (
             <button
               type="button"

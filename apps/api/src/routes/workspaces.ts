@@ -47,6 +47,7 @@ const WORKSPACE_DETAIL_MESSAGE_LIMIT = 200;
 const PAID_PLAN_REQUIRED_ERROR = "Active paid Pro or Scale plan with settled usage balance required.";
 
 const createWorkspaceSchema = z.object({
+  runtimeAdapter: z.enum(["platform_gateway", "eliza_os"]).optional(),
   title: z.string().trim().min(1).max(120).optional(),
   mode: z.enum(["chat", "studio"]).optional(),
   templateId: z.string().trim().max(80).optional(),
@@ -268,6 +269,7 @@ export interface WorkspaceRouteDeps {
   readonly repos: DbRepositories;
   readonly resolveUserTier?: (userId: string) => SubscriptionTier;
   readonly canWriteFreeWorkspace?: (userId: string) => boolean;
+  readonly localElizaEnabled?: boolean;
   readonly freePlatformStarterEnabled?: boolean;
   readonly getCreditSummary?: (
     userId: string,
@@ -1141,6 +1143,13 @@ export function createWorkspaceRoutes(deps: WorkspaceRouteDeps) {
         if (paidGateError) {
           return paidGateError;
         }
+        const { runtimeAdapter } = parsed.data;
+        if (runtimeAdapter === "eliza_os" && !(deps.localElizaEnabled && session.user.isDemo)) {
+          return jsonResponse(
+            { code: "ELIZA_LOCAL_UNAVAILABLE", error: "Local Eliza is unavailable for this session." },
+            403,
+          );
+        }
         const tier = deps.resolveUserTier ? deps.resolveUserTier(userId) : readUserTier(deps.db, userId);
         const maxWorkspaces = TIER_DEFINITIONS[tier].maxWorkspaces;
         const title = parsed.data.title ?? deriveWorkspaceTitle(parsed.data.seedPrompt);
@@ -1165,6 +1174,7 @@ export function createWorkspaceRoutes(deps: WorkspaceRouteDeps) {
             maxWorkspaces,
             mode: parsed.data.mode ?? (parsed.data.suggestionId ? "studio" : "chat"),
             templateId: parsed.data.templateId ?? null,
+            ...(runtimeAdapter ? { runtimeAdapter } : {}),
           });
           if (!created.ok) {
             return { ok: false as const };

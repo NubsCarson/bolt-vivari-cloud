@@ -361,6 +361,7 @@ export interface PlatformStore {
   readonly returnHome: () => void;
   readonly openWorkspace: (workspaceId: string) => Promise<void>;
   readonly openWorkspaceTab: (workspaceId: string, tab: StudioTab) => Promise<void>;
+  readonly createElizaWorkspace: () => Promise<void>;
   readonly renameWorkspace: (workspaceId: string, title: string) => Promise<void>;
   readonly pinWorkspace: (workspaceId: string, pinned: boolean) => Promise<void>;
   readonly duplicateWorkspace: (workspaceId: string) => Promise<void>;

@@ -22,6 +22,7 @@ import {
 import {
   FREE_OPENROUTER_MODEL,
   type AgentByokCredentials,
+  type AgentRuntimeAdapter,
   type ByokProvider,
   type CloudConnectionProvider,
   type FreeStarterStatus,
@@ -94,6 +95,7 @@ export interface CreateApiAppOptions {
   readonly env?: ApiEnvMap;
   readonly fetchImpl?: typeof fetch;
   readonly rateLimit?: ApiRateLimitOptions;
+  readonly localEliza?: AgentRuntimeAdapter;
   readonly getDatabaseSizeBytes?: () => number;
   readonly maxGlobalStorageBytes?: number;
 }
@@ -348,6 +350,7 @@ export interface ApiHealthStatus {
   readonly paidOnlyLaunch: boolean;
   readonly byokEnabled: boolean;
   readonly freeOpenRouterByok: boolean;
+  readonly localElizaAvailable?: true;
   readonly freePlatformStarterEnabled: boolean;
   readonly puterFreeEnabled: true;
   readonly userOwnedDeployEnabled: true;
@@ -663,6 +666,7 @@ function buildApiChatRoutes(params: {
   readonly freeStarterDailyCap: number;
   readonly getFreeStarterStatus: (userId: string) => FreeStarterStatus;
   readonly storageGuard: StorageQuotaGuard;
+  readonly localEliza?: AgentRuntimeAdapter;
 }) {
   const {
     db,
@@ -678,6 +682,7 @@ function buildApiChatRoutes(params: {
     freeStarterDailyCap,
     getFreeStarterStatus,
     storageGuard,
+    localEliza,
   } = params;
   return createChatRoutes({
     consumeFreeDailyTurn: (userId, now, userLimit, globalLimit) =>
@@ -816,20 +821,22 @@ function buildApiChatRoutes(params: {
       getUserTier: resolveTier,
     },
     resolveRuntimeAdapter: (session, workspace, freeOnly, platformFreeStarter) =>
-      createAgentRuntimeAdapter({
-        mode:
-          freeOnly || platformFreeStarter
-            ? "platform_gateway"
-            : workspace.runtimeAdapter === "eliza_os"
-              ? "eliza_os"
-              : "auto",
-        isDemo: session.user.isDemo,
-        gatewayConfig: platformFreeStarter
-          ? buildFreeStarterGatewayConfig(gatewayConfig)
-          : freeOnly
-            ? buildFreeOnlyGatewayConfig(gatewayConfig)
-            : gatewayConfig,
-      }),
+      localEliza && session.user.isDemo && workspace.runtimeAdapter === "eliza_os"
+        ? localEliza
+        : createAgentRuntimeAdapter({
+            mode:
+              freeOnly || platformFreeStarter
+                ? "platform_gateway"
+                : workspace.runtimeAdapter === "eliza_os"
+                  ? "eliza_os"
+                  : "auto",
+            isDemo: session.user.isDemo,
+            gatewayConfig: platformFreeStarter
+              ? buildFreeStarterGatewayConfig(gatewayConfig)
+              : freeOnly
+                ? buildFreeOnlyGatewayConfig(gatewayConfig)
+                : gatewayConfig,
+          }),
   });
 }
 
@@ -1227,9 +1234,11 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
       DEFAULT_MAX_GLOBAL_STORAGE_BYTES,
   };
 
+  const localEliza = allowDemoMode ? options.localEliza : undefined;
   const workspaceRoutes = createWorkspaceRoutes({
     db,
     repos,
+    localElizaEnabled: Boolean(localEliza),
     resolveUserTier: resolveTier,
     canWriteFreeWorkspace: (userId) =>
       freeOpenRouterByok &&
@@ -1313,6 +1322,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
     freeStarterDailyCap,
     getFreeStarterStatus,
     storageGuard,
+    ...(localEliza ? { localEliza } : {}),
   });
 
   let lastHousekeepingAt = 0;
@@ -1342,6 +1352,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
       paidOnlyLaunch: true,
       byokEnabled,
       freeOpenRouterByok,
+      ...(localEliza ? { localElizaAvailable: true } : {}),
       freePlatformStarterEnabled,
       puterFreeEnabled: true,
       userOwnedDeployEnabled: true,

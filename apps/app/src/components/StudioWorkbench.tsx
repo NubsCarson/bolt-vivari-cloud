@@ -262,6 +262,11 @@ function StudioChatRail({
           {activeWorkspace?.title ?? "Builder Studio"}
         </p>
         <div className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+          {activeWorkspace?.runtimeAdapter === "eliza_os" && (
+            <span className="rounded-full border border-border bg-surface-elevated px-2 py-0.5 font-mono text-[11px] text-foreground">
+              Eliza
+            </span>
+          )}
           {autoRepair.active ? (
             <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-2 py-0.5 text-warn shadow-control">
               <Spinner size="sm" aria-hidden />

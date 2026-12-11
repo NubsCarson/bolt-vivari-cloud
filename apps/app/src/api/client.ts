@@ -170,6 +170,7 @@ export interface ApiHealthResponse {
   readonly paidOnlyLaunch?: boolean;
   readonly byokEnabled?: boolean;
   readonly freeOpenRouterByok?: boolean;
+  readonly localElizaAvailable?: boolean;
   readonly freePlatformStarterEnabled?: boolean;
   readonly puterFreeEnabled?: boolean;
   readonly managedProvisioningEnabled?: boolean;

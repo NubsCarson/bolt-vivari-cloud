@@ -371,7 +371,24 @@ function createWorkspaceCrudActions(
     }
   };
 
-  return { renameWorkspace, pinWorkspace, duplicateWorkspace, deleteWorkspace };
+  const createElizaWorkspace = async (): Promise<void> => {
+    try {
+      const workspace = await api.createWorkspace({
+        title: "Eliza workspace",
+        mode: "studio",
+        runtimeAdapter: "eliza_os",
+      });
+      const { workspaces } = kernel.getState();
+      kernel.setState({ workspaces: [workspace, ...workspaces], urgentAlert: null });
+      await openWorkspace(workspace.id);
+    } catch (error) {
+      kernel.setState({
+        urgentAlert: error instanceof Error ? error.message : "Could not create the Eliza workspace.",
+      });
+    }
+  };
+
+  return { renameWorkspace, pinWorkspace, duplicateWorkspace, deleteWorkspace, createElizaWorkspace };
 }
 
 function createHistoryActions(

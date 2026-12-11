@@ -158,6 +158,7 @@ export interface EnhancePromptResponse {
 
 export interface CreateWorkspaceInput {
   readonly title?: string;
+  readonly runtimeAdapter?: WorkspaceRuntimeAdapterId;
   readonly mode?: WorkspaceMode;
   readonly templateId?: string;
   readonly suggestionId?: string;
