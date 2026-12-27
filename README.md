@@ -5,7 +5,7 @@
 **Ship apps without touching grass.**  
 Generate an app from a prompt, preview it live in your browser, and export the workspace as a ZIP.
 
-**Live:** [https://vibecel.dev](https://vibecel.dev) · **Powered by [VibeCloud](https://github.com/lalalune/vibecloud)** · Built on **Vivari (`@vivari/core@1.3.11`)** and **Vibestack (`v0.3.5`)**
+**Live:** [https://vibecel.dev](https://vibecel.dev) · **Powered by [VibeCloud](https://github.com/lalalune/vibecloud)** · Built on **Vivari (`@vivari/core@1.3.11`)** and **[Vibestack](https://github.com/SlopDotCash/vibestack) (`v0.7.2`)** · **[MIT Licensed](./LICENSE)**
 
 ---
 
@@ -34,6 +34,7 @@ Generate an app from a prompt, preview it live in your browser, and export the w
 - **`packages/cloud-integrations` (`@repo/cloud-integrations`)** — First-class `VibeCloudBridgeAdapter` (live VibeCloud control plane + 4-pack managed backend provisioning + Turborepo R2 Cache v8 + sandbox fallback), Supabase Management API v1, Vercel v13 deployment SSE, `DemoCloudAdapter`, and `ElizaCloudAdapterStub`.
 - **`packages/vivari-studio` (`@repo/vivari-studio`)** — `@vivari/core@1.3.11` browser runtime controller, CodeMirror 6, xterm.js, `.env.local` sync, snapshot remount, Next.js App Router `Request` stream shim, and startup crash recovery.
 - **`packages/cli` (`@repo/cli`)** — Automation commands (`prepare-vivari`, `verify-vivari`, `setup-stripe`, `doctor-cloud`, `deploy`).
+- **`docs/SELF_HOSTED_VS_HOSTED.md`** — Self-Hosted (MIT / BYOK / zero Stripe keys) vs. Hosted (`vibecel.dev`) architecture, plans, cost-safety rails, and operational caveats.
 - **`docs/ELIZA_ROADMAP.md`** — Phase 2A (`elizaOS/eliza`) & Phase 2B (`Eliza Cloud`) migration roadmap.
 
 ---
@@ -129,4 +130,4 @@ pnpm run deploy             # Deploy via Alchemy v2 (alchemy.run.ts)
 
 ---
 
-Powered by **[VibeCloud](https://github.com/lalalune/vibecloud)** · Live at **[vibecel.dev](https://vibecel.dev)** · See [docs/ELIZA_ROADMAP.md](docs/ELIZA_ROADMAP.md) for the Phase 2 `elizaOS/eliza` runtime and Eliza Cloud hosting roadmap.
+Powered by **[VibeCloud](https://github.com/lalalune/vibecloud)** · Live at **[vibecel.dev](https://vibecel.dev)** · [Self-Hosted vs. Hosted](docs/SELF_HOSTED_VS_HOSTED.md) · [MIT License](LICENSE) · See [docs/ELIZA_ROADMAP.md](docs/ELIZA_ROADMAP.md) for the Phase 2 `elizaOS/eliza` runtime and Eliza Cloud hosting roadmap.
