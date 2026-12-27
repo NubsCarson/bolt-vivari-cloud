@@ -95,7 +95,7 @@ it runs:
 | `env` | none | a variable name copied from the invoking shell, or `NAME=value`, which wins over the shell |
 | `setup` | `pnpm install --frozen-lockfile --prefer-offline` | runs step by step when `setupInputs`, Node or store change or `node_modules` is missing; a plain install step followed by another step runs only when what it installs changes (lockfiles, manifests, `.npmrc`, pnpmfile, patches) |
 | `setupInputs` | the lockfile, `pnpm-workspace.yaml`, `package.json`, `.npmrc`, `patches/**` | |
-| `provision` | `vibestack doctor --install` for vibestack and a project on it; otherwise Playwright's Chromium where the root `package.json` declares Playwright, and Quint's evaluator where the lockfile has Quint | installs box tools; runs when commands, lockfiles among `setupInputs`, `provisionInputs` or tool homes change |
+| `provision` | `vibestack doctor --install` for Vibestack and its projects, otherwise Chromium where the root declares Playwright and needs a browser | installs box tools when commands, lockfiles among `setupInputs`, `provisionInputs` or tool homes change |
 | `provisionInputs` | `**/vibestack/src/doctor.ts` | files beside lockfiles that decide what `provision` installs |
 | `start` | none | runs once per box boot in each worktree after setup and provision (e.g. a local database) |
 | `node` | `26.13.1` | exact Node version on the box, installed side by side |
@@ -118,33 +118,23 @@ it runs:
   it holds beside the programs it starts under their own leases, swapped pages included.
 - Numbers are positive and bounded, globs relative without `..`, `env`
   entries a valid variable name or `NAME=value`.
-- **Target-aware auto-presets (`packages/vibestack/src/remote/presets.ts`):**
-  Before applying committed `vibestack.json` `remote` settings (which always
-  override), Vibestack inspects the repository's manifests and `spec.owners` to
-  layer deterministic non-secret presets (union-merged in hybrid repos):
-  - **Rust (`Cargo.toml` / `lang: "rust"`):** `cargo fetch --locked` when
-    `Cargo.lock` exists (otherwise `cargo fetch`),
-    `lazyOutputs: ["target/**", "**/target/**"]`, `sccache` +
-    `rustup component add clippy rustfmt` provisioning,
-    `env: ["RUSTC_WRAPPER=sccache", "CARGO_INCREMENTAL=0"]`, `memoryGb: 8`.
-  - **Python (`pyproject.toml` / `lang: "python"`):** `uv sync --frozen` when
-    `uv.lock` exists (otherwise `uv sync`),
-    `lazyOutputs: [".venv/**", "**/.venv/**", "**/__pycache__/**"]`, `uv` +
-    `ruff` + `pyright` provisioning, `memoryGb: 6`.
-  - **EVM / Foundry (`foundry.toml` / `lang: "solidity"`):**
-    `forge install --no-commit`, `lazyOutputs: ["out/**", "cache/**"]`,
-    `foundryup`/`halmos` provisioning, `memoryGb: 8`.
-  - **Solana (`Anchor.toml` / `lang: "solana"`):** `cargo fetch --locked` when
-    `Cargo.lock` exists (otherwise `cargo fetch`),
-    `lazyOutputs: ["target/**"]`, `sccache` + `rustup component add clippy rustfmt`
-    + `solana`/`cargo-build-sbf` presence check (noting optional `anchor`),
-    `memoryGb: 10`, `cpus: 4`.
+- **Target presets** in `packages/vibestack/src/remote/presets.ts` combine
+  settings for the manifests and `spec.owners` in a project. Committed
+  `vibestack.json` remote settings take precedence.
+  - **Solidity** uses `forge install` and 8 GB of memory. Before
+    setup, put prebuilt Forge on the box's `PATH`, for example in
+    `~/.local/bin`. Provisioning checks for Forge. A missing executable stops
+    the run. The lazy outputs include `out/`, `cache/` and `gen/traces/`.
+  - **Swift** uses 6 GB and tracks `Package.swift` and `Package.resolved`.
+    **Kotlin** uses 6 GB and tracks Gradle build and settings files and the
+    version catalog. These presets have no setup command. Provide the native
+    tools on the box. A project with a Node owner also gets its Node setup.
   - Run polyglot checks, packaging, QA, and emulator audits remotely with
     `vsr vibestack check [--only <stage|owner>] [--frozen]`,
     `vsr vibestack package --dry-run --json`,
     `vsr vibestack doctor --install`,
     `vsr vibestack qa run --changed --json`, `vsr vibestack emulate audit --json`,
-    `vsr cargo …`, `vsr uv …`, or `vsr forge …`.
+    `vsr forge …`, `vsr swift …` or `vsr gradle …`.
 - **Linux vs macOS boundary:** Remote boxes are Linux x86_64. `vibestack device`
   and `pnpm cli device` always run locally, and macOS-only native builds
   (Xcode, SwiftUI, `xcodebuild`, Capacitor iOS, iOS Simulator) stay local or run
@@ -320,14 +310,12 @@ script:
 
 1. Node 26, and pnpm 10, which switches itself to the version
    `packageManager` pins; then `pnpm install`, which runs `vibestack link`.
-2. `pnpm exec vibestack doctor --install` (in the vibestack checkout,
-   `node packages/vibestack/src/spec.ts doctor --install`): Dafny and its Z3,
-   which need x86_64; Quint's evaluator, from its release rather than the
-   GitHub API Quint's own first-run download asks, which limits the
-   addresses containers share; and Chromium, with the system libraries it
-   cannot launch without, as root or with sudo: a sudo that asks for a
-   password asks on the terminal, and with no terminal `doctor` names the
-   `sudo` command to run.
+2. Run `pnpm exec vibestack doctor --install` (in the Vibestack checkout,
+   `node packages/vibestack/src/spec.ts doctor --install`). This installs
+   Dafny with Z3 and, when needed, Chromium. The pinned Quint CLI and its
+   TypeScript evaluator come from package installation. If installing
+   Chromium's system libraries requires elevated privileges, follow the
+   specific command that `doctor` reports.
 3. Each command the project commits in `vibestack.json` `remote.setup`,
    `provision` and `start`, and each `remote.env` variable as the
    environment's variable or secret: a box runs and sets these, and no box
@@ -344,10 +332,10 @@ phase without network cannot finish it.
 
 ### Develop there
 
-- Run `pnpm exec vibestack doctor` first. A `✗` line fails it, and a `!` on
-  its `quint` or `chromium` line is a tool still missing, not a pass, though
-  it exits 0: `doctor --install` installs Dafny, Quint's evaluator and
-  Chromium.
+- Run `pnpm exec vibestack doctor` first. Resolve each `✗` and check any
+  Chromium warning before running browser tests. If Quint is missing,
+  restore the pinned package installation. Use `doctor --install` for Dafny
+  and Chromium. Supply prebuilt Foundry separately for Solidity.
 - Then `pnpm check`. A fresh container has no Turbo or spec cache, so the
   first check runs every stage; a `~/.config/vibestack/turbo-cache.json` with
   `apiUrl` and `boxToken` alone shares the Turbo remote cache where the agent

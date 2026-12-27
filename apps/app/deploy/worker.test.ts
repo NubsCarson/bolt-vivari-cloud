@@ -156,6 +156,7 @@ function httpRequestWithHost(
   });
 }
 
+// spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
 test(
   "serves built SPA, Vivari assets, COOP/COEP headers, preview bridge, and live Durable Object SQLite API inside local workerd",
   Effect.gen(function* () {

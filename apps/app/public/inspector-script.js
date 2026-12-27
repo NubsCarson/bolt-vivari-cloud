@@ -403,7 +403,25 @@
     reportError(String(message || "Unhandled promise rejection"), stack);
   });
 
-  const con = win["console"];
+  function resolveConsoleTarget(host) {
+    let cur = host;
+    while (cur && typeof cur === "object") {
+      try {
+        const desc = Object.getOwnPropertyDescriptor(cur, "console");
+        if (desc) {
+          if ("value" in desc) return desc.value;
+          if (typeof desc.get === "function") return desc.get.call(host);
+          return null;
+        }
+        cur = Object.getPrototypeOf(cur);
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  const con = resolveConsoleTarget(win);
   if (con && typeof con === "object") {
     for (const level of ["warn", "error"]) {
       const original = con[level];

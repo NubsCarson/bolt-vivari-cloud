@@ -10,6 +10,7 @@ import {
 } from "../index.ts";
 
 describe("Vibestack createEmulatorServer boundary twins", () => {
+  // spec/billingQuota.md, "Story: Meter credits safely without overspend"
   test("OpenRouter emulator serves models, JSON + SSE completions, /__control/reply, FaultArmory, and namespace isolation", async () => {
     const emu = await startOpenRouterEmulator();
     try {
@@ -65,6 +66,7 @@ describe("Vibestack createEmulatorServer boundary twins", () => {
     }
   });
 
+  // spec/billingQuota.md, "Story: Meter credits safely without overspend"
   test("Stripe emulator tracks customers, checkout, portal sessions per namespace and honors FaultArmory", async () => {
     const emu = await startStripeEmulator();
     try {
@@ -113,6 +115,7 @@ describe("Vibestack createEmulatorServer boundary twins", () => {
     }
   });
 
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   test("Supabase emulator verifies auth, creates projects, tracks _vivari_migrations, and isolates namespaces", async () => {
     const emu = await startSupabaseEmulator();
     try {
@@ -162,6 +165,7 @@ describe("Vibestack createEmulatorServer boundary twins", () => {
     }
   });
 
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   test("Vercel emulator transitions QUEUED -> BUILDING -> READY and exposes v3 build events", async () => {
     const emu = await startVercelEmulator();
     try {
@@ -201,6 +205,7 @@ describe("Vibestack createEmulatorServer boundary twins", () => {
     }
   });
 
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   test("GitHub emulator handles /user, POST /user/repos, GET /repos/:o/:r, PUT/GET contents, SHA conflicts, and FaultArmory", async () => {
     const emu = await startGitHubEmulator();
     try {
@@ -295,6 +300,7 @@ describe("Vibestack createEmulatorServer boundary twins", () => {
     }
   });
 
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   test("Eliza Cloud emulator tracks namespace calls, returns 200 on /health and 501 on Phase 2B routes", async () => {
     const emu = await startElizaCloudEmulator();
     try {

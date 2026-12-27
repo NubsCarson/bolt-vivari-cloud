@@ -5,7 +5,7 @@ is [AGENTS.md](AGENTS.md); the stages of
 `pnpm check` are [below](#stages-of-pnpm-check).
 
 Paths under `packages/vibestack/`, `examples/`, `template/`, and `selftest/` name
-files of the [vibestack repository](https://github.com/lalalune/vibestack), which
+files of the [vibestack repository](https://github.com/SlopDotCash/vibestack), which
 the installed package does not ship. There, "the order example" is
 `examples/order/spec/index.md` and "the tracker example" is
 `examples/dashboard/spec/tracker.md`. In the starter template (`template/`),
@@ -27,9 +27,89 @@ the installed package does not ship. There, "the order example" is
 | `traces` | the application, through its drivers, `driver:` programs and recorded traces, agrees with the spec ([Conformance](#conformance)) | a stage above failed |
 | `explore` | Bombadil explores the package's page, served by its `start` or `dev` script, and the properties of `test/bombadil.ts`, or Bombadil's defaults, hold in every state it reaches ([Exploring the page](#exploring-the-page)) | a stage above failed; a `-` line on a platform Bombadil has no executable for |
 | `review` | every story, rule and contract changed since `spec/lock.json` was recorded; without sign-off a check that passes everything else records it ([Review](#review)) | never |
-| `prototype` | no note a person left on a prototype in Studio waits in `prototype/.notes.json`, and Studio can read the file | reported only while the file holds notes or cannot be read |
+| `prototype` | Studio notes are resolved and prototype and interface [story links](#story-links) resolve to the model, source and journeys | no notes, prototype pages or bindings |
 
 Types and proofs start once every model is valid, and run while the simulations do; they are reported only if every simulation passed, and otherwise finish unreported before the check returns. Tests, traces and explore wait for all three.
+
+### Story links
+
+One story has one address, the project-relative spec path and its exact `##`
+heading. A project with a custom spec directory uses that directory. Put the
+address in the prototype and the rendered interface, including HTML served
+by the application. In JSX, use a literal or a string literal in braces. For a
+control, `data-quint` names a definition introduced in a rule of that story.
+
+```html
+<button data-story='spec/index.md, "Story: Check out"' data-quint="submit">Submit order</button>
+```
+
+Each HTML page under `prototype/` needs at least one real element with
+`data-story`. Comments, script text, metadata, hidden inputs, literal
+`display: none` and statically disabled JSX branches do not count. When a
+story has both a prototype and a rendered interface, the two must link the
+same set of Quint actions. A cited JSX interface or configured exploration
+page needs a matching control. Studio opens the linked story from a prototype and shows
+the prototype on the story card. Stories in a specs-only owner can use the markup before a shell
+exists. Owners implementing that story need a source citation and an active
+journey. Keep prototype notes until their edits have been applied. Pending
+notes and broken bindings block review recording.
+
+On a marked JSX control, keep `data-quint` in sync with the event you send.
+The check compares it with a single literal `type` in a direct `send(event)`,
+`dispatch(event)` or `callRpc(role, event)` in an inline handler or JSX
+spread. A computed payload, helper or multi-step handler needs a journey
+that observes the outcome. Exercise the prototype and the running application
+independently, finding each control by accessible name and its exact bindings.
+
+Use `// spec/index.md, "Story: Check out"` in TypeScript, VibeLang, Solidity,
+Swift and Kotlin. The exact `###` heading
+also works. If several stories use the same rule heading, qualify it with the
+story title and ` / `, as in `spec/index.md, "Story: Check out / Payment is bounded"`.
+A test title can carry a citation. A string literal used as sample data cannot.
+Keep shared headers for journeys that really share a requirement. Place other
+citations immediately before or inside their own test.
+
+Run `pnpm exec vibestack qa trace --json` to inspect the graph, or filter its
+output with `--story`. The full project is validated even for filtered output.
+`qa trace` also checks source and test links on stories without markup. A story
+with neither link appears separately. Inspect it against the product scope.
+The template and reference examples require a source link and an active
+journey for every story. `check --only prototype` runs the markup
+checks after model generation. A full `check` also runs the configured proof,
+replay, type, test and exploration stages.
+
+In trace JSON each rule carries a requirement `id`, a semantic `hash`,
+`references` and `assumptions`. Follow a binding's `requirement` to that
+rule. A statically recognized event appears as `dispatch`. Direct rule
+citations carry the same requirement ID. A story citation covers the
+story as a whole and leaves that field absent.
+
+A successful trace validates links. Its `summary.passing` counts linked
+stories with a current automated pass. Read `stories[].qa` for the status,
+reason, fingerprint and, when available, the receipt's time, result, branch
+and manual flag. `cached` means the automated pass matches this fingerprint.
+For `new`, `stale` or `failed` run `qa run --changed` and trace again.
+For `uncovered` inspect the missing journey. Trace uses the same branch
+fallback as the planner and reads inputs without changing the cache. A
+malformed result cannot certify a story.
+
+Each linked test must run. A skipped row of a linked table or parameterized
+test leaves the story without a pass even if another row succeeds. Read the
+case name in the failure and run it in the environment it needs. If QA
+cannot resolve a computed Vitest setup path, it reruns the affected
+journeys. Use literal paths inside the project. Rerun `qa run --changed`
+and confirm the pass with `qa trace --json`.
+
+`qa plan --json` distinguishes citing `testFiles` from `journeyFiles` with
+active registrations. `supportFiles` such as drivers and exploration scripts
+are tracked separately. The module's local drivers and recorded traces appear
+under `driverFiles` and `traceFiles`. File and line citations identify the code
+to update. The selected tests depend on linked prototype and interface files,
+source, resolvable local imports at every depth, rules and configuration. `qa run --changed`
+checks current results and rechecks the inputs before recording a passing
+receipt. A manual record cannot stand in for running an automated test. A
+valid address establishes traceability. Only execution can check a handler's
+behavior, and model proof covers the obligations reported by the prover.
 
 ## Writing a spec
 
@@ -38,7 +118,7 @@ Types and proofs start once every model is valid, and run while the simulations 
 
 `check` reads every `spec/**/*.md`, including child directories. A spec may
 link to another with `[Payments](./payments/)` or
-`[Currency](../shared/currency.md)`. Links organize the spec; Quint imports bring
+`[Currency](../shared/currency.md)`. Links organize the spec. `Use` sentences bring
 in definitions. An empty index or one containing only navigation links is
 valid.
 
@@ -62,9 +142,9 @@ modules in its own `gen/` under the same names
 
 Submitting freezes the order.            <- the rule's prose, optional
 
-```quint
-pure def canSubmit(o: Order): bool = o.status == Draft and o.units > 0
-pure def submit(o: Order): Order = { ...o, status: Pending }
+```rules
+Check canSubmit(o of Order) when o.status is Draft and o.units is greater than 0.
+Compute submit(o of Order) returning Order using { copy of o, status set to Pending }.
 ```
 ````
 
@@ -72,7 +152,9 @@ pure def submit(o: Order): Order = { ...o, status: Pending }
 |---|---|
 | `## …` | a story, or any group of rules. Its text runs to its first `###` |
 | `### …` | a rule, keyed `<story> / <heading>` |
-| `` ```quint `` | the rule's formal half |
+| `` ```rules `` | controlled declarations for types, values, checks and functions |
+| `` ```quint `` | legacy declarations during migration |
+| `` ```formal `` | controlled English that supplies the rule’s definitions |
 | any other fence | prose; `##` and `###` inside it are not headings |
 | `####`, bold, anything else | prose of the rule or story above |
 
@@ -80,6 +162,324 @@ A fence is three or more backticks or tildes. It closes only on a line of
 the same character, at least as long, with nothing after it, so a fence of
 four backticks can hold a ```` ```quint ```` example. A fence is Quint when
 the first word of its info string is `quint`.
+
+### Writing a rule in controlled English
+
+A `rules` block can describe a complete machine. Keep a declaration on
+one line or indent its continuation, including any extra parameter lines
+in a `Check` or `Compute` signature. End the declaration with a period.
+The compiler keeps every line in place, generates Quint in memory and
+passes that model through the usual type, simulation and proof checks.
+The rule heading remains its review key. Use one source language per heading.
+
+```rules
+Choice Status is one of Draft or Pending.
+Record Order has status of Status, units of integer.
+Value initial of Order equals { status set to Draft, units set to 0 }.
+Check canSubmit(o of Order) when o.status is Draft and o.units is greater than 0.
+Compute submit(o of Order) returning Order using
+  { copy of o, status set to Pending }.
+Check alwaysNonnegative(o of Order) when o.units is at least 0.
+```
+
+Use `Kind SecretName means string.` for an alias and `Given reply of
+(integer) gives string.` for an opaque function. `Use all of words from
+"./words".` imports definitions. `Use tally as T from "./tally".` binds
+an alias. Write `T's value` for a qualified name. Use `Let next be …` on
+an indented line for a local binding. `Note …` on a separate line documents
+the declaration. Quoted strings preserve punctuation and operator words.
+A rule can call helpers, select fields, use `List[Name]`, append, fold and
+match. The collection and type rules below still apply. Arithmetic uses
+`plus`, `minus`, `times`, `divided by` and `modulo`. Use parentheses to make
+the order explicit. The existing `always`, `step`, `law`, `sometimes` and
+`leadsTo` name conventions select what the checker runs.
+
+Write `x is equal to not(y)` for equality to a negation. The shorter
+`x is not(y)` means inequality. In a parameter or field declaration,
+`copy of Order` names a value called `copy` of type `Order`. Inside a
+record update, `copy of o` copies the fields of `o`.
+
+For a legacy file run `pnpm exec vibestack english spec/index.md`.
+It prints a translated copy only after each translated block lowers to
+its original lines exactly. Keep the source until you have checked
+the copy. For unsupported layouts or syntax, keep the legacy fence under
+that heading. Reference [the migration steps](README.md#check-an-older-project-before-upgrading)
+before changing installed versions.
+
+A `formal` block owns one action and its guard. Choose it for explicit
+field coverage, the refusal policy and clause-level projection. Give it
+a permanent ID even when its heading changes. Put types, invariants,
+temporal properties and other actions under separate headings.
+Free prose still explains why the rule exists.
+
+| Clause | Version 1 | Version 2 |
+| --- | --- | --- |
+| identity | permanent ID | permanent ID |
+| action | record and enum actor | record including List fields, optional enum actor |
+| field | unit and bounds, enum or bool | Unsupported |
+| input | unit and bounds, enum or bool | int, str, bool or named type |
+| guard | unit-aware scalar predicate | predicate, some or no on a list, explicit pure calls |
+| update | old-state scalar assignment | old-state assignment or ordered append |
+| frame | explicit partition | explicit partition |
+| output | none or one value | none |
+| refusal | unchanged, no output | unchanged, no output |
+
+For an `Order` record with an enum `Status`, three integer fields, and a
+`Role` enum containing `Shopper`, a payment rule can read as follows.
+
+```formal
+Rule checkout.payment version 1.
+Action pay changes Order as o with actor by of Role.
+Field status uses Status.
+Field units uses units from 0 to 60.
+Field due uses cents from 0 to 300.
+Field paid uses cents from 0 to 300.
+Input amount uses cents from -9007199254740991 to 9007199254740991.
+Allow exactly when by is Shopper and old.status is Pending and amount is greater than 0 cents and amount is at most old.due minus old.paid.
+Set paid to old.paid plus amount.
+Set status to if old.paid plus amount is old.due then Paid else Pending.
+Keep units, due.
+Emit nothing.
+On refusal keep all and emit nothing.
+```
+
+Version 1 reads one sentence per line. Declare every field of the local
+record and each input in argument order. The actor comes last as `by`.
+Use a local enum, `bool`, or a named integer unit and inclusive bounds
+within the safe integer range. The guard requires those bounds and the
+predicate after `Allow exactly when`. Use `old.field` for the state before
+the action. Each `Set` reads that same state. Name every untouched field
+in `Keep`, or use `Keep none.` when every field changes.
+
+Comparisons accept `is`, `is not`, `is less than`, `is at most`,
+`is greater than` and `is at least`. Use `plus` and `minus` within one
+unit, `if … then … else …` for a choice, and parentheses when combining
+`and` with `or`. Attach a unit to every integer literal. An accepted
+action can `Emit nothing.` or emit one typed value, for example
+`Emit amount.` For this example, declare a named receipt record
+`Record Receipt has state of Order, out of List[integer].` in the surrounding
+rules so the generators can name the result. The final sentence specifies refusal for the checked
+dispatch path. It leaves state unchanged and emits no output.
+
+The compiler resolves names locally, preserves sentence locations in
+the generated Quint, and runs the same type, simulation and proof checks
+as for a handwritten rule. The review ledger still tracks the story and
+heading. A migration or a rename needs review. Existing proof obligations
+remain separate. Regeneration uses the accepted source offline.
+
+#### Record actions in version 2
+
+Choose version 2 for a checked record action that needs named inputs,
+list queries or an ordered append. Keep a payment rule with units and
+inclusive bounds in version 1. The versions have different input domains.
+Changing the version number alone does not translate a rule.
+
+For a client with an ordered list of pending edits, a local `view` and an
+imported `opAllowed` predicate, a rule can read as follows.
+
+```formal
+Rule collaboration.queue version 2.
+Action queue changes Client as c.
+Input op uses Op.
+Allow exactly when call opAllowed(call view(old), input.op).
+Set made to old.made plus 1.
+Append to pending { seq: old.made plus 1, op: input.op }.
+Keep confirmed, seen, online, refusals.
+Emit nothing.
+On refusal keep all and emit nothing.
+```
+
+The local record declares each field using a simple type name or
+`List[Name]`. Each input names `int`, `str`, `bool` or a checked type such
+as the `Op` sum. An actor, when present, uses `with actor by of Role`
+and comes last. Only inputs mentioned by the guard and the state appear
+in its signature. Write `old` for the original record, `old.field` for a
+field and `input.name` for an input. Integer literals are safe integers
+without units. Use the comparisons and grouping above, `if … then … else …`,
+`length of`, or a record literal. A `call` names a checked pure helper.
+Define helpers in a separate `rules` block. Aliased calls and local helper calls
+in modules with opaque functions are outside this grammar.
+
+For an ordered request log, write `no entry in old.log satisfies
+(entry.client is input.client and entry.seq is input.seq)` to admit a
+fresh key. Use `some` to require a match instead. Give the item a fresh
+name and use one scope at a time. Every assignment and append reads the
+old state, so the edit above gets the new sequence number exactly once.
+Set, append to or keep each field once. A fresh request can append a
+negative verdict. A disabled duplicate keeps the whole state. Neither
+case emits an output.
+
+Keep effects, opaque assumptions, sample bounds, temporal rules and
+fairness declarations in their existing sources. A checked action can
+be read back with its ID, declared parameters and frame. Other Quint and
+free prose need a separate review. `Bind LemmaScript` requires version 1.
+
+On a failed proof, the related action clauses show the English and
+generated Quint locations of its updates, preserved fields and output.
+These locations identify the action under review. The reported proof
+obligation says which assertion failed. An opaque function and its
+assumed laws are listed separately from proved obligations. A temporal
+check uses bounded simulation under the named fairness conditions.
+Reaching a guard or showing a refusal requires a matching event or
+evaluation on a replayable trace.
+
+### Drafting a rule from English
+
+Start with a local record and initial state. Give a new rule its
+own heading and write the requirement in prose. For example, an entrance
+with a lock could have this spec.
+
+````markdown
+# Entrance
+## Domain
+### State
+```rules
+Record Gate has locked of boolean, visits of integer.
+Value initial of Gate equals { locked set to false, visits set to 0 }.
+```
+
+## Story: Enter
+### Admission
+
+Allow entry exactly when the gate is unlocked. Count one more visit
+on entry and leave the lock unchanged.
+````
+
+Select the exact story and rule headings in a file under `spec/`.
+
+```sh
+pnpm exec vibestack propose spec/index.md 'Story: Enter / Admission' --request
+```
+
+Review the request first. It includes the selected prose and the file's
+supported record and enum dictionary. Pipe replacement wording on stdin to
+use it instead of the saved prose. Pick a heading with no fenced content.
+Use `--local <model:tag>` or `--offline reply.json` as described below.
+An offline reply contains the request digest and a `proposal` with
+`sentences`, `mappings`, `questions` and `assumptions`. Each sentence is
+one complete controlled line. A mapping connects one requirement index
+to clause IDs. If the author needs clarification they can return empty
+sentence and mapping lists with their questions.
+
+The draft can use local types and the two grammars above. Write helpers
+and their calls separately. The compiler inserts the draft in a temporary
+copy, checks it with Quint, reads the typed expressions back into canonical
+English and lowers that reading again. The result must match the same
+action and Quint. Inspect the mappings and assumptions. For saved wording
+with no open questions or assumptions, the command returns a confirmation.
+Repeat the same command with `--apply <confirmation>` to insert the checked
+`formal` block under that rule. The command checks the source and the exact
+reading again. It leaves the original requirement and approvals intact.
+A different local reply needs another review. To reuse a fixed reply, use
+`--offline` for both inspection and application. Replacement text on stdin
+must match the saved wording to apply. Run `pnpm check` after saving.
+A draft alone provides no evidence about reachable states.
+
+### Reviewing a proposal
+
+Write a controlled block directly to work offline. To explore a change
+to an existing version 1 block, open the rule in Studio and choose **Review a proposal**.
+The CLI accepts edits for both versions. Studio shows version 2 as a
+read-only comparison.
+Enter the wording you want and optionally name the allowed components.
+Leave both sources empty to see a request for offline review. Select a
+locally installed Ollama model by its full tag to ask that model, or paste
+a reply. The CLI uses the same request, parser and case checks.
+
+From the order project, try a smaller last payment.
+
+```sh
+words='Allow payment exactly when the actor is Shopper and status is Pending and the amount is greater than 0 cents and less than due minus paid.'
+printf '%s' "$words" | pnpm exec vibestack propose spec/index.md checkout.payment --components Button,Input --request
+```
+
+The request includes an opaque digest, an allowed dictionary, numbered
+requirements and a JSON schema. For an offline reply put the digest in
+`request` and an object following that schema in `proposal`. Replace
+`--request` with `--offline reply.json` and pass the same input. For a
+local model use `--local <model:tag>` instead. The CLI connects to
+127.0.0.1 on port 11434 by default. Set `--port` to change that port.
+Choose a trusted local server. Exclude personal information and secrets.
+Only the selected rule, typed terms, named components and requirements
+are sent along with formatting instructions. The provider gets no tools.
+
+A version 1 example lists all fields, inputs and `by` in `given`. A version
+2 example uses `given.old` for the complete record, `given.input` for the
+named inputs and `given.by` for the actor. Omit absent slots. Each case
+predicts `allowed`. Use at most 24 cases, lists of up to 64 items, safe
+integers and simple strings of up to 256 characters. Use only `""` or
+`"sample"` for secret strings. The schema describes supported records,
+enums and tagged cases. Unsupported types stop the request. Examples
+exercise the original helpers and the guard's own parameters. Edits must
+preserve the signature and use only helpers already in the action.
+
+The reviewer sees source ranges, exact proposed sentences, a canonical
+reading, questions, stated assumptions, the source digest, model identity
+and examples evaluated by Quint. An example concerns that rule in
+isolation. Its state may be unreachable. A question, a necessity without
+a sufficient condition, or a change without a distinguishing example
+stays unresolved. Each changed guard needs a case where permission changes.
+Each changed update or output needs a case allowed by both readings where
+that field or output changes. Malformed data, invented symbols, stale replies and
+incorrect case predictions fail. In wording checks, “not greater than” and
+“no more than” mean “at most”, while “not less than” and “no fewer than”
+mean “at least”. A bare numeric limit must match the whole quantity, so
+“at least 3” cannot match “at least 3 plus 1”. These checks cannot resolve
+every subject or scope of a negation. Check every normative phrase yourself.
+Even a complete phrase mapping cannot establish what a person intended.
+Inspecting a proposal leaves the source and its acceptance unchanged.
+The ordinary build, checks and review ledger never call a model.
+
+To review a saved change with its dependencies, use the same inputs with
+`review` in place of `propose`. Start with a fresh `--request`. Its digest
+also covers the saved spec tree, approval ledger, bound declarations and
+story controls. Look at each changed clause and witness in the returned
+JSON. A suggested contract annotation is advisory. Run the separate
+contract check to evaluate it. Review output can include the original
+wording and source clauses. Keep it local and out of logs.
+
+A changed base stops the edit. With `--offline reply.json --rebase`, inspect
+the comparison against the saved source, then replace the request digest
+in your reply and inspect again. To apply the change, repeat the inspection
+with `--apply` and the exact `confirmation` digest you reviewed. Only the
+selected English rule changes. Run `pnpm check` and review the
+outcome. Reject or cancel with `--reject` or `--cancel` alone. These stateless
+decisions leave files intact. Interrupt a running provider request with
+Ctrl+C. Compare an action of either version with its typed projection
+without invoking a model or editing the spec.
+
+```sh
+pnpm exec vibestack review spec/index.md checkout.payment --project
+```
+
+A matching projection checks the canonical guard, updates, frame and
+output against the compiled action. Clause IDs connect the source lines to
+the generated declarations. Keep the source with the model. Quint integers
+alone cannot recover unit names. The rule ID, refusal policy and wording
+also need source information. Several English sentences can describe the
+same action, so the original free prose cannot be reconstructed from
+the model. The reviewer decides whether the formal rule captures the intent.
+
+### Comparing a typed contract with a rule
+
+Run `pnpm exec vibestack contract examples/order 'checkout.payment#guard.right.right' 'src/ledger.ts#balance' --json` from the repository root after generating the example. The selector starts at the rule's authorization predicate. Each `left` or `right` selects an operand. This example selects the state expression for the outstanding balance. The function returns precisely that value. Its three postconditions alone admit other answers, so comparison reports a weaker contract and exits unsuccessfully. The JSON records the source lines, resolved clauses, dependency fingerprint, proof results and any demonstrated difference.
+
+For an ongoing check, write `Bind LemmaScript src/ledger.ts#paymentAllowed equals guard.` on its own line in the controlled rule's prose. Use the actual verified file and pure function. The function takes the state, the inputs in declaration order and the actor. A state-only subexpression takes just the state. Use `refines` for the one-way guarantee. The implementation must accept every legal call and guarantee the specified result on that domain. Equality also requires the reverse implications. Both modes require a proof of the body, a concrete input satisfying the preconditions and a compatible result. A missing or duplicate binding target fails the check.
+
+The command uses the initial state and in-domain arguments by default. Supply `--given` with a JSON object containing every state field and argument to exercise a particular boundary. Use `--baseline` with a previous JSON result to catch changed dependencies such as a different invariant under the same name, or missing clauses. A generated edit fails comparison until regeneration. A supported change to a guard equality yields two candidate edits for review. Neither file changes. Recheck after choosing the intended meaning.
+
+The reversible subset covers pure single-return declarations, resolved enum cases, booleans, whole numbers, fields, comparisons, logic and addition or subtraction. A contract may call the generated invariant and the body may call the checked guard. Ghost code, loops, termination measures and unsupported terms require separate verification. Opaque laws remain assumptions. An inconclusive proof cannot establish equality.
+
+The body check also requires intermediate additions, subtractions and
+negations to stay in the JavaScript safe integer range on the invariant
+domain. This includes the selected expression, the body's calls to its
+guard and contract clauses evaluated with the body's answer. A
+short-circuit condition can keep arithmetic out of an unexecuted branch.
+A proof about mathematical integers alone would miss a rounded sum
+whose later subtraction appears to cancel it. This check covers the
+selected interface. Verify the invariant and other helpers separately.
+A concrete input for the proof shows that the domain is inhabited.
+Use a replayed path from the initial state to establish reachability.
 
 ### What goes in the Quint blocks
 
@@ -226,66 +626,46 @@ or multi-target owners configure them in `vibestack.json`
   parsing, generation, simulation, proofs, and review. Markdown links pointing
   into an excluded directory are treated as informational prose links rather
   than broken formal references.
-- **`spec.owners`**: maps spec area names to either a directory string
-  (for example `{ "assistant": "packages/plugin-assistant" }`, or `"."` for a
-  root-owned polyglot repository) or a polymorphic v2 owner target object
-  targeting the repository root (`"."`) or any repo-relative directory
-  (`crates/api`, `contracts`, `programs/vault`, `plugins/counter`, etc.):
+- **`spec.owners`** maps each area to a directory string or an object with
+  a `dir` field. The directory is relative to the project root. Use `"."`
+  or `"./"` for the root. Vibestack merges these owners with
+  `package.json#specOwners`. For example, an area with a Solidity contract
+  and a TypeScript driver can use the following owner.
+
   ```json
   {
-    "dir": "crates/api",
-    "lang": "rust",
-    "targets": ["rust", "ts"],
-    "runtime": "effect",
-    "faces": { "effect": true, "store": false, "react": true, "uniffi": false, "hypothesis": false, "proptest": true },
-    "stages": { "types": "cargo", "tests": "cargo", "explore": "skip", "verify": "none", "format": "auto", "audit": "auto" },
-    "verify": "kani",
-    "testCommand": "cargo test --workspace",
-    "verifyCommand": "cargo kani --workspace",
-    "drivers": { "api": { "command": "cargo run --bin driver", "timeoutMs": 15000, "cache": true } }
+    "dir": "contracts",
+    "lang": "solidity",
+    "targets": ["solidity", "ts"],
+    "stages": { "types": "forge", "tests": "forge", "explore": "skip" },
+    "drivers": { "vault": { "command": "node observe.ts", "timeoutMs": 15000, "cache": true } }
   }
   ```
-  `dir: "."` (or `"./"`) canonicalizes to the repository root (`""`), allowing
-  single-project Python or Rust repositories to configure root-owned faces and
-  drivers cleanly without a subdirectory.
-  Supported `lang` values are `"vibelang"`, `"ts"`, `"rust"`, `"python"`,
-  `"solidity"`, `"solana"`, `"swift"`, `"kotlin"`, and `"specs-only"` (auto-detected
-  from `Anchor.toml`, `foundry.toml`, `Cargo.toml`, `pyproject.toml`,
-  `Package.swift`, `build.gradle.kts`, or `package.json` when omitted); all 8
-  executable languages have registered `TargetBackend` implementations
-  (including native Swift and Kotlin backends with emission, `replay`, `types`,
-  and `tests`).
-  `targets` allows one spec area to emit multiple language cores side by side.
-  `faces.proptest` (default `true` for Rust) enables auto-generated `proptest`
-  property tests in `gen/tests/properties.rs`, and `faces.hypothesis` enables
-  auto-generated Hypothesis property suites in `gen/test_properties.py`.
+
+  Choose `"vibelang"`, `"ts"`, `"solidity"`, `"swift"`, `"kotlin"` or
+  `"specs-only"` for `lang`. For owners with no explicit language,
+  `foundry.toml` identifies Solidity, `Package.swift` identifies Swift,
+  and `build.gradle.kts` or `build.gradle` identifies Kotlin. A companion
+  `package.json` does not override those manifests. List additional outputs
+  in `targets`. Use `faces.effect`, `faces.store` and `faces.react` to select
+  TypeScript adapters.
   `runtime` selects `"effect"` (default) or `"plain"` for TypeScript owners
   (emitting `gen/<m>.kinds.ts` whenever `everything__plugin` `EveryEndpoint` /
   `EveryMount` instances are present).
-  `stages.types` supports `"auto"`, `"vibelang"`, `"tsc"`, `"cargo"` (single-pass
-  strict Clippy via `CLIPPY_CONF_DIR` + `cargo fmt --check`), `"pyright"`,
-  `"basedpyright"`, `"ty"`, `"mypy"` (with `PYTHONPYCACHEPREFIX` under
-  `.spec-cache/pycache`), `"forge"`, `"anchor"`, `"swift"`, `"kotlin"`,
-  `"gradle"`, and `"skip"`; `stages.format` controls formatting checks (`"auto"`
-  or `"skip"`), and `stages.audit` (`"auto"` or `"skip"`) controls dependency
-  and static security audits (`cargo-audit`/`cargo-deny`, `pip-audit`,
-  `aderyn`/`slither`). Passing `--frozen` to `vibestack check` also enforces
-  lockfile integrity (`cargo --locked`, `uv lock --check`) in addition to
-  refusing unwritten `spec/lock.json` review changes, while
+  `stages.types` accepts `"auto"`, `"vibelang"`, `"tsc"`, `"forge"`,
+  `"swift"`, `"kotlin"`, `"gradle"` or `"skip"`. For `stages.tests`,
+  choose `"auto"`, `"vitest"`, `"forge"`, `"swift"`, `"kotlin"`,
+  `"gradle"`, `"custom"` or `"skip"`. `stages.format` accepts `"auto"`
+  or `"skip"`. A frozen check refuses outstanding review ledger changes.
   `vibestack check --only <stage|owner>` runs a focused subset of stages or
-  owners without modifying `spec/lock.json`.
-  `testCommand` and `verifyCommand` configure custom per-owner test/verification
-  commands (`stages.tests: "custom"` / `stages.verify: "custom"`).
-  `verify` enables target-native formal verifiers and static auditors
-  (`"none"`, `"kani"`, `"verus"`, `"halmos"`, `"kontrol"`, `"slither"`,
-  `"aderyn"`, `"audit"`, `"crosshair"`, `"custom"`). Solidity owners support
-  native Foundry trace `replay` alongside `aderyn`/`slither` audits; Solana
-  owners emit `gen/src/<m>_spec.rs`, `gen/tests/solana_replay.rs`,
-  `gen/tests/solana_properties.rs`, and `gen/<m>.solana_spec_meta.json` via
-  `packages/vibestack/src/gen/solana.ts` and verify Anchor IDL drift against
-  `anchor idl build`. Cargo workspace member crates (`crates/*`) are scanned
-  automatically for spec citations, driver isolation, and story QA. Merged with
-  `package.json#specOwners`.
+  owners without modifying `spec/lock.json`. A check with `--skip-tests`
+  also leaves the review ledger unchanged. A focused success or skipped
+  test run directs the agent to run the full check. The `--frozen` check
+  still detects ledger drift when CI runs the test suite separately.
+  For custom tests set `stages.tests` to `"custom"` and provide a
+  `testCommand`. For a separate implementation check, set `stages.verify`
+  to `"custom"` and provide a `verifyCommand`. These commands run in the
+  owner directory. Verification defaults to `"none"`.
 - **`defaults`**, **`explore`**, **`studio`**, **`drivers`**, **`spec.dir`**,
   **`mode`**, **`cacheDir`**, **`stages`**: set default
   `lang`/`runtime`/`faces`/`stages`, configure non-Node Bombadil browser
@@ -293,7 +673,7 @@ or multi-target owners configure them in `vibestack.json`
   Studio's `dev`/`build`/`check` commands for polyglot repos, register root
   conformance drivers, or override the spec root, legacy mode (`"vibelang"`,
   `"typescript"`, or `"specs-only"`), cache directory, or stage runners
-  (`types`, `tests`, `explore`, `verify`, `format`, `audit`).
+  (`types`, `tests`, `explore`, `verify`, `format`).
 - **Open-set targets and target version locking (`packages/create-vibestack`)**:
   `create-vibestack --target <name>` resolves `npm:<pkg>` kits first, then any
   dynamically discovered directory under `targets/<name>/` (with a manifest),
@@ -471,7 +851,7 @@ machine as `reflected`, which gen writes for the spec that holds it.
     `import nativeBridge.* from "./kinds/nativeBridge"`, checking step
     existence (`wfDrives`), sender admission (`wfSenderAdmitted`), non-empty
     target platforms (`wfPlatformsNonEmpty`), and distinct `(plugin, method)`
-    pairs (`wfAllDistinct`) for Capacitor, Tauri, and UniFFI bridges.
+    pairs (`wfAllDistinct`) for Capacitor bridges.
   - `packages/vibestack/src/std/everything/plugin.md` (`everything__plugin`) —
     `everything.dev` plugin oRPC procedures and UI mounts (`EveryEndpoint`,
     `EveryMount`, `AuthPolicy`), imported via
@@ -487,10 +867,10 @@ A spec refines a machine it imports under a name by defining
 (`selftest/fixtures/switch.md` refines `lamp.md` in the vibestack
 repository):
 
-```quint
-import lamp as L from "./lamp"
-pure def refinesL(s: Switch): L::Lamp = { mode: if (s.lit) L::On else L::Off, flips: s.presses }
-pure def refinesActionL(via: str): str = if (via == "press") "toggle" else ""
+```rules
+Use lamp as L from "./lamp".
+Compute refinesL(s of Switch) returning L's Lamp using { mode set to if (s.lit) L's On else L's Off, flips set to s.presses }.
+Compute refinesActionL(via of string) returning string using if (via is "press") "toggle" else "".
 ```
 
 - `refinesL(initial)` must be `L::initial`.
@@ -509,10 +889,20 @@ pure def refinesActionL(via: str): str = if (via == "press") "toggle" else ""
   <specA> <specB> [--equiv <expr|file>] [--no-sim] [--no-prove] [--json]`
   checks lockstep V1-vs-V2 behavioral equivalence across two spec files or git
   refs (`HEAD~1:spec/index.md`) via Quint product simulation and direct Dafny
-  proof. `pnpm exec vibestack mutate <spec> [--samples <n>] [--no-invariants]
+  proof. A successful exit requires matching transitions and domains, a completed
+  simulation and a proof of both initial invariants, preservation, guard
+  agreement, stuttering on refusal, related next states and ordered outputs.
+  `proved` alone passes. `structure`, `unsupported`, `skipped`, `sampled`,
+  `conditional` (a custom relation), `unknown` and `conflicting` fail closed.
+  A `witness` includes the concrete choices and both state sequences. Failure
+  to prove a clause alone gives `unknown`. A bounded `leadsTo` report records
+  the search depth, fairness, choice domains and deadlines separately.
+  `pnpm exec vibestack mutate <spec> [--samples <n>] [--no-invariants]
   [--json]` drops each top-level `and` conjunct of `can*` guards and `always*`
-  invariants one at a time to report load-bearing (`killed`) vs potentially
-  redundant (`survived`) conjuncts.
+  invariants one at a time. A `killed` guard has a violating trace. A `killed`
+  invariant has a state distinguishing the predicates, which might be unreachable.
+  `survived` reports the tested bound or proved implication. Ill-formed mutants
+  are `invalid`. Missing evidence or a failed solver is `unknown`.
 
 ### Supported Quint
 
@@ -535,15 +925,14 @@ and `val` bindings at the top of a definition.
   maps to JavaScript `number` (`SafeInt`, safe range `-(2^53 - 1)` to
   `2^53 - 1`), and generated TypeScript arithmetic refuses results outside the
   safe range with `RangeError`. For fixed-width or arbitrary-precision integers
-  across TypeScript, Rust, Python, Solidity, and Solana, import
+  shared with a TypeScript driver, import
   `packages/vibestack/src/std/num.md` (`import num.* from "./num"`): `SafeInt`,
   `I64`, `U64`, `I128`, `U128`, `I256`, `U256`, and `BigInt`, along with their
   inclusive `MIN_*`/`MAX_*` bounds, range predicates (`isI64`, `isU64`, …,
   `isU256`), and monotonicity laws. Any integer wider than 53 bits (`I64`,
-  `U64`, `I128`, `U128`, `I256`, `U256`, `BigInt`) uses `bigint` in TypeScript,
-  native fixed-width / `U256` types in Rust, `int` with bounds validation in
-  Python, and **exact base-10 decimal strings** on the JSON wire format so
-  cross-language drivers and `encodeState`/`parseState` never lose precision.
+  `U64`, `I128`, `U128`, `I256`, `U256`, `BigInt`) uses `bigint` in TypeScript
+  and exact base-10 decimal strings on the JSON wire. Preserve those strings
+  in drivers to avoid losing precision in `encodeState` and `parseState`.
 - **`xs.nthOr(i, fallback)` and `m.getOr(k, fallback)` are total lookups.**
   `xs.removeAt(i)` removes one position, or leaves the list unchanged when
   the position is outside it.
@@ -553,8 +942,7 @@ and `val` bindings at the top of a definition.
   in the tracker example. For a map the form is exactly
   `if (m.keys().contains(k)) m.get(k) else 0`.
 - **`/` and `%` go towards zero**, as in Quint: `-7 / 2` is `-3` and `-7 % 2`
-  is `-1`. The generated TypeScript, Rust, Python, and direct Dafny proofs
-  all agree.
+  is `-1`. Generated TypeScript and the direct Dafny proofs use this convention.
 - **There are no loops and no recursion.** To repeat something until done,
   fold over a list that is long enough, as `ancestors` does in the tracker
   example. What needs a real loop is written by hand in `src/` and proved
@@ -565,7 +953,7 @@ and `val` bindings at the top of a definition.
   keys beside it, or use a list of records with a key field. Generated TypeScript stores maps in `Object.create(null)` objects
   and serializes raw string keys on the JSON wire (`$`-free, with
   `Object.hasOwn` lookups), avoiding prototype collisions without mutating key
-  names across TypeScript, Rust, and Python. The generated Effect `stored`
+  names. The generated Effect `stored`
   machine reads states saved by 0.3.4 and earlier, whose string map keys
   each carry one extra `$`. Its new writes identify the stored format.
   For states saved by a custom adapter in the older format, pass the
@@ -642,7 +1030,7 @@ check wrote.
 | document | title, introduction and links before the first story, whitespace collapsed |
 | story | its text, whitespace collapsed |
 | rule | 1. its prose, whitespace collapsed<br>2. its Quint<br>3. the Quint of every rule it relies on |
-| contract | its `//@` lines and the declarations they belong to |
+| contract | its TypeScript `//@` lines and the declarations they belong to |
 
 ```mermaid
 flowchart LR
@@ -690,44 +1078,62 @@ you gave them and, for a state machine, `Event`, `parseEvent`, `parseState`,
   annotations so both plain TypeScript and VibeLang share one adapter. A React
   component goes through `useMachine` or `useMachineSelector` of
   `gen/<name>.react.ts`.
-- **Polyglot targets (Mode 1 & Mode 2) & built-in policy linting.** From the
-  same Quint IR spine (with direct Quint-to-Dafny proofs via
-  `packages/vibestack/src/gen/dafny.ts`), every polyglot owner also runs
-  Vibestack's built-in zero-dependency policy linter
-  (`packages/vibestack/src/lint-polyglot.ts`, enforcing `machine/senders`,
-  `machine/egress`, `machine/receipts`, `machine/casts`, `machine/requests`,
-  plus target safety rules without requiring `semgrep` or `dylint`) and
-  polyglot static test checks (citations, reach-past-`gen/`, driver oracle
-  isolation):
-  - **Mode 1 — Full Generated Core:** `lang: "rust"` emits a `#![no_std]` crate
-    under `gen/` (`Cargo.toml`, `src/lib.rs`, `src/_machine.rs`,
-    `src/_conformance.rs`, `src/_emulate.rs` when `emulators/manifest.json`
-    exists, `src/<name>.rs`, `src/<name>_machine.rs` with Tokio `AsyncMachine`
-    + compile-time `AdmittedBy`, `src/<name>_kinds.rs`, `tests/replay.rs`, and
-    `tests/properties.rs` when `faces.proptest` is enabled, plus optional
-    UniFFI exports) verified by policy lint, split strict `cargo clippy`,
-    `cargo nextest`/`test`, and `replay`; `lang: "python"` emits `gen/<name>.py`
-    (frozen dataclasses, `FrozenMap`, Pydantic v2 strict models, exact
-    truncating division), `gen/_machine.py`, `gen/<name>_machine.py`
-    (`AsyncMachine`/`StoredMachine`), `gen/<name>_kinds.py`
-    (`bind_fastapi_router`), `gen/_conformance.py` (JSONL v2 driver runner),
-    `gen/_emulate.py` (when `emulators/manifest.json` exists), and
-    `gen/test_properties.py` (Hypothesis properties when `faces.hypothesis` is
-    enabled) verified by Python AST policy lint, Pyright strict, Ruff, pytest,
-    and `replay`.
-  - **Mode 2 — Interfaces, IDL Parity & Native Verifiers:** `lang: "solidity"`
-    emits `<owner>/src/gen/I<Name>.sol` (rejecting unbounded Quint `int` in
-    favor of `std/num.md` fixed widths) and
-    `<owner>/test/gen/<Name>ConformanceBase.t.sol` for Foundry `forge build` /
-    `forge test` and optional Halmos symbolic checks; `lang: "solana"` emits
-    `<owner>/gen/<name>_spec_meta.json`, enforces Codama IDL ↔ Quint parity
-    (instructions, arg widths, `by` signer flags, accounts, errors, SDK
-    freshness), and integrates with Mollusk, Kani, and Trident.
+- **Solidity.** The generator writes a contract interface under `src/gen/`,
+  a conformance base and a replay test under `test/gen/`. Use explicit
+  integer widths from `std/num.md` in the interface. Supply prebuilt Foundry
+  to compile and test the contract with `forge build` and `forge test`.
+  The ordinary test stage excludes the generated `test_replayQuintTraces()`
+  entry point. Supply at least one independent passing test. Replay deploys
+  the contract in `src/<Name>.sol` with no constructor arguments. For other
+  constructors, extend `<Name>ReplayTest` in `test/<Name>ReplayHarness.t.sol`
+  and override `_deployReplayTarget()` to return a fresh instance. Each trace
+  must include its initial state and the arguments of every event. Replay
+  compares `stateSnapshot()` before the first event and after each event.
+  An absent target, missing field or absent replay test fails the check.
+- **Swift and Kotlin.** The generator writes bridge files in the owner's
+  `gen/` directory. Exercise the bridge with Swift or Kotlin tests and
+  check the real shell with an independent driver. Vibestack checks
+  these sources and Solidity with its target-specific policy linter
+  (`packages/vibestack/src/lint-polyglot.ts`).
 - `gen/` is rebuilt by `pnpm gen` and `pnpm check` (and by
   `pnpm install` in repositories whose `prepare` script runs `spec gen --install`
   when every spec is valid). For non-TS owners, `check` also
   writes an ephemeral TypeScript oracle under `<cacheDir>/oracle/<module>.ts`
   so `traces` conformance and Studio `/api/sim` work uniformly in every target.
+
+### Verifying an implementation
+
+The `proof` stage checks the Quint model in Dafny. Replay checks a finite
+set of observations against compiled code. Exercise the actual application
+with a driver that reads its state and effects after dispatch. Include
+accepted requests and refusals.
+
+Generated modules expose `adapter_rules` with the spec path and the exact
+headings for transitions, guards and declared schemas. The reports from
+`check` in the conformance module and `runModel` in `vibestack/testing`
+include `rules` with a row per linked event. Read `accepted` and `refused`
+separately. They describe the paths exercised with the supplied driver or
+adapter. An independent state assertion connects a path to the application.
+
+Generated schema tests name the source rule when available. For plain
+stores, `describeStoreProperties` uses declared event fields to try sample
+values. The invariant walk reports a skip if no valid, enabled step was
+exercised. Supply reachable `sampleEvents` and, where needed, `sampleSenders`
+to test cases that require specific inputs. Generated properties, shell
+journeys and proofs give separate evidence.
+
+Run `vibestack check --only verify` for the selected owners' custom checks.
+It fails if every selected owner has verification disabled, a configured
+command is missing or the command fails. Review the command's own evidence
+to see which claims it establishes.
+
+Before upgrading, verify and extract the target CLI outside the project.
+Run `node /path/to/package/dist/preflight.js /path/to/project --json` before
+any install. Stop unless it exits zero with `compatible: true`. Follow the
+migration table and rollback steps in the extracted package README. Keep
+the source, lockfiles, counterexamples and proof records. Compare the checks
+it used with the replacements. A passing Foundry replay alone cannot
+establish a symbolic proof or static audit from a retired verifier.
 
 ### Proofs, receipts and senders
 
@@ -781,7 +1187,7 @@ with its `gen/`:
   `vibestack/eslint`, or `machineRules(files)` in a config written by hand,
   applies the `machine/*` rules; each one's message says what it refuses.
   `vibestackConfig` also runs `vibestack/version` on `eslint.config.*` to
-  require the latest minor/point release (`pnpm exec vibestack upgrade`) and
+  require the latest minor/point release (run preflight before upgrading) and
   warn on a newer major release (configurable via `versionCheck`).
 - **A proof or a sender belongs to its package.** Each package's copy of the
   runtime is its own, so a proof or a sender made through one package's
@@ -801,13 +1207,19 @@ with its `gen/`:
 
 The `traces` stage runs the real application against each state machine's
 spec, in the package whose code it is, with the events the simulator found.
+When the simulator evaluated a guard without taking its transition, the
+planner can also try the event if the guard supplied every argument,
+including the sender when required. The planner tries missing transitions
+from new states reached by a saved journey within the depth limit. It
+reserves space for distinct refusals before repeating a refusal in another
+state. Only a run through the driver counts toward accepted or refused coverage.
 `gen/<name>.ts` is the oracle; the application is reached three ways:
 
 | | Is | Runs |
 |---|---|---|
 | `test/drivers/<name>.ts` | exports `driver` and, if it chooses, `options`, typed by `gen/<name>.conformance.ts`; imports `gen/` as types only | in a Node of its own that runs VibeLang: the saved counterexamples, a journey to each `sometimes` rule, deterministic model-based paths covering reachable modes and accepted/refused transitions, malformed inputs, then random walks |
 | `test/traces/<name>.jsonl` | recorded lines: `{state}` starts, `{event, by?, state?, out?, receipts?}` steps; at least one state observed | compared line by line |
-| `vibestack.json` `drivers.<name>` or `driver:<name>` script | a program, in any language (`rust`, `python`, Anvil/`viem`, `revm`, `litesvm` + `@solana/kit`, etc.), speaking JSONL v2 (`{"op":"reset"}`, `{"op":"dispatch","event":...,"by"?:...}`, `{"op":"raw","raw":...}` -> `{"accepted":bool,"state":...,"out"?:...,"receipts"?:...}`) | on saved counterexamples, journeys, deterministic model-based paths, optional raw-input probes (`probeRaw`), and random walks; disagreements shrink and save to `test/counterexamples/<name>/`, and passing runs cache when `cache: true` |
+| `vibestack.json` `drivers.<name>` or `driver:<name>` script | an independent driver (for example a TypeScript client for Anvil) speaking JSONL v2 (`{"op":"reset"}`, `{"op":"dispatch","event":...,"by"?:...}`, `{"op":"raw","raw":...}` -> `{"accepted":bool,"state":...,"out"?:...,"receipts"?:...}`) | on saved counterexamples, journeys, deterministic model-based paths, optional raw-input probes (`probeRaw`), and random walks; disagreements shrink and save to `test/counterexamples/<name>/`, and passing runs cache when `cache: true` |
 
 `<name>` is the module's name in the root's `gen/`, and the paths are the
 package's own: an owner of `spec/app/cart.md` writes
@@ -821,6 +1233,17 @@ Run conformance standalone with `pnpm exec spec conformance [<module>] [--nightl
 
 A `Driver`'s members and its `options` are documented where they are typed,
 in `gen/_conformance.ts`.
+Each dispatch or receive completes when its promise and the driver's optional
+`settled(key)` finish. A driver with queued writes must drain them there.
+Observe committed state for **every key** and output and receipts for the
+request, in order, including duplicates. A malformed input leaves all keys
+unchanged and emits nothing. A decoded business refusal follows the model's
+step, including its allowed audit output or protocol changes. An empty list
+counts as observed. A missing observer or zero events does not. Set
+`options.effects` to `"required"` to require actual output comparisons.
+External JSONL programs can return `states` with the state of every key.
+Runs without it report the gap on multi-key requests.
+
 The walks use the fixed normal or nightly profile
 ([budgets](CONTRIBUTING.md#seeds-and-budgets)).
 
@@ -845,7 +1268,7 @@ refuses, from the proof of an earlier event unlike this one (a receipt
 carries the event, not when it was sent), or of another machine departs
 from the spec. Where a driver's `options.receipts` names the effects of a
 transition, as `{ hold: ["notice"] }`, every event of it the spec accepts
-files exactly those receipts, once each, so a mutating path that files
+files exactly those receipts in the stated order, once each, so a mutating path that files
 none, or files one twice, departs too. A debt is never
 compared with the spec, which does not model it, and what a receipt claims
 happened in the world, as an email sent, is the application's word.
@@ -864,8 +1287,8 @@ under `src/`.
   HTTP. A `localhost` address is explored at whichever of `127.0.0.1` and
   `[::1]` answers first, so another process on the same port does not take
   the page's place.
-- **For non-Node owners.** Projects (such as pure Python FastAPI or Rust
-  Axum servers with no `package.json`) configure `explore` in `vibestack.json`
+- **For non-Node owners.** Projects without a `package.json` configure
+  `explore` in `vibestack.json`
   with `{ "command": "...", "url": "http://127.0.0.1:...", "page": "path/to/index.html", "spec": "tests/bombadil.ts", "readyPath": "/health" }`
   (`command` prints its listening URL when `url` is omitted; `page` locates the
   HTML entry for change hashing; `spec` locates the Bombadil property module;
@@ -921,13 +1344,17 @@ under `src/`.
 ## Checking harder
 
 Simulation is seeded from what it simulates and the fixed profile, so a run
-repeats exactly; exploring the page does not. `vibestack check --nightly`
-(or `pnpm all check -- --nightly`, setting `VIBESTACK_NIGHTLY=1` for target
-runners and verifiers such as Halmos `--loop 4`, Kontrol `--max-depth 1000`,
-and Trident fuzzing) uses the larger nightly profile, explores each page five
-times as long, and always checks afresh. A
+repeats exactly. Exploring a page can produce a different journey.
+`vibestack check --nightly` sets `VIBESTACK_NIGHTLY=1` for target runners.
+It uses the larger nightly profile, runs Forge tests with 2,048 fuzz runs
+instead of 256, explores each page five times as long, and checks afresh. A
 failing `always` rule or an unreached `sometimes` goal prints its seed and the
-`pnpm exec quint run` command that replays it.
+`pnpm exec vibestack quint run` command that replays it with the pinned
+TypeScript evaluator. The command selects the printed trace’s own seed and
+sets the same retry policy as the check. It works when Quint is only a
+dependency of Vibestack. For a `leadsTo` failure the command shows the sampled
+states. Quint can report a passing invariant on that trace. `pnpm check`
+also checks the temporal rule, its deadline and the declared fairness conditions.
 
 To check a model exhaustively up to a depth with the Apalache model checker
 (needs Java 17+, downloads Apalache on first use):

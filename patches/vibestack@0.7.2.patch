@@ -1,0 +1,14 @@
+diff --git a/dist/gen/print.js b/dist/gen/print.js
+index 750c7e3..fa19a22 100644
+--- a/dist/gen/print.js
++++ b/dist/gen/print.js
+@@ -396,7 +396,8 @@ class ExprPrinter {
+         if (compares && !proof && a.some((v) => v.kind === "app" && v.opcode === "ite")) {
+             const left = w0 || w1 ? this.promoteBig(a[0], t0, p0, w0, prec) : this.wrapPrec(t0, p0, prec);
+             const right = w0 || w1 ? this.promoteBig(a[1], t1, p1, w1, prec + 1) : this.wrapPrec(t1, p1, prec + 1);
+-            const type = w0 || w1 ? "bigint" : types.tsType(this.typeOf(a[0].id));
++            const compared = this.typeOf(a[0].id);
++            const type = w0 || w1 ? "bigint" : types.resolve(compared).kind === "sum" ? "string" : types.tsType(compared);
+             return [`(${left} as ${type}) ${symbol} ${right}`, prec, false];
+         }
+         if (!proof && (w0 || w1)) {

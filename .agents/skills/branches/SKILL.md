@@ -43,7 +43,9 @@ What `link` installs, all in the clone's git directory and never committed:
   `vibestack doctor` warns when the Vibestack it names is gone, as after
   `node_modules` is deleted (`pnpm install` puts it back), and when that
   Vibestack has no hook, as when a worktree upgraded before the main
-  worktree did: upgrade or rebuild it there and run `vibestack link`.
+  worktree did. Rebuild the pinned tools there and run `vibestack link`.
+  For a version change, follow the target CLI README's preflight and
+  rollback procedure first. The main worktree can have different owners.
 - On git 2.54 or later, the config hook `hook.vibestack-worktrees`, which
   runs beside any `post-checkout` script and touches none.
 - On older git, `.git/hooks/post-checkout`, only where there is none, or in

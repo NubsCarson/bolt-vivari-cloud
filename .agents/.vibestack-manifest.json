@@ -1,11 +1,11 @@
 {
-  "version": "0.4.3",
+  "version": "0.7.2",
   "files": {
     ".agents/claude-settings.json": "fe80c496f6ec5bc3c3233a4b6a83113a754271cd7adc61df670f6d3ea927b09b",
-    ".agents/skills/alchemy/SKILL.md": "b0e806d27d53aa70a5d6fc8ae2695f3a8f7eab29c2f8bdd403db2c05df58eef4",
-    ".agents/skills/branches/SKILL.md": "41600944c664b939db59712d21edaf361383e8457528138a98f56a63e7402c87",
+    ".agents/skills/alchemy/SKILL.md": "1b490799cadb637d8b63bde43a1ac4db9186b22789dd180f430e0aef1d9bd553",
+    ".agents/skills/branches/SKILL.md": "667e2525e3f6b6f98a4d9ad3d8e8d5ed8458f08df386589f45b98fc595043205",
     ".agents/skills/prove/SKILL.md": "4fa105b411a8c76b0ad348ff6a54cf356288127954b15abac516017248fa675f",
-    ".agents/skills/remote/SKILL.md": "214de8002b4b08e412a5941442618449011ee2f0e5a97bb0fdab61caf432f34c",
-    "SPEC.md": "dc8df4496a7c7e4c648e43a25770666d2a3580c9be1d7e3d93e97182147cd549"
+    ".agents/skills/remote/SKILL.md": "8d17798cb2f4ff92977f6296d921b088ad60cadf17d4fba8f4358a8804a6b352",
+    "SPEC.md": "bb44080203349c3fcd39c2f6db07a79138509f637cdee4c69b15bcf8fe1e3243"
   }
 }
