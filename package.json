@@ -1,5 +1,6 @@
 {
   "name": "bolt-vivari-cloud",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "engines": {

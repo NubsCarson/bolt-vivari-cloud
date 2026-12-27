@@ -15,6 +15,7 @@ import {
   workerOnlyProviders,
 } from "vibestack/alchemy";
 import type { BoltCloudStateDO } from "./apps/api/src/worker.ts";
+import { buildForwardedWorkerEnv } from "./apps/api/src/worker-env.ts";
 
 function loadRepoEnvFiles(repoRoot: string): void {
   for (const fileName of [".env.local", ".env"]) {
@@ -35,7 +36,7 @@ const appDir = path.resolve(import.meta.dirname, "apps/app");
 const distDir = path.join(appDir, "dist");
 const workerEntry = path.resolve(import.meta.dirname, "apps/api/src/worker.ts");
 
-const FORWARDED_ENV_KEYS = [
+export const FORWARDED_ENV_KEYS = [
   "APP_BASE_URL",
   "ALLOW_DEMO_MODE",
   "ALLOW_BYOK_INFERENCE",
@@ -83,26 +84,11 @@ export const WORKER_FIRST_ASSET_PATTERNS = [
   "/preview/*",
 ] as const;
 
-function forwardedWorkerEnv(isProduction = false): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const key of FORWARDED_ENV_KEYS) {
-    const value = process.env[key];
-    if (typeof value === "string" && value.trim().length > 0) {
-      out[key] = value;
-    }
-  }
-  if (isProduction) {
-    if (out.ALLOW_DEMO_MODE?.trim().toLowerCase() !== "true") {
-      out.ALLOW_DEMO_MODE = "false";
-    }
-    if (out.ALLOW_BYOK_INFERENCE?.trim().toLowerCase() !== "true") {
-      out.ALLOW_BYOK_INFERENCE = "false";
-    }
-    if (out.MANAGED_PROVISIONING_ENABLED?.trim().toLowerCase() !== "true") {
-      out.MANAGED_PROVISIONING_ENABLED = "false";
-    }
-  }
-  return out;
+export function forwardedWorkerEnv(
+  isProduction = false,
+  sourceEnv: Readonly<Record<string, string | undefined>> = process.env,
+): Record<string, string> {
+  return buildForwardedWorkerEnv(sourceEnv, isProduction, FORWARDED_ENV_KEYS);
 }
 
 export function buildWorkerDomainConfig(

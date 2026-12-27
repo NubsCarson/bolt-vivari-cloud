@@ -13,6 +13,7 @@ import { buildTokenProject } from "vibestack/design/project";
 import { describe, expect, test, vi } from "vitest";
 import { commands, defineCommand, runCli, type CliIo } from "../src/index.ts";
 import { runDoctorCloudWithOptions } from "../src/commands/doctor-cloud.ts";
+import { auditProductionEnvConfig } from "../src/commands/predeploy-check.ts";
 import {
   runSetupStripeWithOptions,
   STRIPE_DASHBOARD_API_KEYS_URL,
@@ -320,6 +321,16 @@ describe("project CLI", () => {
               "env-file": { kind: "string", description: "Explicit env file to inspect instead of .env/.env.local/.dev.vars + process.env" },
               strict: { kind: "boolean", description: "Exit non-zero unless all production cloud credentials are configured" },
               "verify-live": { kind: "boolean", description: "Probe configured OpenRouter, Stripe, and Cloudflare keys against live APIs without printing secrets" },
+            },
+          },
+          {
+            name: "predeploy-check",
+            summary: "Audit production config parity, fail-closed safety rails, and Vivari/build readiness 100% offline",
+            usage: "pnpm cli predeploy-check [--app <path>] [--env-file <path>] [--strict] [--json]",
+            flags: {
+              app: { kind: "string", short: "a", description: "App package directory to inspect (defaults to apps/app)" },
+              "env-file": { kind: "string", description: "Candidate production env file to audit offline without printing secrets or calling live APIs" },
+              strict: { kind: "boolean", description: "Exit non-zero if any check warns or fails" },
             },
           },
           {
@@ -1280,6 +1291,145 @@ describe("project CLI", () => {
       expect(failRes.data?.liveChecks?.allConfiguredOk).toBe(false);
     } finally {
       await new Promise<void>((resolve) => { server.close(() => { resolve(); }); });
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
+  test("predeploy-check audits repo parity, fail-closed production safety rails, and candidate env files 100% offline without leaking secrets", async () => {
+    const repoOnly = createRecorder();
+    const repoExit = await runCli({
+      argv: ["predeploy-check", "--json"],
+      commands,
+      rootDir: templateRoot,
+      cwd: templateRoot,
+      io: repoOnly.io,
+    });
+    expect(repoExit).toBe(0);
+    expect(parseJson(repoOnly.out())).toMatchObject({
+      ok: true,
+      command: "predeploy-check",
+      data: {
+        offlineOnly: true,
+        ready: true,
+        envFileAudited: null,
+        missingFromEnvExample: [],
+        trackedSensitiveFiles: [],
+      },
+    });
+
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "predeploy-check-test-"));
+    try {
+      const safeSecretMaster = "synthetic-prod-master-key-64-chars-never-echo-in-report-output!!";
+      const safeSecretOr = "sk-or-v1-synthetic-predeploy-secret-must-never-leak";
+      const safeEnvPath = path.join(scratch, "safe.env");
+      fs.writeFileSync(
+        safeEnvPath,
+        [
+          "APP_DOMAIN=vibecel.dev",
+          "APP_BASE_URL=https://vibecel.dev",
+          "ALLOW_DEMO_MODE=false",
+          "ALLOW_BYOK_INFERENCE=false",
+          "MANAGED_PROVISIONING_ENABLED=false",
+          "ENFORCE_NET_INFLOW_POOL=true",
+          "GLOBAL_AI_KILL_SWITCH=false",
+          "PROJECT_DAILY_SPEND_CAP_CENTS=5000",
+          "PROJECT_TOTAL_SPEND_CAP_CENTS=50000",
+          "FREE_PLATFORM_STARTER_TURNS_PER_USER=3",
+          "FREE_PLATFORM_STARTER_DAILY_CAP=800",
+          "FREE_DAILY_TURN_CAP=20",
+          "MAX_GLOBAL_CONCURRENT_STREAMS=20",
+          "MAX_DO_STORAGE_BYTES=268435456",
+          `MASTER_ENCRYPTION_KEY=${safeSecretMaster}`,
+          "GOOGLE_CLIENT_ID=synthetic-google-id",
+          "GOOGLE_CLIENT_SECRET=synthetic-google-secret",
+          "GOOGLE_REDIRECT_URI=https://vibecel.dev/api/auth/google/callback",
+          `OPENROUTER_API_KEY=${safeSecretOr}`,
+          "STRIPE_SECRET_KEY=sk_test_synthetic_never_leak",
+          "STRIPE_WEBHOOK_SECRET=whsec_synthetic_never_leak",
+          "STRIPE_PRICE_PRO_MONTHLY=price_pro",
+          "STRIPE_PRICE_SCALE_MONTHLY=price_scale",
+          "STRIPE_PRICE_TOPUP_1000=price_1000",
+          "STRIPE_PRICE_TOPUP_2500=price_2500",
+          "STRIPE_PRICE_TOPUP_10000=price_10000",
+        ].join("\n"),
+      );
+
+      const safeRun = createRecorder();
+      const safeExit = await runCli({
+        argv: ["predeploy-check", "--env-file", safeEnvPath, "--strict", "--json"],
+        commands,
+        rootDir: templateRoot,
+        cwd: templateRoot,
+        io: safeRun.io,
+      });
+      const safeOut = safeRun.out();
+      expect(safeOut).not.toContain(safeSecretMaster);
+      expect(safeOut).not.toContain(safeSecretOr);
+      expect(safeOut).not.toContain("sk_test_synthetic_never_leak");
+      expect(safeOut).not.toContain("whsec_synthetic_never_leak");
+      expect(safeExit).toBe(0);
+      expect(parseJson(safeOut)).toMatchObject({
+        ok: true,
+        command: "predeploy-check",
+        data: {
+          offlineOnly: true,
+          ready: true,
+          strictReady: true,
+        },
+      });
+
+      const unsafeEnvPath = path.join(scratch, "unsafe.env");
+      fs.writeFileSync(
+        unsafeEnvPath,
+        [
+          "APP_DOMAIN=http://localhost:5173",
+          "APP_BASE_URL=http://localhost:5173",
+          "ALLOW_DEMO_MODE=true",
+          "ENFORCE_NET_INFLOW_POOL=false",
+          "GLOBAL_AI_KILL_SWITCH=true",
+          "PROJECT_DAILY_SPEND_CAP_CENTS=not-a-number",
+          "FREE_DAILY_TURN_CAP=0",
+          "MASTER_ENCRYPTION_KEY=bolt-vivari-cloud-local-dev-master-key-v1",
+          "GOOGLE_REDIRECT_URI=https://other.example.com/api/auth/google/callback",
+        ].join("\n"),
+      );
+
+      const unsafeRun = createRecorder();
+      const unsafeExit = await runCli({
+        argv: ["predeploy-check", "--env-file", unsafeEnvPath, "--json"],
+        commands,
+        rootDir: templateRoot,
+        cwd: templateRoot,
+        io: unsafeRun.io,
+      });
+      expect(unsafeExit).toBe(1);
+      const unsafeParsed = parseJson(unsafeRun.out()) as {
+        readonly ok: boolean;
+        readonly data: {
+          readonly ready: boolean;
+          readonly checks: readonly { readonly id: string; readonly status: string }[];
+        };
+      };
+      expect(unsafeParsed.ok).toBe(false);
+      expect(unsafeParsed.data.ready).toBe(false);
+      const byId = new Map(unsafeParsed.data.checks.map((item) => [item.id, item.status]));
+      expect(byId.get("prod-master-encryption-key")).toBe("fail");
+      expect(byId.get("prod-demo-mode-disabled")).toBe("fail");
+      expect(byId.get("prod-net-inflow-pool")).toBe("fail");
+      expect(byId.get("prod-kill-switch")).toBe("warn");
+      expect(byId.get("prod-spend-caps")).toBe("fail");
+      expect(byId.get("prod-numeric-limits")).toBe("fail");
+      expect(byId.get("prod-urls-and-domain")).toBe("fail");
+
+      const warnAudit = auditProductionEnvConfig({
+        MASTER_ENCRYPTION_KEY: safeSecretMaster,
+        APP_DOMAIN: "vibecel.dev",
+        APP_BASE_URL: "https://vibecel.dev",
+        MANAGED_PROVISIONING_ENABLED: "true",
+      });
+      expect(warnAudit.find((c) => c.id === "prod-opt-in-flags")?.status).toBe("warn");
+      expect(warnAudit.find((c) => c.id === "prod-spend-caps")?.status).toBe("warn");
+    } finally {
       fs.rmSync(scratch, { recursive: true, force: true });
     }
   });

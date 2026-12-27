@@ -104,7 +104,7 @@ const DEFAULT_OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models";
 const DEFAULT_STRIPE_BALANCE_URL = "https://api.stripe.com/v1/balance";
 const DEFAULT_CLOUDFLARE_VERIFY_URL = "https://api.cloudflare.com/client/v4/user/tokens/verify";
 
-function parseEnvContent(raw: string): Record<string, string> {
+export function parseEnvContent(raw: string): Record<string, string> {
   const result: Record<string, string> = {};
   for (const rawLine of raw.split(/\r?\n/)) {
     const trimmed = rawLine.trim();
@@ -242,7 +242,7 @@ async function runLiveProbes(
   };
 }
 
-function inspectVivariReadiness(appDir: string): DoctorCloudReport["vivari"] {
+export function inspectVivariReadiness(appDir: string): DoctorCloudReport["vivari"] {
   const previewDir = path.join(appDir, ".cache/vivari-preview");
   const assetsDir = path.join(appDir, ".cache/vivari-assets");
   const vendorDir = path.join(appDir, ".cache/vivari-vendor");

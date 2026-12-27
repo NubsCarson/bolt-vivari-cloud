@@ -57,7 +57,9 @@ import {
   createChatRoutes,
   DEFAULT_FREE_STARTER_DAILY_CAP,
   DEFAULT_FREE_STARTER_TURNS_PER_USER,
+  FREE_DAILY_TURN_CAP_PER_USER,
   FREE_STREAM_TIMEOUT_MS,
+  MAX_GLOBAL_CONCURRENT_STREAMS,
 } from "./routes/chat.ts";
 import { createCloudRoutes } from "./routes/cloud.ts";
 import { createContextRoutes } from "./routes/context.ts";
@@ -384,6 +386,26 @@ export function resolveAllowDemoMode(env: ApiEnvMap): boolean {
   if (raw === "false" || raw === "0" || raw === "no" || raw === "off") {
     return false;
   }
+  if (raw === "true" || raw === "1" || raw === "yes" || raw === "on") {
+    return true;
+  }
+  if (env.NODE_ENV?.trim().toLowerCase() === "production") {
+    return false;
+  }
+  return true;
+}
+
+export function resolveFreeOpenRouterByok(
+  env: ApiEnvMap,
+  allowDemoMode: boolean,
+): boolean {
+  if (allowDemoMode || !env.MASTER_ENCRYPTION_KEY?.trim()) {
+    return false;
+  }
+  const raw = env.FREE_OPENROUTER_BYOK?.trim().toLowerCase();
+  if (raw === "false" || raw === "0" || raw === "no" || raw === "off") {
+    return false;
+  }
   return true;
 }
 
@@ -432,7 +454,7 @@ export function computeApiHealthStatus(env: ApiEnvMap): ApiHealthStatus {
   );
   const hasCloudAi = hasConfiguredCloudProvider(gatewayConfig);
   const allowDemoMode = resolveAllowDemoMode(env);
-  const freeOpenRouterByok = !allowDemoMode && Boolean(env.MASTER_ENCRYPTION_KEY?.trim());
+  const freeOpenRouterByok = resolveFreeOpenRouterByok(env, allowDemoMode);
   const freePlatformStarterEnabled = resolveFreePlatformStarterEnabled(
     env,
     Boolean(gatewayConfig.openRouterApiKey),
@@ -665,6 +687,8 @@ function buildApiChatRoutes(params: {
   readonly freePlatformStarterEnabled: boolean;
   readonly freeStarterTurnsPerUser: number;
   readonly freeStarterDailyCap: number;
+  readonly freeDailyTurnCapPerUser: number;
+  readonly maxGlobalConcurrentStreams: number;
   readonly getFreeStarterStatus: (userId: string) => FreeStarterStatus;
   readonly storageGuard: StorageQuotaGuard;
   readonly localEliza?: AgentRuntimeAdapter;
@@ -681,6 +705,8 @@ function buildApiChatRoutes(params: {
     freePlatformStarterEnabled,
     freeStarterTurnsPerUser,
     freeStarterDailyCap,
+    freeDailyTurnCapPerUser,
+    maxGlobalConcurrentStreams,
     getFreeStarterStatus,
     storageGuard,
     localEliza,
@@ -693,6 +719,8 @@ function buildApiChatRoutes(params: {
     freePlatformStarterEnabled,
     freeStarterTurnsPerUser,
     freeStarterDailyCap,
+    freeDailyTurnCapPerUser,
+    maxGlobalConcurrentStreams,
     isGlobalAiKillSwitchEnabled: () => billingService.getProjectSpendSummary().globalAiKillSwitch,
     getWorkspaceForUser: (userId, workspaceId) =>
       repos.workspaces.findByIdForUser(workspaceId, userId) ?? null,
@@ -1151,7 +1179,7 @@ function resolveApiRuntimeSettings(env: ApiEnvMap, fetchImpl?: typeof fetch) {
     gatewayConfig,
     hasCloudAi: hasConfiguredCloudProvider(gatewayConfig),
     allowDemoMode,
-    freeOpenRouterByok: !allowDemoMode && Boolean(env.MASTER_ENCRYPTION_KEY?.trim()),
+    freeOpenRouterByok: resolveFreeOpenRouterByok(env, allowDemoMode),
     freePlatformStarterEnabled: resolveFreePlatformStarterEnabled(
       env,
       Boolean(gatewayConfig.openRouterApiKey),
@@ -1162,6 +1190,11 @@ function resolveApiRuntimeSettings(env: ApiEnvMap, fetchImpl?: typeof fetch) {
     freeStarterDailyCap:
       resolveOptionalPositiveInt(env.FREE_PLATFORM_STARTER_DAILY_CAP) ??
       DEFAULT_FREE_STARTER_DAILY_CAP,
+    freeDailyTurnCapPerUser:
+      resolveOptionalPositiveInt(env.FREE_DAILY_TURN_CAP) ?? FREE_DAILY_TURN_CAP_PER_USER,
+    maxGlobalConcurrentStreams:
+      resolveOptionalPositiveInt(env.MAX_GLOBAL_CONCURRENT_STREAMS) ??
+      MAX_GLOBAL_CONCURRENT_STREAMS,
     byokEnabled: resolveStrictOptInFlag(env.ALLOW_BYOK_INFERENCE),
     managedProvisioningEnabled: resolveStrictOptInFlag(env.MANAGED_PROVISIONING_ENABLED),
     stripeConfig: resolveStripeConfigFromEnv(env),
@@ -1186,6 +1219,8 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
     freePlatformStarterEnabled,
     freeStarterTurnsPerUser,
     freeStarterDailyCap,
+    freeDailyTurnCapPerUser,
+    maxGlobalConcurrentStreams,
     byokEnabled,
     managedProvisioningEnabled,
     stripeConfig,
@@ -1321,6 +1356,8 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
     freePlatformStarterEnabled,
     freeStarterTurnsPerUser,
     freeStarterDailyCap,
+    freeDailyTurnCapPerUser,
+    maxGlobalConcurrentStreams,
     getFreeStarterStatus,
     storageGuard,
     ...(localEliza ? { localEliza } : {}),

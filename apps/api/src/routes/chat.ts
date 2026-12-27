@@ -220,6 +220,8 @@ export interface ChatRouteDeps {
   readonly freePlatformStarterEnabled?: boolean;
   readonly freeStarterTurnsPerUser?: number;
   readonly freeStarterDailyCap?: number;
+  readonly freeDailyTurnCapPerUser?: number;
+  readonly maxGlobalConcurrentStreams?: number;
   readonly isGlobalAiKillSwitchEnabled?: () => boolean;
   readonly consumeFreeDailyTurn: (
     userId: string,
@@ -325,7 +327,9 @@ function jsonResponse(payload: unknown, status: number, extraHeaders?: Record<st
   });
 }
 
-function createStreamConcurrencyGuard(): StreamGuardState {
+function createStreamConcurrencyGuard(
+  maxGlobalStreams = MAX_GLOBAL_CONCURRENT_STREAMS,
+): StreamGuardState {
   let activeGlobal = 0;
   let activeFreeGlobal = 0;
   const activeByUser = new Map<string, number>();
@@ -335,7 +339,7 @@ function createStreamConcurrencyGuard(): StreamGuardState {
       const countsAsFree = tier === "free" || isFreeOnly;
       const userLimit = MAX_CONCURRENT_STREAMS_BY_TIER[tier];
       const currentUserActive = activeByUser.get(userId) ?? 0;
-      if (activeGlobal >= MAX_GLOBAL_CONCURRENT_STREAMS) {
+      if (activeGlobal >= maxGlobalStreams) {
         return {
           ok: false,
           response: jsonResponse(
@@ -406,10 +410,11 @@ function createStreamConcurrencyGuard(): StreamGuardState {
 function createFreeDailyTurnLimiter(
   consumeTurn: ChatRouteDeps["consumeFreeDailyTurn"],
   clock: () => number,
+  userLimit = FREE_DAILY_TURN_CAP_PER_USER,
 ): FreeDailyLimiterState {
   return {
     consume(userId) {
-      const admission = consumeTurn(userId, clock(), FREE_DAILY_TURN_CAP_PER_USER, FREE_DAILY_TURN_CAP_GLOBAL);
+      const admission = consumeTurn(userId, clock(), userLimit, FREE_DAILY_TURN_CAP_GLOBAL);
       if (admission === "global_limit") {
         return {
           ok: false,
@@ -429,7 +434,7 @@ function createFreeDailyTurnLimiter(
           response: jsonResponse(
             {
               code: "FREE_DAILY_LIMIT_REACHED",
-              error: `Daily limit of ${String(FREE_DAILY_TURN_CAP_PER_USER)} free OpenRouter turns reached. Upgrade to Pro for metered hosted credits.`,
+              error: `Daily limit of ${String(userLimit)} free OpenRouter turns reached. Upgrade to Pro for metered hosted credits.`,
             },
             429,
             { "retry-after": "3600" },
@@ -2168,8 +2173,14 @@ async function executeChatRequest(
 
 export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
   const clock = deps.now ?? (() => Date.now());
-  const streamGuard = createStreamConcurrencyGuard();
-  const freeDailyLimiter = createFreeDailyTurnLimiter(deps.consumeFreeDailyTurn, clock);
+  const streamGuard = createStreamConcurrencyGuard(
+    deps.maxGlobalConcurrentStreams ?? MAX_GLOBAL_CONCURRENT_STREAMS,
+  );
+  const freeDailyLimiter = createFreeDailyTurnLimiter(
+    deps.consumeFreeDailyTurn,
+    clock,
+    deps.freeDailyTurnCapPerUser ?? FREE_DAILY_TURN_CAP_PER_USER,
+  );
   const freeStarterLimiter = createFreeStarterTurnLimiter(
     deps.consumeFreeStarterTurn,
     deps.freeStarterTurnsPerUser ?? DEFAULT_FREE_STARTER_TURNS_PER_USER,

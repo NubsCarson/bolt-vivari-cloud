@@ -55,11 +55,16 @@ Production deployments enforce layered controls before any upstream paid model r
 
 | Environment Variable | Production Default / Role |
 | --- | --- |
-| `ENFORCE_NET_INFLOW_POOL` | **Default `true`**. Ensures aggregate platform-funded AI spend cannot exceed net settled Stripe cash inflow (accounting for Stripe fees, refunds, and dispute reversals). |
+| `ENFORCE_NET_INFLOW_POOL` | **Default `true`** (enforced automatically in production deploys unless explicitly `false`). Ensures aggregate platform-funded AI spend cannot exceed net settled Stripe cash inflow (accounting for Stripe fees, refunds, and dispute reversals). |
 | `PROJECT_DAILY_SPEND_CAP_CENTS` | Hard project-wide daily ceiling (in USD cents) on hosted AI spend. Requests above the cap are rejected (`503 PROJECT_SPEND_CAP_REACHED`) before upstream dispatch. (Optional `PROJECT_TOTAL_SPEND_CAP_CENTS` caps cumulative lifetime spend.) |
-| `GLOBAL_AI_KILL_SWITCH` | Emergency circuit breaker (`true` / `false`, default `false`). Immediately halts all platform-funded hosted AI and starter turns across the deployment. |
-| `ALLOW_DEMO_MODE=false` | Enforced automatically for production deploys in `alchemy.run.ts`. Rejects `/api/auth/demo` (`403`) and revokes/clears any stale demo session cookies. |
+| `GLOBAL_AI_KILL_SWITCH` | Emergency circuit breaker (`true` / `false`, default `false`). Immediately halts all platform-funded hosted AI and starter turns across the deployment (`503`). |
+| `ALLOW_DEMO_MODE=false` | Enforced automatically for production deploys in `alchemy.run.ts` and `NODE_ENV=production`. Rejects `/api/auth/demo` (`403`) and revokes/clears any stale demo session cookies. |
+| `ALLOW_BYOK_INFERENCE=false` | Strict opt-in (`false` by default). Keeps multi-provider paid Scale BYOK closed unless explicitly enabled. (`FREE_OPENROUTER_BYOK` separately controls the free-tier `openrouter/free` user-key path.) |
 | `MANAGED_PROVISIONING_ENABLED=false` | Enforced automatically unless explicitly opted in (`true`). Keeps platform-managed backend provisioning routes (`/api/cloud/vibecloud/deploy`, `/api/cloud/vibecloud/backend/provision`, `/api/cloud/eliza/provision`) closed while allowing user-owned GitHub/Vercel/Supabase connections and ZIP export. |
+| `FREE_PLATFORM_STARTER_*` | `FREE_PLATFORM_STARTER_ENABLED` (default `true` when `OPENROUTER_API_KEY` is set; set `false` to pause), `FREE_PLATFORM_STARTER_TURNS_PER_USER` (default `3`), and `FREE_PLATFORM_STARTER_DAILY_CAP` (default `800`) bound zero-cost starter turns. |
+| `FREE_DAILY_TURN_CAP` / `MAX_GLOBAL_CONCURRENT_STREAMS` / `MAX_DO_STORAGE_BYTES` | Bound free BYOK daily turns (default `20`), global concurrent SSE streams (default `20`), and Durable Object SQLite storage (default `256 MiB`). |
+
+See [docs/RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) for the complete pre-deploy checklist, offline `pnpm cli predeploy-check` audit, and dry-run vs. live deploy gates.
 
 Additional runtime guards in hosted mode include per-turn worst-case wire quoting & `max_tokens` clamping, `ZERO_WIRE_MAX_PRICE` on free OpenRouter routes, per-tier and global concurrent SSE stream caps, Durable Object SQLite storage quotas (`MAX_DO_STORAGE_BYTES`), and strict request body caps.
 

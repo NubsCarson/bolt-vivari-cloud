@@ -24,6 +24,7 @@ import {
   signOAuthState,
   verifyOAuthState,
 } from "./auth/google-oauth.ts";
+import { FORWARDED_WORKER_ENV_KEYS } from "./worker-env.ts";
 import {
   buildClearSessionCookie,
   checkFetchMetadata,
@@ -115,41 +116,7 @@ self.addEventListener("activate", (event) => { event.waitUntil(self.clients.clai
 
 function extractApiEnv(env: BoltCloudWorkerEnv, fallbackOrigin?: string): ApiEnvMap {
   const out: Record<string, string | undefined> = {};
-  const keys: readonly (keyof BoltCloudWorkerEnv)[] = [
-    "APP_BASE_URL",
-    "ALLOW_DEMO_MODE",
-    "ALLOW_BYOK_INFERENCE",
-    "FREE_OPENROUTER_BYOK",
-    "FREE_PLATFORM_STARTER_ENABLED",
-    "FREE_PLATFORM_STARTER_TURNS_PER_USER",
-    "FREE_PLATFORM_STARTER_DAILY_CAP",
-    "MANAGED_PROVISIONING_ENABLED",
-    "MASTER_ENCRYPTION_KEY",
-    "GOOGLE_CLIENT_ID",
-    "GOOGLE_CLIENT_SECRET",
-    "GOOGLE_REDIRECT_URI",
-    "OPENROUTER_API_KEY",
-    "ANTHROPIC_API_KEY",
-    "OPENAI_API_KEY",
-    "GEMINI_API_KEY",
-    "STRIPE_SECRET_KEY",
-    "STRIPE_WEBHOOK_SECRET",
-    "STRIPE_PRICE_PRO_MONTHLY",
-    "STRIPE_PRICE_SCALE_MONTHLY",
-    "STRIPE_PRICE_TOPUP_1000",
-    "STRIPE_PRICE_TOPUP_2500",
-    "STRIPE_PRICE_TOPUP_10000",
-    "STRIPE_PRICE_TOPUP_5000",
-    "VIBECLOUD_API_URL",
-    "PROJECT_DAILY_SPEND_CAP_CENTS",
-    "PROJECT_TOTAL_SPEND_CAP_CENTS",
-    "GLOBAL_AI_KILL_SWITCH",
-    "ENFORCE_NET_INFLOW_POOL",
-    "FREE_DAILY_TURN_CAP",
-    "MAX_GLOBAL_CONCURRENT_STREAMS",
-    "MAX_DO_STORAGE_BYTES",
-  ];
-  for (const key of keys) {
+  for (const key of FORWARDED_WORKER_ENV_KEYS) {
     const value = env[key];
     if (typeof value === "string" && value.length > 0) {
       out[key] = value;

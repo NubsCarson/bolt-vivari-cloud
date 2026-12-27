@@ -122,6 +122,28 @@ const doctorCloudCommand = defineLazyCommand({
   load: async () => (await import("./doctor-cloud.ts")).runDoctorCloud,
 });
 
+const predeployCheckCommand = defineLazyCommand({
+  name: "predeploy-check",
+  summary: "Audit production config parity, fail-closed safety rails, and Vivari/build readiness 100% offline",
+  usage: "pnpm cli predeploy-check [--app <path>] [--env-file <path>] [--strict] [--json]",
+  flags: {
+    app: {
+      kind: "string",
+      short: "a",
+      description: "App package directory to inspect (defaults to apps/app)",
+    },
+    "env-file": {
+      kind: "string",
+      description: "Candidate production env file to audit offline without printing secrets or calling live APIs",
+    },
+    strict: {
+      kind: "boolean",
+      description: "Exit non-zero if any check warns or fails",
+    },
+  },
+  load: async () => (await import("./predeploy-check.ts")).runPredeployCheck,
+});
+
 const setupStripeCommand = defineLazyCommand({
   name: "setup-stripe",
   summary: "Idempotently create vibecel Stripe products and prices and write STRIPE_PRICE_* keys into .env",
@@ -158,6 +180,7 @@ export const commands: readonly RegisteredCommand[] = [
   deviceCommand,
   prepareVivariCommand,
   doctorCloudCommand,
+  predeployCheckCommand,
   setupStripeCommand,
   verifyVivariCommand,
 ];

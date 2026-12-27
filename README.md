@@ -33,8 +33,9 @@ Generate an app from a prompt, preview it live in your browser, and export the w
 - **`packages/billing` (`@repo/billing`)** — Unified Dollars-Only atomic holds, 20% floor-cent markup metering, spend caps, Stripe Checkout/Portal/Webhooks, and Demo Billing Sandbox.
 - **`packages/cloud-integrations` (`@repo/cloud-integrations`)** — First-class `VibeCloudBridgeAdapter` (live VibeCloud control plane + 4-pack managed backend provisioning + Turborepo R2 Cache v8 + sandbox fallback), Supabase Management API v1, Vercel v13 deployment SSE, `DemoCloudAdapter`, and `ElizaCloudAdapterStub`.
 - **`packages/vivari-studio` (`@repo/vivari-studio`)** — `@vivari/core@1.3.11` browser runtime controller, CodeMirror 6, xterm.js, `.env.local` sync, snapshot remount, Next.js App Router `Request` stream shim, and startup crash recovery.
-- **`packages/cli` (`@repo/cli`)** — Automation commands (`prepare-vivari`, `verify-vivari`, `setup-stripe`, `doctor-cloud`, `deploy`).
+- **`packages/cli` (`@repo/cli`)** — Automation commands (`prepare-vivari`, `verify-vivari`, `predeploy-check`, `setup-stripe`, `doctor-cloud`, `deploy`).
 - **`docs/SELF_HOSTED_VS_HOSTED.md`** — Self-Hosted (MIT / BYOK / zero Stripe keys) vs. Hosted (`vibecel.dev`) architecture, plans, cost-safety rails, and operational caveats.
+- **`docs/RELEASE_CHECKLIST.md`** — Draft PR #1 reconciliation summary, production env checklist, offline vs. live deploy gates, and emergency circuit breakers.
 - **`docs/ELIZA_ROADMAP.md`** — Phase 2A (`elizaOS/eliza`) & Phase 2B (`Eliza Cloud`) migration roadmap.
 
 ---
@@ -124,10 +125,11 @@ Stripe can reverse the payment and debit a dispute fee after a customer has used
 pnpm quick                  # Workspace typecheck, unit tests, ESLint (0 warnings), Stylelint
 pnpm check                  # Full Vibestack pipeline: Quint simulation, Dafny proofs, types, tests, Bombadil
 pnpm test:deploy            # Offline Cloudflare workerd deployment check via Alchemy v2
+pnpm cli predeploy-check    # Offline env parity, fail-closed production safety rails, git hygiene & Vivari check
 pnpm cli verify-vivari      # End-to-end live Vivari Vite crash-recovery & Next.js App Router VFS write gate
 pnpm run deploy             # Deploy via Alchemy v2 (alchemy.run.ts)
 ```
 
 ---
 
-Powered by **[VibeCloud](https://github.com/lalalune/vibecloud)** · Live at **[vibecel.dev](https://vibecel.dev)** · [Self-Hosted vs. Hosted](docs/SELF_HOSTED_VS_HOSTED.md) · [MIT License](LICENSE) · See [docs/ELIZA_ROADMAP.md](docs/ELIZA_ROADMAP.md) for the Phase 2 `elizaOS/eliza` runtime and Eliza Cloud hosting roadmap.
+Powered by **[VibeCloud](https://github.com/lalalune/vibecloud)** · Live at **[vibecel.dev](https://vibecel.dev)** · [Self-Hosted vs. Hosted](docs/SELF_HOSTED_VS_HOSTED.md) · [Release Checklist](docs/RELEASE_CHECKLIST.md) · [MIT License](LICENSE) · See [docs/ELIZA_ROADMAP.md](docs/ELIZA_ROADMAP.md) for the Phase 2 `elizaOS/eliza` runtime and Eliza Cloud hosting roadmap.
