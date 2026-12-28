@@ -255,9 +255,9 @@ function StudioChatRail({
       aria-label="Studio chat"
       hidden={!open}
       style={{ flexBasis: `${splitPercent}%` }}
-      className={`${open ? "flex" : "hidden"} h-full max-h-[45%] min-h-0 shrink-0 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-panel lg:max-h-none`}
+      className={`${open ? "flex" : "hidden"} h-full min-h-0 shrink-0 max-lg:basis-1/2! flex-col overflow-hidden rounded-xl border border-border bg-card shadow-panel`}
     >
-      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-chrome/70 px-3.5">
+      <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-chrome/70 px-3.5 lg:h-11">
         <p aria-hidden="true" className="truncate text-xs font-semibold tracking-tight text-foreground">
           {activeWorkspace?.title ?? "Builder Studio"}
         </p>
@@ -321,9 +321,9 @@ function StudioChatRail({
       <div
         data-scroll="chat"
         data-obsidian="scroll"
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-4"
+        className="flex min-h-0 flex-1 flex-col-reverse overflow-y-auto overscroll-contain px-3.5 py-4"
       >
-        <div className="flex flex-col gap-5">
+        <div className="mb-auto flex flex-col gap-5">
           {messages.map((msg) => (
             <article
               key={msg.id}
@@ -455,8 +455,8 @@ function StudioChatRail({
             workspaceOpening
               ? "Opening workspace…"
               : snapshot.chatIntent === "discuss"
-                ? "Ask a question or plan changes without editing files..."
-                : "Ask for a change, fix, or run '/goal <objective>' for Eliza CEO..."
+                ? "Ask or plan. No files change..."
+                : "Ask for a change or a fix..."
           }
           onLaneChange={(lane) => store.setLane(lane)}
           onSubmit={(prompt, attachments) => void store.sendPrompt(prompt, true, attachments)}
@@ -598,7 +598,7 @@ function StudioWorkbenchToolbar({
 
   return (
     <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-      <div className="flex items-center gap-1.5">
+      <div className="flex max-w-full min-w-0 items-center gap-1.5">
         <Button
           type="button"
           variant="outline"
@@ -608,7 +608,7 @@ function StudioWorkbenchToolbar({
           aria-expanded={chatOpen}
           title={chatOpen ? "Collapse chat sidebar" : "Expand chat sidebar"}
           onClick={onToggleChat}
-          className="size-8 rounded-lg"
+          className="size-8 shrink-0 rounded-lg"
         >
           {chatOpen ? (
             <PanelLeftClose className="size-3.5" aria-hidden="true" />
@@ -617,28 +617,28 @@ function StudioWorkbenchToolbar({
           )}
         </Button>
 
-        <TabsList className="h-8 rounded-lg p-0.5">
-          <TabsTrigger value="preview" className="h-7 px-2.5 text-xs">
-            <Eye className="size-3.5" aria-hidden="true" />
+        <TabsList data-obsidian="tab-scroll" className="h-8 min-w-0 gap-0 overflow-x-auto rounded-lg p-0.5 sm:gap-1">
+          <TabsTrigger value="preview" className="h-7 px-1.5 text-xs sm:px-2.5">
+            <Eye className="hidden size-3.5 sm:block" aria-hidden="true" />
             <span>Preview</span>
           </TabsTrigger>
-          <TabsTrigger value="code" className="h-7 px-2.5 text-xs">
-            <Code2 className="size-3.5" aria-hidden="true" />
+          <TabsTrigger value="code" className="h-7 px-1.5 text-xs sm:px-2.5">
+            <Code2 className="hidden size-3.5 sm:block" aria-hidden="true" />
             <span>Code</span>
           </TabsTrigger>
-          <TabsTrigger value="console" className="h-7 gap-1.5 px-2.5 text-xs">
-            <TerminalIcon className="size-3.5" aria-hidden="true" />
+          <TabsTrigger value="console" className="h-7 gap-1.5 px-1.5 text-xs sm:px-2.5">
+            <TerminalIcon className="hidden size-3.5 sm:block" aria-hidden="true" />
             <span>Console</span>
             {detectedError && !autoRepair.active && (
               <span className="size-1.5 rounded-full bg-destructive" aria-hidden="true" />
             )}
           </TabsTrigger>
-          <TabsTrigger value="launch" className="h-7 px-2.5 text-xs">
-            <Rocket className="size-3.5" aria-hidden="true" />
+          <TabsTrigger value="launch" className="h-7 px-1.5 text-xs sm:px-2.5">
+            <Rocket className="hidden size-3.5 sm:block" aria-hidden="true" />
             <span>Launch</span>
           </TabsTrigger>
-          <TabsTrigger value="eliza_ceo" className="h-7 px-2.5 text-xs">
-            <Bot className="size-3.5" aria-hidden="true" />
+          <TabsTrigger value="eliza_ceo" className="h-7 px-1.5 text-xs sm:px-2.5">
+            <Bot className="hidden size-3.5 sm:block" aria-hidden="true" />
             <span>Eliza CEO</span>
           </TabsTrigger>
         </TabsList>
@@ -792,6 +792,7 @@ function StudioWorkbenchToolbar({
   );
 }
 
+// spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
 export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
   const [splitPercent, setSplitPercent] = useState(36);
   const [chatOpen, setChatOpen] = useState(true);

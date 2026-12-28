@@ -462,7 +462,7 @@ export function TopBar({ snapshot, store }: TopBarProps) {
             className="hidden h-8 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground sm:inline-flex"
           >
             <KeyRound className="size-3.5" aria-hidden="true" />
-            <span className="hidden md:inline">Env</span>
+            <span className="hidden lg:inline">Env</span>
             {envCount > 0 && (
               <span className="font-mono text-xs text-foreground tabular-nums">{envCount}</span>
             )}
@@ -476,7 +476,7 @@ export function TopBar({ snapshot, store }: TopBarProps) {
             className="hidden h-8 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground sm:inline-flex"
           >
             <Download className="size-3.5" aria-hidden="true" />
-            <span className="hidden md:inline">Export</span>
+            <span className="hidden lg:inline">Export</span>
           </Button>
 
           <Button
@@ -491,7 +491,7 @@ export function TopBar({ snapshot, store }: TopBarProps) {
           <ThemeToggleButton theme={theme} onToggle={() => store.setTheme(nextTheme(theme))} />
 
           {showDemoBadge && (
-            <span className="hidden h-6 items-center rounded-md border border-border bg-surface-elevated px-2 font-mono text-xs text-muted-foreground shadow-control md:inline-flex">
+            <span className="hidden h-6 items-center rounded-md border border-border bg-surface-elevated px-2 font-mono text-xs text-muted-foreground shadow-control lg:inline-flex">
               Sandbox Demo
             </span>
           )}

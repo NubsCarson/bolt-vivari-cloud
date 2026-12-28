@@ -40,7 +40,9 @@ export function FreeAiContinueCard({ snapshot, store, compact = false }: FreeAiC
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 flex-col gap-0.5">
           <h2 className="text-xs font-semibold text-foreground sm:text-sm">{heading}</h2>
-          <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>
+          <p className={`text-xs leading-relaxed text-muted-foreground ${compact ? "max-lg:hidden" : ""}`}>
+            {description}
+          </p>
         </div>
         {notice && (
           <button

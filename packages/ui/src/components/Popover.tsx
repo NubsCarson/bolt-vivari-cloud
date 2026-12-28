@@ -130,7 +130,7 @@ export function Popover({
   const body = typeof children === "function" ? children(close) : children;
 
   return (
-    <div ref={attachFallbackWrapper} className="relative inline-flex">
+    <div ref={attachFallbackWrapper} className="relative inline-flex min-w-0 has-[>button.shrink-0]:shrink-0">
       <button
         ref={triggerRef}
         type="button"
@@ -144,7 +144,7 @@ export function Popover({
         }}
         className={cn(
           focusRing,
-          "inline-flex items-center gap-2 rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5 text-xs font-medium text-foreground shadow-control transition-[background-color,border-color,box-shadow] hover:bg-accent",
+          "inline-flex min-w-0 items-center gap-2 rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5 text-xs font-medium text-foreground shadow-control transition-[background-color,border-color,box-shadow] hover:bg-accent",
           triggerClassName,
         )}
       >

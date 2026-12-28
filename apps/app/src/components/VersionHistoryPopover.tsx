@@ -48,8 +48,8 @@ export function VersionHistoryPopover({ snapshot, store }: VersionHistoryPopover
           onClick={() => void store.refreshSnapshots()}
         >
           <History className="size-3.5" aria-hidden="true" />
-          <span>{triggerText}</span>
-          <ChevronDown className="size-3 opacity-70" aria-hidden="true" />
+          <span className="hidden sm:inline">{triggerText}</span>
+          <ChevronDown className="hidden size-3 opacity-70 sm:block" aria-hidden="true" />
         </span>
       }
     >

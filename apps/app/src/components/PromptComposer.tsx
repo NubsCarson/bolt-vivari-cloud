@@ -168,7 +168,7 @@ function LanePickerPopover({
   return (
     <Popover
       triggerLabel="Select model lane"
-      triggerClassName="h-7 max-w-36 shrink-0 rounded-lg border-transparent bg-transparent px-2 text-xs font-normal text-muted-foreground hover:bg-surface-elevated hover:text-foreground"
+      triggerClassName="h-7 max-w-36 shrink-0 rounded-lg border-transparent bg-transparent px-1.5 text-xs sm:px-2 font-normal text-muted-foreground hover:bg-surface-elevated hover:text-foreground"
       contentClassName="w-64 p-1.5"
       trigger={
         <>
@@ -334,7 +334,7 @@ function ContextFilePickerPopover({
   return (
     <Popover
       triggerLabel="Add file context"
-      triggerClassName="size-7 shrink-0 rounded-lg border-transparent bg-transparent p-0 text-muted-foreground hover:bg-surface-elevated hover:text-foreground"
+      triggerClassName="size-7 shrink-0 justify-center rounded-lg border-transparent bg-transparent p-0 text-muted-foreground hover:bg-surface-elevated hover:text-foreground"
       contentClassName="w-64 p-2"
       trigger={<AtSign className="size-3.5" aria-hidden="true" />}
     >
@@ -465,7 +465,7 @@ function ComposerToolbar({
 }) {
   return (
     <div className="flex flex-nowrap items-center justify-between gap-1.5 pt-1">
-      <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1 overflow-x-auto">
+      <div data-obsidian="tab-scroll" className="-my-1 flex min-w-0 flex-1 flex-nowrap items-center gap-0.5 overflow-x-auto py-1 sm:gap-1">
         <Input
           ref={fileInputRef}
           id={compact ? "studio-image-upload" : "home-image-upload"}
@@ -505,11 +505,13 @@ function ComposerToolbar({
         </Button>
 
         {onAddContextFile && availableFiles.length > 0 && (
-          <ContextFilePickerPopover
-            availableFiles={availableFiles}
-            contextFiles={contextFiles}
-            onAdd={onAddContextFile}
-          />
+          <div className="hidden shrink-0 sm:flex">
+            <ContextFilePickerPopover
+              availableFiles={availableFiles}
+              contextFiles={contextFiles}
+              onAdd={onAddContextFile}
+            />
+          </div>
         )}
 
         {onChatIntentChange && (
@@ -524,7 +526,7 @@ function ComposerToolbar({
               aria-pressed={chatIntent === "build"}
               data-obsidian={chatIntent === "build" ? "segmented-active" : undefined}
               onClick={() => onChatIntentChange("build")}
-              className={`rounded-md px-2 py-0.5 font-medium transition-[background-color,color,box-shadow] ${
+              className={`rounded-md px-1.5 py-0.5 font-medium transition-[background-color,color,box-shadow] sm:px-2 ${
                 chatIntent === "build"
                   ? "text-foreground"
                   : "text-muted-foreground hover:text-foreground"
@@ -537,7 +539,7 @@ function ComposerToolbar({
               aria-pressed={chatIntent === "discuss"}
               data-obsidian={chatIntent === "discuss" ? "segmented-active" : undefined}
               onClick={() => onChatIntentChange("discuss")}
-              className={`rounded-md px-2 py-0.5 font-medium transition-[background-color,color,box-shadow] ${
+              className={`rounded-md px-1.5 py-0.5 font-medium transition-[background-color,color,box-shadow] sm:px-2 ${
                 chatIntent === "discuss"
                   ? "text-foreground"
                   : "text-muted-foreground hover:text-foreground"
@@ -557,14 +559,14 @@ function ComposerToolbar({
             title="Enhance prompt"
             disabled={disabled || busy || busyEnhance || !draftHasText}
             onClick={onEnhance}
-            className="h-7 shrink-0 gap-1 rounded-lg px-2 text-xs text-muted-foreground hover:bg-surface-elevated hover:text-foreground"
+            className="h-7 shrink-0 gap-1 rounded-lg px-1.5 text-xs text-muted-foreground hover:bg-surface-elevated hover:text-foreground sm:px-2"
           >
             {busyEnhance ? (
               <Spinner size="sm" aria-hidden />
             ) : (
               <Wand2 className="size-3.5" aria-hidden="true" />
             )}
-            <span className={compact ? "hidden xl:inline" : undefined}>Enhance</span>
+            <span className={compact ? "sr-only" : undefined}>Enhance</span>
           </Button>
         )}
 
@@ -893,7 +895,9 @@ export function PromptComposer({
             submitNow();
           }
         }}
-        className="resize-none border-none bg-transparent px-1 py-0.5 text-sm shadow-none focus-visible:ring-0"
+        className={`resize-none border-none bg-transparent px-1 py-0.5 text-base shadow-none focus-visible:ring-0 sm:text-sm ${
+          compact ? "h-8 min-h-8 lg:h-auto lg:min-h-15" : ""
+        }`}
       />
 
       <ComposerToolbar

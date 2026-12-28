@@ -248,6 +248,7 @@ export function CommandPalette({ snapshot, store }: CommandPaletteProps) {
             aria-hidden="true"
           />
           <Input
+            ref={(node) => node?.setAttribute("autofocus", "")}
             id="command-palette-search"
             name="commandSearch"
             aria-label="Search commands and workspaces"

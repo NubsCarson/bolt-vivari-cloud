@@ -1141,7 +1141,7 @@ function UserOwnedPublishView({ snapshot, store }: PublishDialogProps) {
         onValueChange={(value) => store.setPublishTab(value as PublishModalTab)}
         className="flex flex-col gap-4"
       >
-        <TabsList className="w-fit flex-wrap">
+        <TabsList className="h-auto w-fit max-w-full flex-wrap">
           <TabsTrigger value="zip" className="gap-1.5 text-xs">
             <Download className="size-3.5" aria-hidden="true" />
             <span>Download ZIP</span>

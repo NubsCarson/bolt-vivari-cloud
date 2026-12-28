@@ -73,6 +73,10 @@
   position: relative;
 }
 
+[data-obsidian="tab-scroll"] {
+  scrollbar-width: none;
+}
+
 [data-obsidian="scroll"] {
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;

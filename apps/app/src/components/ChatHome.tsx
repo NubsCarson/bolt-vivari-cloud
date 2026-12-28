@@ -114,7 +114,7 @@ function TemplatesStripSection({
               <span className="text-xs font-semibold tracking-tight text-foreground">
                 {starter.label}
               </span>
-              <span className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
+              <span className="line-clamp-3 text-xs leading-relaxed text-muted-foreground sm:line-clamp-2">
                 {starter.description}
               </span>
             </div>
