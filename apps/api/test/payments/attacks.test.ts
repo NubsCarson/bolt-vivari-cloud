@@ -62,10 +62,12 @@ async function spend(customer: Customer, credits: number): Promise<boolean> {
 
 // spec/billingPlans.md, "Story: Keep one paid plan per customer"
 describe("notices that are late, repeated or in the wrong order", () => {
-  test("a purchase ends the same in every order of its notices", async () => {
+  test("a purchase ends the same in every order of its notices", { timeout: 60_000 }, async () => {
     const names: Customer[] = [];
-    const orders = everyOrder([0, 1, 2, 3]);
+    const orders = everyOrder([0, 1, 2, 3, 4]);
     for (const [index, order] of orders.entries()) {
+      const wait = index * 5_000;
+      vi.setSystemTime(START + wait);
       const buyer = await shop.signIn(`buyer${String(index)}`);
       names.push(buyer);
       const notices = shop.stripe.payCheckout(await buyer.openCheckout("subscription", "scale"));
@@ -76,9 +78,9 @@ describe("notices that are late, repeated or in the wrong order", () => {
         monthlyRemaining: 6000,
         paidEntitlementActive: true,
       });
-      expect(subscription.periodEnd).toBe(Date.UTC(2027, 1, 5, 12, 0, 0));
+      expect(subscription.periodEnd).toBe(Date.UTC(2027, 1, 5, 12, 0, 0) + wait);
     }
-    expect(names).toHaveLength(24);
+    expect(names).toHaveLength(120);
   });
 
   test("a plan change ends the same when its payment notice comes first", async () => {
@@ -93,6 +95,22 @@ describe("notices that are late, repeated or in the wrong order", () => {
       monthlyAllowance: 4710,
       monthlyUsed: 700,
     });
+  });
+
+  test("two notices from the same second end with what Stripe says now", async () => {
+    const ana = await shop.signIn("ana");
+    await ana.buy("subscription", "pro");
+    const [plan] = await ana.plansBeingCharged();
+    vi.setSystemTime(START + DAY);
+    const before = shop.stripe.describeSubscription(plan ?? "");
+    await ana.changePlan("scale");
+    await shop.stripe.send(before);
+    expect((await ana.account()).summary).toMatchObject({ tier: "scale", paidEntitlementActive: true });
+    shop.stripe.breakNext(/GET \/v1\/subscriptions\//, 500, { times: 2 });
+    const again = { ...before, id: "evt_same_second" };
+    expect((await shop.stripe.send(again)).status).toBe(503);
+    expect((await shop.stripe.send(again)).status).toBe(200);
+    expect((await ana.account()).summary.tier).toBe("scale");
   });
 
   test("a late notice about last month never refills this month", async () => {
@@ -333,6 +351,103 @@ describe("months, money and mixed accounts", () => {
     expect((await ana.usePaidAi()).status).toBe(200);
     vi.setSystemTime(START + 31 * DAY);
     expect((await ana.usePaidAi()).status).toBe(402);
+  });
+
+  test("a plan that was cancelled on Stripe's billing page is ending here too", async () => {
+    const ana = await shop.signIn("ana");
+    await ana.buy("subscription", "pro");
+    const [plan] = await ana.plansBeingCharged();
+    const notice = shop.stripe.cancelOnBillingPage(plan ?? "");
+    const early = await ana.call("POST", "/api/billing/checkout", { kind: "subscription", tier: "scale" });
+    expect(early.body.error).toContain("You have Pro until 5 February 2027, then it ends.");
+    await shop.stripe.sendAll(notice);
+    expect((await ana.account()).summary).toMatchObject({
+      cancelAtPeriodEnd: true,
+      paidEntitlementActive: true,
+    });
+  });
+
+  test("a refund of one payment leaves all other paid credit spendable", async () => {
+    const before = await shop.signIn("ana");
+    await before.buy("subscription", "pro");
+    await before.buy("topup", "pack_2500");
+    const topUp = lastCharge().id;
+    expect(await spend(before, 4500)).toBe(true);
+    const [plan] = await before.plansBeingCharged();
+    vi.setSystemTime(START + 31 * DAY + HOUR);
+    const ana = await shop.signIn("ana");
+    const renewal = shop.stripe.startRenewal(plan ?? "");
+    await shop.stripe.sendAll([...renewal.notices, ...shop.stripe.collectRenewal(renewal.invoiceId)]);
+    await shop.stripe.sendAll(shop.stripe.refund(topUp, 2500));
+    expect((await ana.account()).summary.availableCredits).toBe(2000);
+    expect(await spend(ana, 2000)).toBe(true);
+
+    const ben = await shop.signIn("ben");
+    await ben.buy("subscription", "pro");
+    const planCharge = lastCharge().id;
+    expect(await spend(ben, 2000)).toBe(true);
+    await ben.buy("topup", "pack_2500");
+    await shop.stripe.sendAll(shop.stripe.refund(planCharge, 2000));
+    expect(await spend(ben, 2500)).toBe(true);
+  });
+
+  test("refunding the first payment of a month keeps the plan while the upgrade is still paid", async () => {
+    const ana = await shop.signIn("ana");
+    await ana.buy("subscription", "pro");
+    const first = lastCharge().id;
+    await ana.changePlan("scale");
+    const upgrade = lastCharge();
+    await shop.stripe.sendAll(shop.stripe.refund(first, 2000));
+    expect((await ana.account()).summary).toMatchObject({
+      tier: "scale",
+      monthlyRemaining: 4000,
+      paidEntitlementActive: true,
+    });
+    const notes = shop.app.billingService.listAuditEvents({ eventType: "plan_partly_refunded" });
+    expect(notes.map((item) => item.payload.keptCents)).toEqual([4000]);
+    await shop.stripe.sendAll(shop.stripe.refund(upgrade.id, upgrade.cents));
+    expect((await ana.account()).summary).toMatchObject({ tier: "free", monthlyRemaining: 0 });
+    expect(await ana.plansBeingCharged()).toEqual([]);
+  });
+
+  test("an unpaid invoice is not collected any more after a refund or a lost dispute", async () => {
+    for (const reason of ["refund", "dispute"] as const) {
+      vi.setSystemTime(START);
+      const before = await shop.signIn(reason);
+      await before.buy("subscription", "pro");
+      const charge = lastCharge().id;
+      const [plan] = await before.plansBeingCharged();
+      vi.setSystemTime(START + 31 * DAY);
+      const buyer = await shop.signIn(reason);
+      const renewal = shop.stripe.startRenewal(plan ?? "");
+      await shop.stripe.sendAll([...renewal.notices, ...shop.stripe.failRenewal(renewal.invoiceId)]);
+      if (reason === "refund") {
+        await shop.stripe.sendAll(shop.stripe.refund(charge, 2000));
+      } else {
+        const dispute = shop.stripe.openDispute(charge);
+        await shop.stripe.sendAll([
+          ...dispute.notices,
+          ...shop.stripe.closeDispute(dispute.disputeId, "lost"),
+        ]);
+      }
+      const taken = await buyer.centsTaken();
+      await shop.stripe.sendAll(shop.stripe.retryUnpaidInvoices());
+      expect(await buyer.centsTaken(), reason).toBe(taken);
+    }
+  });
+
+  test("the monthly limit counts the last month when there is no plan", async () => {
+    const before = await shop.signIn("ana");
+    await before.buy("subscription", "pro");
+    await before.buy("topup", "pack_10000");
+    const [plan] = await before.plansBeingCharged();
+    await shop.stripe.sendAll(shop.stripe.endSubscription(plan ?? ""));
+    await before.call("PUT", "/api/billing/spend-cap", { monthlyCapCents: 1000 });
+    expect(await spend(before, 900)).toBe(true);
+    expect(await spend(before, 200)).toBe(false);
+    vi.setSystemTime(START + 32 * DAY);
+    const ana = await shop.signIn("ana");
+    expect(await spend(ana, 200)).toBe(true);
   });
 
   test("a plan cannot be changed while its renewal is being collected", async () => {
@@ -581,6 +696,15 @@ describe("random lives of customers", () => {
           expect(summary.monthlyRemaining, label).toBeGreaterThanOrEqual(0);
           expect(summary.topupRemaining, label).toBeGreaterThanOrEqual(0);
           expect(summary.paidEntitlementActive, label).toBe(running.length > 0);
+          if (summary.availableCredits > 0) {
+            const whole = shop.app.billingService.reserveHold(subscription.userId, "ws", "fast", {
+              requiredCredits: summary.availableCredits,
+            });
+            expect(whole.ok, label).toBe(true);
+            if (whole.ok) {
+              shop.app.billingService.releaseHold(whole.holdId);
+            }
+          }
           expect(shown, label).toBeGreaterThanOrEqual(summary.nextTier ? 2000 : best);
           const received = [...shop.stripe.charges.values()]
             .filter((item) => paid.includes(item.customer))

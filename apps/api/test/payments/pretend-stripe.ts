@@ -61,6 +61,7 @@ interface SubscriptionRecord {
   periodStart: number;
   periodEnd: number;
   cancelAtPeriodEnd: boolean;
+  cancelAt: number | null;
   collectionPaused: boolean;
   pendingPrice: PretendPrice | null;
   latestInvoiceId: string | null;
@@ -77,6 +78,7 @@ interface InvoiceRecord {
   readonly periodStart: number;
   readonly periodEnd: number;
   balanceUsedCents: number;
+  autoAdvance: boolean;
   status: "draft" | "open" | "paid" | "void";
   chargeId: string | null;
 }
@@ -219,13 +221,19 @@ export class PretendStripe {
     for (const item of saved.subscriptions) {
       this.subscriptions.set(item.id, {
         ...item,
+        cancelAt: null,
         collectionPaused: false,
         pendingPrice: null,
         latestInvoiceId: null,
       });
     }
     for (const item of saved.invoices) {
-      this.invoices.set(item.id, { ...item, replacedPrice: null, balanceUsedCents: 0 });
+      this.invoices.set(item.id, {
+        ...item,
+        replacedPrice: null,
+        balanceUsedCents: 0,
+        autoAdvance: true,
+      });
     }
     for (const item of saved.charges) {
       this.charges.set(item.id, item);
@@ -325,14 +333,20 @@ export class PretendStripe {
         this.notice("checkout.session.completed", this.checkoutObject(checkout, "paid")),
       ];
     }
-    const subscription = this.createSubscription(checkout, "active");
+    const subscription = this.createSubscription(checkout, "incomplete");
+    const created = this.notice(
+      "customer.subscription.created",
+      this.subscriptionObject(subscription),
+    );
     const invoice = this.createInvoice(subscription, checkout.price.cents, "subscription_create");
     this.collect(invoice);
+    subscription.status = "active";
     checkout.invoiceId = invoice.id;
     return [
-      this.notice("customer.subscription.created", this.subscriptionObject(subscription)),
+      created,
       this.notice("invoice.paid", this.invoiceObject(invoice)),
       this.notice("invoice.payment_succeeded", this.invoiceObject(invoice)),
+      this.notice("customer.subscription.updated", this.subscriptionObject(subscription)),
       this.notice("checkout.session.completed", this.checkoutObject(checkout, "paid")),
     ];
   }
@@ -443,6 +457,18 @@ export class PretendStripe {
     return Math.round(price.cents * share) - Math.round(subscription.price.cents * share);
   }
 
+  cancelOnBillingPage(subscriptionId: string): readonly StripeNotice[] {
+    const subscription = mustFind(this.subscriptions, subscriptionId);
+    subscription.cancelAt = subscription.periodEnd;
+    return [this.notice("customer.subscription.updated", this.subscriptionObject(subscription))];
+  }
+
+  retryUnpaidInvoices(): readonly StripeNotice[] {
+    return [...this.invoices.values()]
+      .filter((item) => item.status === "open" && item.autoAdvance)
+      .flatMap((item) => this.collectRenewal(item.id));
+  }
+
   cancelAtPeriodEnd(subscriptionId: string): readonly StripeNotice[] {
     const subscription = mustFind(this.subscriptions, subscriptionId);
     subscription.cancelAtPeriodEnd = true;
@@ -539,6 +565,7 @@ export class PretendStripe {
       periodStart: now,
       periodEnd: addOneMonth(now),
       cancelAtPeriodEnd: false,
+      cancelAt: null,
       collectionPaused: false,
       pendingPrice: null,
       latestInvoiceId: null,
@@ -564,6 +591,7 @@ export class PretendStripe {
       price,
       replacedPrice,
       balanceUsedCents: 0,
+      autoAdvance: true,
       periodStart: reason === "subscription_update" ? Date.now() : subscription.periodStart,
       periodEnd: subscription.periodEnd,
       status: "draft",
@@ -610,6 +638,7 @@ export class PretendStripe {
       customer: subscription.customer,
       status: subscription.status,
       cancel_at_period_end: subscription.cancelAtPeriodEnd,
+      cancel_at: subscription.cancelAt === null ? null : seconds(subscription.cancelAt),
       pause_collection: subscription.collectionPaused ? { behavior: "void", resumes_at: null } : null,
       pending_update: subscription.pendingPrice ? { expires_at: seconds(Date.now()) + 82_800 } : null,
       metadata: subscription.metadata,
@@ -647,6 +676,7 @@ export class PretendStripe {
       currency: "usd",
       customer: invoice.customer,
       billing_reason: invoice.reason,
+      auto_advance: invoice.autoAdvance,
       hosted_invoice_url: `${this.origin}/i/${invoice.id}`,
       starting_balance: -invoice.balanceUsedCents,
       ending_balance: paid ? 0 : null,
@@ -874,6 +904,23 @@ export class PretendStripe {
             url: item.status === "open" ? `${this.origin}/c/pay/${item.id}` : null,
           })),
       );
+    }
+    if (method === "GET" && url.pathname === "/v1/invoices") {
+      return list(
+        [...this.invoices.values()]
+          .filter(
+            (item) =>
+              item.subscriptionId === url.searchParams.get("subscription") &&
+              item.status === url.searchParams.get("status"),
+          )
+          .map((item) => this.invoiceObject(item)),
+      );
+    }
+    const invoiceToChange = /^\/v1\/invoices\/([^/]+)$/.exec(url.pathname)?.[1];
+    if (method === "POST" && invoiceToChange && form.has("auto_advance")) {
+      const invoice = mustFind(this.invoices, invoiceToChange);
+      invoice.autoAdvance = form.get("auto_advance") === "true";
+      return { status: 200, body: this.invoiceObject(invoice) };
     }
     if (method === "GET" && url.pathname === "/v1/invoice_payments") {
       const wanted = url.searchParams.get("payment[payment_intent]");

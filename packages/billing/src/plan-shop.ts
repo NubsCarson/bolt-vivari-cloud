@@ -67,6 +67,10 @@ export interface PlanShopClient {
   readonly invoices?: {
     createPreview(params: Stripe.InvoiceCreatePreviewParams): Promise<Stripe.Invoice>;
     retrieve(id: string): Promise<Stripe.Invoice>;
+    list?(
+      params: Stripe.InvoiceListParams,
+    ): Promise<{ readonly data: readonly Stripe.Invoice[] }>;
+    update?(id: string, params: Stripe.InvoiceUpdateParams): Promise<Stripe.Invoice>;
   };
   readonly invoicePayments?: {
     list(
@@ -85,6 +89,7 @@ export interface ConfirmPlanChangeInput {
 export interface PlanShop {
   openCheckout(input: CreateCheckoutSessionInput): Promise<CheckoutResponse>;
   confirmPlanChange(input: ConfirmPlanChangeInput): Promise<PlanChangeResponse>;
+  readSubscription(subscriptionId: string): Promise<Stripe.Subscription>;
   stopCollection(subscriptionId: string): Promise<void>;
   matchPayment(paymentIntentId: string): Promise<MatchedPayment | null>;
 }
@@ -108,6 +113,15 @@ interface LivePlan {
 
 const QUOTE_LIFETIME_MS = 15 * 60 * 1_000;
 const RETRY_LATER = "Stripe did not answer. You were not charged. Please try again in a minute.";
+
+export function endsThisMonth(subscription: Stripe.Subscription): boolean {
+  const monthEnd = subscription.items?.data?.[0]?.current_period_end;
+  return (
+    subscription.cancel_at_period_end === true ||
+    (typeof subscription.cancel_at === "number" &&
+      (monthEnd === undefined || subscription.cancel_at <= monthEnd))
+  );
+}
 
 export function resolveTierFromPriceId(
   priceId: string | null | undefined,
@@ -336,7 +350,7 @@ async function loadLivePlan(
       409,
     );
   }
-  if (priceTier === target || subscription.cancel_at_period_end || subscription.status !== "active") {
+  if (priceTier === target || endsThisMonth(subscription) || subscription.status !== "active") {
     shop.syncSubscription(subscription, userId);
     throw refusePlan(
       {
@@ -344,7 +358,7 @@ async function loadLivePlan(
         tier: priceTier,
         tierOverride: null,
         stripeStatus: subscription.status,
-        cancelAtPeriodEnd: subscription.cancel_at_period_end,
+        cancelAtPeriodEnd: endsThisMonth(subscription),
       },
       target,
       now,
@@ -561,6 +575,22 @@ async function stopCollection(client: PlanShopClient, subscriptionId: string): P
       throw error;
     }
   }
+  await stopUnpaidInvoices(client, subscriptionId);
+}
+
+async function stopUnpaidInvoices(client: PlanShopClient, subscriptionId: string): Promise<void> {
+  const { invoices } = client;
+  if (!invoices?.list || !invoices.update) {
+    return;
+  }
+  for (const status of ["draft", "open"] as const) {
+    const unpaid = await invoices.list({ subscription: subscriptionId, status, limit: 100 });
+    for (const invoice of unpaid.data) {
+      if (invoice.id && invoice.auto_advance !== false) {
+        await invoices.update(invoice.id, { auto_advance: false });
+      }
+    }
+  }
 }
 
 async function matchPayment(
@@ -622,6 +652,8 @@ export function createPlanShop(shop: PlanShopOptions): PlanShop {
   return {
     openCheckout: (input) => takeTurn(input.userId, () => openCheckout(shop, input)),
     confirmPlanChange: (input) => takeTurn(input.userId, () => confirmPlanChange(shop, input)),
+    readSubscription: (subscriptionId) =>
+      requirePlanApi(shop.client).subscriptions.retrieve(subscriptionId),
     stopCollection: (subscriptionId) => stopCollection(shop.client, subscriptionId),
     matchPayment: (paymentIntentId) => matchPayment(shop.client, paymentIntentId),
   };

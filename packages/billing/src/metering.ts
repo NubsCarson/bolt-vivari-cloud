@@ -76,8 +76,10 @@ import {
   capAllowance,
   effectiveTier,
   ensurePlanSchema,
+  getEarlierPayment,
   getPayment,
   getPlan,
+  getSavedPayment,
   isDeadAtStripe,
   isFullyRefunded,
   isPlanPaid,
@@ -290,6 +292,7 @@ export interface PlanNoticeInput {
   readonly periodStart: number;
   readonly periodEnd: number;
   readonly cancelAtPeriodEnd: boolean;
+  readonly isFirstNotice: boolean;
   readonly occurredAt: number;
   readonly eventId: string;
 }
@@ -796,6 +799,10 @@ function getMonthlySpendCapInTx(db: DbStore, userId: string): number | null {
   return Number(row.monthly_cap_cents);
 }
 
+function spendMonthStart(subscription: SubscriptionRecord, now: number): number {
+  return Math.max(subscription.periodStart, now - 31 * DAY_MS);
+}
+
 function getPeriodSpendCents(db: DbStore, userId: string, periodStart: number): number {
   const row = db.get<{ readonly total: number | null }>(
     `SELECT COALESCE(SUM(ABS(credits_delta)), 0) AS total
@@ -907,11 +914,16 @@ function describePlans(
   db: DbStore,
   subscription: SubscriptionRecord,
   now: number,
-): { readonly nextTier: SubscriptionTier | null; readonly secondPlanTier: SubscriptionTier | null } {
+): Pick<CreditSummary, "nextTier" | "planNotStarted" | "secondPlanTier" | "secondPlanNeedsHelp"> {
   const plans = listPlans(db, subscription.userId);
   const current = plans.find((plan) => plan.subscriptionId === subscription.stripeSubscriptionId);
   const second = plans.find((plan) => plan !== current && isPlanRunning(plan));
+  const isSeparateCustomer = Boolean(
+    second?.customerId && second.customerId !== subscription.stripeCustomerId,
+  );
   return {
+    planNotStarted: current?.stripeStatus === "incomplete",
+    secondPlanNeedsHelp: isSeparateCustomer,
     nextTier: current && effectiveTier(current, now) !== current.tier ? current.tier : null,
     secondPlanTier: second?.tier ?? null,
   };
@@ -946,10 +958,13 @@ function buildCreditSummary(
   const paidAiActive = paidEntitlementActive || walletUsable;
   const spendableCredits = paidEntitlementActive ? totalRemaining : walletUsable ? topupRemaining : 0;
   const availableCredits = Math.max(0, spendableCredits - activeHoldsCredits);
-  const { nextTier, secondPlanTier } = describePlans(ctx.db, subscription, now);
   const demoActive = userIsDemo || ctx.defaultDemoMode;
   const billingMode: BillingMode = demoActive ? "demo_sandbox" : "stripe_live";
-  const monthlySpendCents = getPeriodSpendCents(ctx.db, subscription.userId, subscription.periodStart);
+  const monthlySpendCents = getPeriodSpendCents(
+    ctx.db,
+    subscription.userId,
+    spendMonthStart(subscription, now),
+  );
   const monthlySpendCapCents = getMonthlySpendCapInTx(ctx.db, subscription.userId);
   const capAlertLevel = calculateCapAlertLevel(monthlySpendCents, monthlySpendCapCents);
   return {
@@ -967,8 +982,7 @@ function buildCreditSummary(
     cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
     paidEntitlementActive,
     paidAiActive,
-    nextTier,
-    secondPlanTier,
+    ...describePlans(ctx.db, subscription, now),
     disputeFrozen: Boolean(subscription.disputeFrozen),
     includedUsageCents: effectiveMonthlyAllowance,
     includedUsedCents: effectiveMonthlyUsed,
@@ -1487,7 +1501,7 @@ function settleHoldInTx(
   const monthlySpendCapCents = getMonthlySpendCapInTx(ctx.db, hold.userId);
   const periodSpendCents =
     monthlySpendCapCents !== null
-      ? getPeriodSpendCents(ctx.db, hold.userId, subscription.periodStart)
+      ? getPeriodSpendCents(ctx.db, hold.userId, spendMonthStart(subscription, now))
       : 0;
   const capCapacity =
     monthlySpendCapCents !== null
@@ -2278,6 +2292,8 @@ function recordPlanNoticeInTx(ctx: MeteringContext, input: PlanNoticeInput): Pla
     !hasEnded &&
     (existing.closed === "ended" ||
       input.occurredAt < existing.lastEventAt ||
+      (input.isFirstNotice && existing.lastEventAt > 0) ||
+      (input.stripeStatus === "incomplete" && planPaidThrough(ctx.db, existing) > 0) ||
       (existing.lastEventAt > 0 && input.periodStart < existing.periodStart));
   if (isStale) {
     return { handled: true, ownerNotes: [] };
@@ -2438,7 +2454,8 @@ function recordPlanPaymentInTx(ctx: MeteringContext, input: PlanPaymentInput): P
   const notes = [...refreshPlanInTx(ctx, input.userId)];
   if (payment.refundedCents > 0) {
     notes.push(
-      ...takeBackCreditsInTx(ctx, getPayment(ctx.db, input.paymentKey) ?? payment, input.eventId),
+      ...takeBackCreditsInTx(ctx, getPayment(ctx.db, input.paymentKey) ?? payment, input.eventId)
+        .ownerNotes,
     );
   }
   if (isNewPayment && subscription.disputeFrozen) {
@@ -2504,11 +2521,16 @@ function recordPlanPaymentFailedInTx(
   return { handled: true, ownerNotes: refreshPlanInTx(ctx, input.userId) };
 }
 
+interface TakenBack {
+  readonly unspentCredits: number;
+  readonly ownerNotes: readonly string[];
+}
+
 function takeBackCreditsInTx(
   ctx: MeteringContext,
   payment: PlanPaymentRecord,
   eventId: string,
-): readonly string[] {
+): TakenBack {
   const now = ctx.clock();
   const { balance, subscription } = ensureAccountInTx(ctx, payment.userId);
   const isFull = isFullyRefunded(payment);
@@ -2530,13 +2552,14 @@ function takeBackCreditsInTx(
       );
       insertTakenBackRow(ctx, payment, target, taken);
     }
-    return [];
+    return { unspentCredits: taken, ownerNotes: [] };
   }
 
   const plan = payment.subscriptionId ? getPlan(ctx.db, payment.subscriptionId) : null;
   if (!plan) {
-    return [];
+    return { unspentCredits: 0, ownerNotes: [] };
   }
+  let unspentCredits = payment.applied ? 0 : due;
   const isCurrentCredit =
     payment.applied && payment.periodStart + DAY_MS >= plan.creditPeriodStart;
   if (isCurrentCredit && due > 0) {
@@ -2554,11 +2577,12 @@ function takeBackCreditsInTx(
       savePlan(ctx.db, { ...plan, monthlyAllowance: plan.monthlyAllowance - taken });
     }
     insertTakenBackRow(ctx, payment, target, taken);
+    unspentCredits = taken;
   }
-  if (!isFull) {
-    return [];
-  }
-  return closeRefundedPlanInTx(ctx, payment, eventId);
+  return {
+    unspentCredits,
+    ownerNotes: isFull ? closeRefundedPlanInTx(ctx, payment, eventId) : [],
+  };
 }
 
 function insertTakenBackRow(
@@ -2593,26 +2617,45 @@ function closeRefundedPlanInTx(
   if (!plan || plan.closed !== null) {
     return [];
   }
-  const others = listPlanPayments(ctx.db, plan.subscriptionId).filter(
+  const kept = listPlanPayments(ctx.db, plan.subscriptionId).filter(
     (item) => item.paymentKey !== payment.paymentKey && !isFullyRefunded(item),
   );
-  if (payment.isUpgrade) {
-    const base = others.filter((item) => !item.isUpgrade).at(-1);
-    if (base?.tier && base.periodEnd >= payment.periodEnd - DAY_MS) {
-      savePlan(ctx.db, { ...plan, tierOverride: base.tier, overrideUntil: plan.periodEnd });
-    }
-    return refreshPlanInTx(ctx, payment.userId);
-  }
-  const hasLaterPayment = others.some((item) => item.periodEnd > payment.periodEnd + DAY_MS);
-  const isOlderThanAdopted = plan.paidThrough > payment.periodEnd + DAY_MS * 5;
-  if (hasLaterPayment || isOlderThanAdopted) {
+  const isLaterMonthPaid =
+    kept.some((item) => item.periodEnd > payment.periodEnd + DAY_MS) ||
+    plan.paidThrough > payment.periodEnd + 5 * DAY_MS;
+  if (isLaterMonthPaid) {
     return [];
   }
-  savePlan(ctx.db, { ...plan, closed: "refunded", stopEventId: eventId });
-  const note = `${describePlan(plan)} was refunded in full, so it ended here. Stripe is asked to stop future charges for it.`;
-  recordOwnerNote(ctx, "plan_refunded", payment.userId, note, {
+  const keptThisMonth = kept.filter((item) => item.periodEnd + DAY_MS >= payment.periodEnd);
+  const isOldMonthPaid =
+    payment.isUpgrade &&
+    plan.paidThrough + DAY_MS >= payment.periodEnd &&
+    !listPlanPayments(ctx.db, plan.subscriptionId).some((item) => !item.isUpgrade);
+  if (keptThisMonth.length === 0 && !isOldMonthPaid) {
+    savePlan(ctx.db, { ...plan, closed: "refunded", stopEventId: eventId });
+    const note = `${describePlan(plan)} was refunded in full, so it ended here. Stripe is asked to stop future charges for it.`;
+    recordOwnerNote(ctx, "plan_refunded", payment.userId, note, {
+      subscriptionId: plan.subscriptionId,
+      paymentKey: payment.paymentKey,
+    });
+    return [note, ...refreshPlanInTx(ctx, payment.userId)];
+  }
+  if (payment.isUpgrade) {
+    const base = keptThisMonth.filter((item) => !item.isUpgrade).at(-1);
+    savePlan(ctx.db, {
+      ...plan,
+      tierOverride: base?.tier ?? "pro",
+      overrideUntil: plan.periodEnd,
+    });
+  }
+  const keptCents = keptThisMonth.reduce((sum, item) => sum + item.amountCents - item.refundedCents, 0);
+  const note = payment.isUpgrade
+    ? `The change to ${describePlan(plan)} was refunded, so the customer is back on the plan before it until the month ends. Stripe still renews it at the higher price.`
+    : `One payment for ${describePlan(plan)} was refunded, but ${formatUsdCents(keptCents)} for the same month was kept, so the plan stays on. Refund that too if the plan should end.`;
+  recordOwnerNote(ctx, "plan_partly_refunded", payment.userId, note, {
     subscriptionId: plan.subscriptionId,
     paymentKey: payment.paymentKey,
+    keptCents,
   });
   return [note, ...refreshPlanInTx(ctx, payment.userId)];
 }
@@ -2634,38 +2677,23 @@ function applyRefundClawbackInTx(
   );
   const payment = findRefundedPayment(ctx, input);
   const ownerNotes: string[] = [];
-
-  if (deltaRefundCents > 0) {
-    const customerShare = Math.min(
-      payment ? netShareOfRefund(payment, deltaRefundCents) : deltaRefundCents,
-      Math.max(0, readCustomerOwnRoomCents(ctx.db, input.userId, now)),
-    );
-    for (const [userId, cents, suffix] of [
-      [input.userId, customerShare, ""],
-      [null, deltaRefundCents - customerShare, ":owner_cost"],
-    ] as const) {
-      if (cents > 0) {
-        insertProjectSpendEntry(ctx.db, {
-          entryType: "refund_clawback",
-          amountCents: -cents,
-          userId,
-          stripeObjectId: input.chargeId,
-          idempotencyKey: `stripe:refund_pool:${input.chargeId}:${String(cumulative)}${suffix}`,
-          createdAt: now,
-        });
-      }
-    }
-  }
+  let unspentNetCents = 0;
 
   if (payment && (deltaRefundCents > 0 || input.isFullRefund)) {
     const refundedCents = input.isFullRefund
       ? Math.max(payment.amountCents, payment.refundedCents + deltaRefundCents)
       : payment.refundedCents + deltaRefundCents;
-    ownerNotes.push(
-      ...takeBackCreditsInTx(ctx, savePayment(ctx.db, { ...payment, refundedCents }), eventId),
+    const taken = takeBackCreditsInTx(
+      ctx,
+      savePayment(ctx.db, { ...payment, refundedCents }),
+      eventId,
+    );
+    ownerNotes.push(...taken.ownerNotes);
+    unspentNetCents = Math.round(
+      (payment.netCents * taken.unspentCredits) / Math.max(1, payment.credits),
     );
   } else if (!payment && deltaRefundCents > 0 && input.kind === "topup") {
-    takeFromWalletInTx(
+    unspentNetCents = takeFromWalletInTx(
       ctx,
       input.userId,
       deltaRefundCents,
@@ -2673,6 +2701,9 @@ function applyRefundClawbackInTx(
     );
   } else if (!payment && deltaRefundCents > 0) {
     ownerNotes.push(noteUnmatchedRefund(ctx, input.userId, input.chargeId, deltaRefundCents));
+  }
+  if (deltaRefundCents > 0) {
+    recordRefundedMoneyInTx(ctx, input, { cumulative, deltaRefundCents, unspentNetCents });
   }
 
   const after = ensureAccountInTx(ctx, input.userId);
@@ -2690,18 +2721,47 @@ function applyRefundClawbackInTx(
   };
 }
 
-function netShareOfRefund(payment: PlanPaymentRecord, cents: number): number {
-  const share = (refunded: number): number =>
-    Math.round((payment.netCents * Math.min(refunded, payment.amountCents)) / payment.amountCents);
-  return payment.amountCents > 0
-    ? share(payment.refundedCents + cents) - share(payment.refundedCents)
-    : cents;
+function recordRefundedMoneyInTx(
+  ctx: MeteringContext,
+  input: Pick<ApplyRefundClawbackInput, "userId" | "chargeId">,
+  refund: {
+    readonly cumulative: number;
+    readonly deltaRefundCents: number;
+    readonly unspentNetCents: number;
+  },
+): void {
+  const now = ctx.clock();
+  const customerCents = Math.min(
+    refund.deltaRefundCents,
+    refund.unspentNetCents,
+    Math.max(0, readCustomerOwnRoomCents(ctx.db, input.userId, now)),
+  );
+  const key = `stripe:refund_pool:${input.chargeId}:${String(refund.cumulative)}`;
+  const parts = [
+    { userId: input.userId, cents: customerCents, idempotencyKey: `${key}:customer` },
+    {
+      userId: null,
+      cents: refund.deltaRefundCents - customerCents,
+      idempotencyKey: `${key}:owner_cost`,
+    },
+  ];
+  for (const part of parts.filter((item) => item.cents > 0)) {
+    insertProjectSpendEntry(ctx.db, {
+      entryType: "refund_clawback",
+      amountCents: -part.cents,
+      userId: part.userId,
+      stripeObjectId: input.chargeId,
+      idempotencyKey: part.idempotencyKey,
+      createdAt: now,
+    });
+  }
 }
 
 function findRefundedPayment(
   ctx: MeteringContext,
   input: {
     readonly userId: string;
+    readonly chargeId?: string | null;
     readonly paymentKey?: string | null;
     readonly subscriptionId?: string | null;
     readonly kind?: "plan" | "topup" | null;
@@ -2712,7 +2772,9 @@ function findRefundedPayment(
     const onlyPlan = input.kind === "plan" && openPlans.length === 1 ? openPlans[0] : undefined;
     return onlyPlan ? (listPlanPayments(ctx.db, onlyPlan.subscriptionId).at(-1) ?? null) : null;
   }
-  const known = getPayment(ctx.db, input.paymentKey);
+  const known =
+    getSavedPayment(ctx.db, input.paymentKey) ??
+    getEarlierPayment(ctx.db, input.paymentKey, input.chargeId ?? null);
   if (known) {
     return { ...known, subscriptionId: known.subscriptionId ?? input.subscriptionId ?? null };
   }
@@ -2742,11 +2804,11 @@ function takeFromWalletInTx(
   userId: string,
   cents: number,
   ledgerKey: string,
-): void {
+): number {
   const { balance } = ensureAccountInTx(ctx, userId);
   const taken = Math.min(cents, Math.max(0, balance.topupRemaining));
   if (taken <= 0) {
-    return;
+    return 0;
   }
   ctx.db.run(
     `UPDATE credit_balances SET topup_remaining = topup_remaining - ?, updated_at = ? WHERE user_id = ?`,
@@ -2764,6 +2826,7 @@ function takeFromWalletInTx(
     idempotencyKey: ledgerKey,
     createdAt: ctx.clock(),
   });
+  return taken;
 }
 
 function noteUnmatchedRefund(

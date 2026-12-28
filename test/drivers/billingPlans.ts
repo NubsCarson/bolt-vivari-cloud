@@ -21,7 +21,7 @@ interface PretendPlan {
   paused: boolean;
   periodStart: number;
   openInvoice: string | null;
-  lastCharge: { readonly paymentIntentId: string; readonly cents: number };
+  monthCharges: { readonly paymentIntentId: string; readonly cents: number }[];
 }
 
 interface Account {
@@ -160,9 +160,7 @@ async function sendPaidInvoice(
 ): Promise<void> {
   account.sequence += 1;
   const charge = { paymentIntentId: `pi_${String(account.sequence)}`, cents };
-  if (reason !== "subscription_update") {
-    plan.lastCharge = charge;
-  }
+  plan.monthCharges = reason === "subscription_update" ? [...plan.monthCharges, charge] : [charge];
   await send(account, "invoice.paid", {
     id: `in_${String(account.sequence)}`,
     object: "invoice",
@@ -195,7 +193,7 @@ async function startPlan(account: Account, key: string, tier: Tier): Promise<voi
     paused: false,
     periodStart: CLOCK,
     openInvoice: null,
-    lastCharge: { paymentIntentId: "", cents: 0 },
+    monthCharges: [],
   };
   account.plans.push(plan);
   await send(account, "customer.subscription.created", subscriptionObject(plan));
@@ -287,15 +285,17 @@ async function closePlan(account: Account, plan: PretendPlan, type: Event["type"
   if (plan.openInvoice) {
     return false;
   }
-  await send(account, "charge.refunded", {
-    id: `ch_${plan.lastCharge.paymentIntentId}`,
-    customer: "cus_model",
-    payment_intent: plan.lastCharge.paymentIntentId,
-    amount: plan.lastCharge.cents,
-    amount_refunded: plan.lastCharge.cents,
-    refunded: true,
-    metadata: {},
-  });
+  for (const charge of plan.monthCharges) {
+    await send(account, "charge.refunded", {
+      id: `ch_${charge.paymentIntentId}`,
+      customer: "cus_model",
+      payment_intent: charge.paymentIntentId,
+      amount: charge.cents,
+      amount_refunded: charge.cents,
+      refunded: true,
+      metadata: {},
+    });
+  }
   return true;
 }
 
@@ -317,7 +317,7 @@ async function moveDispute(account: Account, type: Event["type"]): Promise<boole
       id: account.dispute,
       customer: "cus_model",
       charge: "ch_disputed",
-      payment_intent: plan.lastCharge.paymentIntentId,
+      payment_intent: plan.monthCharges[0]?.paymentIntentId,
       amount: 2000,
       status:
         type === "openDispute" ? "needs_response" : type === "winDispute" ? "won" : "lost",

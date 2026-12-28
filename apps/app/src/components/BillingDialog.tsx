@@ -444,7 +444,7 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
   const billing = snapshot.billing;
   const summary = billing?.summary ?? snapshot.auth.billing;
   const quotaBlocked = snapshot.quotaBlocked;
-  const currentTier = summary?.tier ?? "free";
+  const currentTier = summary && !summary.planNotStarted ? summary.tier : "free";
   const paidActive = isPaidEntitlementActive(summary);
   const hybridFree = isHybridFreeModeAvailable(snapshot);
   const freeStarter = getFreeStarterStatus(snapshot);

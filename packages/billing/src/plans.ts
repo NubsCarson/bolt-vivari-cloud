@@ -316,11 +316,39 @@ export function savePlan(db: DbStore, plan: PlanRecord): PlanRecord {
   return plan;
 }
 
-export function getPayment(db: DbStore, paymentKey: string): PlanPaymentRecord | null {
+export function getSavedPayment(db: DbStore, paymentKey: string): PlanPaymentRecord | null {
   const row = db.get<PaymentRow>(`SELECT * FROM billing_payments WHERE payment_key = ?`, [
     paymentKey,
   ]);
-  return row ? mapPaymentRow(row) : readEarlierPayment(db, paymentKey);
+  return row ? mapPaymentRow(row) : null;
+}
+
+export function getPayment(db: DbStore, paymentKey: string): PlanPaymentRecord | null {
+  return getSavedPayment(db, paymentKey) ?? readEarlierPayment(db, paymentKey);
+}
+
+export function getEarlierPayment(
+  db: DbStore,
+  paymentKey: string,
+  chargeId: string | null,
+): PlanPaymentRecord | null {
+  const earlier = readEarlierPayment(db, paymentKey);
+  if (!earlier || !chargeId) {
+    return earlier;
+  }
+  const refunded = db.get<{ readonly cents: number | null; readonly credits: number | null }>(
+    `SELECT
+       (SELECT SUM(ABS(amount_cents)) FROM project_spend_ledger
+        WHERE entry_type = 'refund_clawback' AND stripe_object_id = ?) AS cents,
+       (SELECT SUM(ABS(credits_delta)) FROM credit_ledger
+        WHERE entry_type = 'refund' AND idempotency_key LIKE 'stripe:refund:' || ? || ':%') AS credits`,
+    [chargeId, chargeId],
+  );
+  return {
+    ...earlier,
+    refundedCents: Number(refunded?.cents ?? 0),
+    creditsTaken: Math.min(earlier.credits, Number(refunded?.credits ?? 0)),
+  };
 }
 
 function readEarlierPayment(db: DbStore, paymentKey: string): PlanPaymentRecord | null {
@@ -435,9 +463,14 @@ export function isFullyRefunded(payment: PlanPaymentRecord): boolean {
 
 export function planPaidThrough(db: DbStore, plan: PlanRecord): number {
   const row = db.get<{ readonly paid_through: number | null }>(
-    `SELECT MAX(period_end) AS paid_through FROM billing_payments
-     WHERE subscription_id = ? AND kind = 'plan' AND is_upgrade = 0
-       AND credits > 0 AND refunded_cents < amount_cents`,
+    `SELECT MAX(p.period_end) AS paid_through FROM billing_payments p
+     WHERE p.subscription_id = ? AND p.kind = 'plan'
+       AND p.credits > 0 AND p.refunded_cents < p.amount_cents
+       AND (p.is_upgrade = 0 OR EXISTS (
+         SELECT 1 FROM billing_payments b
+         WHERE b.subscription_id = p.subscription_id AND b.kind = 'plan' AND b.is_upgrade = 0
+           AND b.credits > 0 AND b.period_end >= p.period_end - ${String(DAY_MS)}
+       ))`,
     [plan.subscriptionId],
   );
   return Math.max(plan.paidThrough, Number(row?.paid_through ?? 0));

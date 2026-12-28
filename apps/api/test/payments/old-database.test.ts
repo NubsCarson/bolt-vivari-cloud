@@ -126,6 +126,41 @@ describe("a database from before this change", () => {
     expect((await ben.account()).summary).toMatchObject({ tier: "scale", monthlyRemaining: 5604 });
   });
 
+  test("a top-up that was partly refunded before the update gives back only the rest", async () => {
+    const cleo = await shop.signIn("cleo");
+    const [, topUp] = await chargesOf(cleo);
+    if (!topUp) {
+      throw new Error("Cleo bought a top-up");
+    }
+    const { userId } = (await cleo.account()).subscription;
+    topUp.refundedCents = 1000;
+    shop.app.db.run(
+      `INSERT INTO project_spend_ledger (id, entry_type, amount_cents, user_id, stripe_object_id, idempotency_key, created_at)
+       VALUES ('psl_part', 'refund_clawback', -1000, ?, ?, ?, ?)`,
+      [userId, topUp.id, `stripe:refund_pool:${topUp.id}:1000`, OPENED_AT - DAY],
+    );
+    shop.app.db.run(
+      `INSERT INTO credit_ledger (id, user_id, entry_type, credits_delta, bucket, idempotency_key, created_at)
+       VALUES ('led_part', ?, 'refund', -1000, 'topup', ?, ?)`,
+      [userId, `stripe:refund:${topUp.id}:1000`, OPENED_AT - DAY],
+    );
+    shop.app.db.run(`UPDATE credit_balances SET topup_remaining = 1335 + 700 WHERE user_id = ?`, [userId]);
+    await shop.stripe.sendAll(shop.stripe.refund(topUp.id, 1500));
+    expect((await cleo.account()).summary.walletBalanceCents).toBe(700);
+  });
+
+  test("a refunded upgrade of an old Pro plan goes back to Pro", async () => {
+    const ana = await shop.signIn("ana");
+    await ana.changePlan("scale");
+    const upgrade = [...shop.stripe.charges.values()].at(-1);
+    await shop.stripe.sendAll(shop.stripe.refund(upgrade?.id ?? "", upgrade?.cents ?? 0));
+    expect((await ana.account()).summary).toMatchObject({
+      tier: "pro",
+      paidEntitlementActive: true,
+      monthlyRemaining: 1846,
+    });
+  });
+
   test("an account locked before the update is no longer charged after Stripe's next notice", async () => {
     vi.setSystemTime(OPENED_AT + 30 * DAY);
     const eve = await shop.signIn("eve");

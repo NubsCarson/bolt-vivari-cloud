@@ -517,12 +517,18 @@ function readFundingByCustomer(db: DbStore, now: number): ReadonlyMap<string | n
   }>(
     `SELECT user_id, SUM(received) AS received, SUM(returned) AS returned, SUM(priced) AS priced
      FROM (
-       SELECT user_id,
-              CASE WHEN entry_type = 'net_inflow' THEN amount_cents ELSE 0 END AS received,
-              CASE WHEN entry_type IN ('refund_clawback', 'dispute_debit', 'dispute_reinstated')
-                   THEN amount_cents ELSE 0 END AS returned,
-              CASE WHEN entry_type = 'platform_usage' THEN ABS(amount_cents) ELSE 0 END AS priced
-       FROM project_spend_ledger
+       SELECT p.user_id,
+              CASE WHEN p.entry_type = 'net_inflow' THEN p.amount_cents ELSE 0 END AS received,
+              CASE WHEN p.entry_type = 'refund_clawback' AND p.idempotency_key NOT LIKE '%:customer'
+                   THEN -MIN(ABS(p.amount_cents), COALESCE((
+                     SELECT ABS(l.credits_delta) FROM credit_ledger l
+                     WHERE l.idempotency_key =
+                       REPLACE(p.idempotency_key, 'stripe:refund_pool:', 'stripe:refund:')
+                   ), 0))
+                   WHEN p.entry_type IN ('refund_clawback', 'dispute_debit', 'dispute_reinstated')
+                   THEN p.amount_cents ELSE 0 END AS returned,
+              CASE WHEN p.entry_type = 'platform_usage' THEN ABS(p.amount_cents) ELSE 0 END AS priced
+       FROM project_spend_ledger p
        UNION ALL
        SELECT h.user_id, 0, 0,
               CASE WHEN h.settled_at IS NULL AND (h.expires_at > ? OR h.dispatched_at IS NOT NULL)

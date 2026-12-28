@@ -29,6 +29,7 @@ import {
 } from "./metering.ts";
 import {
   createPlanShop,
+  endsThisMonth,
   resolveTierFromPriceId,
   type ConfirmPlanChangeInput,
   type PlanShop,
@@ -1015,6 +1016,7 @@ function handleSubscriptionEvent(event: Stripe.Event, ctx: WebhookDispatchContex
     eventId: event.id,
     occurredAt: readEventTime(event, ctx.clock()),
     hasEnded: event.type === "customer.subscription.deleted",
+    isFirstNotice: event.type === "customer.subscription.created",
   });
   return { ...outcome, userId };
 }
@@ -1027,6 +1029,7 @@ function applySubscriptionSnapshot(
     readonly eventId: string;
     readonly occurredAt: number;
     readonly hasEnded: boolean;
+    readonly isFirstNotice: boolean;
   },
 ): PlanChangeOutcome {
   const item = subscription.items?.data?.[0];
@@ -1039,7 +1042,8 @@ function applySubscriptionSnapshot(
     stripeStatus: notice.hasEnded ? "canceled" : subscription.status,
     seatCount: item?.quantity ?? 1,
     ...extractSubscriptionPeriodMs(subscription, ctx.clock()),
-    cancelAtPeriodEnd: subscription.cancel_at_period_end === true,
+    cancelAtPeriodEnd: endsThisMonth(subscription),
+    isFirstNotice: notice.isFirstNotice,
     occurredAt: notice.occurredAt,
     eventId: notice.eventId,
   });
@@ -1315,6 +1319,30 @@ async function stopPendingCollections(
   return notes;
 }
 
+async function askAboutSameSecond(
+  event: Stripe.Event,
+  ctx: WebhookDispatchContext,
+  planShop: PlanShop | null,
+): Promise<Stripe.Event> {
+  if (event.type !== "customer.subscription.updated" || !planShop) {
+    return event;
+  }
+  const known = getPlan(ctx.db, event.data.object.id);
+  if (!known || known.lastEventAt !== readEventTime(event, ctx.clock())) {
+    return event;
+  }
+  try {
+    const object = await planShop.readSubscription(event.data.object.id);
+    return { ...event, data: { ...event.data, object } };
+  } catch {
+    throw new BillingError(
+      "STRIPE_UPSTREAM_ERROR",
+      "Stripe did not say how this plan stands now. It is tried again when Stripe repeats this notice.",
+      503,
+    );
+  }
+}
+
 async function matchPayment(
   event: Stripe.Event,
   ctx: WebhookDispatchContext,
@@ -1374,6 +1402,7 @@ export function createBillingService(
             eventId: `sync:${subscription.id}`,
             occurredAt: getPlan(db, subscription.id)?.lastEventAt ?? 0,
             hasEnded: false,
+            isFirstNotice: false,
           });
         },
       })
@@ -1531,7 +1560,7 @@ export function createBillingService(
             stripeApiKey: trimmedApiKey,
             fetchImpl: config.fetchImpl ?? fetch,
           })
-        : verifiedEvent;
+        : await askAboutSameSecond(verifiedEvent, dispatchCtx, planShop);
     const matched = await matchPayment(event, dispatchCtx, planShop);
 
     const result = db.transaction((): StripeWebhookResult => {

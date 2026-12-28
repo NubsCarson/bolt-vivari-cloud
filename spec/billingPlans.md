@@ -18,10 +18,11 @@ Moving to Scale charges the rest of the month today, after the amount was
 shown, and gives the same amount as credit. Moving to Pro charges nothing
 today. Scale stays until the paid month ends.
 
-A refund takes back the credit of the refunded payment and nothing else. A
-full refund ends that plan. After a full refund or a lost dispute the app asks
-Stripe to pause future charges for that plan. The request is repeated until
-Stripe confirms it, and the owner can undo it in Stripe.
+A refund takes back the credit of the refunded payment and nothing else. The
+plan ends when everything paid for its month was refunded. After that or after
+a lost dispute the app asks Stripe to pause future charges for that plan and to
+stop collecting its unpaid invoices. The request is repeated until Stripe
+confirms it, and the owner can undo it in Stripe.
 
 ### A customer has at most two plans on record and uses the better paid one
 

@@ -233,7 +233,9 @@ export interface CreditSummary {
   readonly paidEntitlementActive?: boolean;
   readonly paidAiActive?: boolean;
   readonly nextTier?: SubscriptionTier | null;
+  readonly planNotStarted?: boolean;
   readonly secondPlanTier?: SubscriptionTier | null;
+  readonly secondPlanNeedsHelp?: boolean;
   readonly disputeFrozen?: boolean;
   readonly freeStarter?: FreeStarterStatus;
   readonly includedUsageCents?: number;

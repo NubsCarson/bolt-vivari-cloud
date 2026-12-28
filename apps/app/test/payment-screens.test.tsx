@@ -127,7 +127,17 @@ function answerFor(path: string, billing: BillingSummaryResponse): unknown {
   return null;
 }
 
+async function closeApp(): Promise<void> {
+  const current = mounted;
+  mounted = null;
+  if (current) {
+    await act(() => Promise.resolve(current.root.unmount()));
+    current.container.remove();
+  }
+}
+
 async function showApp(path: string, billing: BillingSummaryResponse, plans: boolean): Promise<string> {
+  await closeApp();
   window.history.replaceState({}, "", path);
   const answer = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = new URL(input instanceof Request ? input.url : String(input), "http://127.0.0.1");
@@ -181,12 +191,7 @@ beforeAll(() => {
 
 afterEach(async () => {
   sentToApi = [];
-  const current = mounted;
-  mounted = null;
-  if (current) {
-    await act(() => Promise.resolve(current.root.unmount()));
-    current.container.remove();
-  }
+  await closeApp();
   window.history.replaceState({}, "", "/");
 });
 
@@ -278,6 +283,15 @@ describe("what a paying customer reads on the real screens", () => {
     expect(text).not.toContain("Get Pro");
   });
 
+  it("26b a first payment that was declined can be tried again", async () => {
+    const declined = billingFor({ status: "past_due", paidEntitlementActive: false, planNotStarted: true });
+    const text = await showApp("/", declined, true);
+    expect(text).toContain("Your payment did not go through");
+    expect(text).toContain("You were not charged");
+    expect(findButton("Get Pro").disabled).toBe(false);
+    expect(findButton("Get Scale").disabled).toBe(false);
+  });
+
   it("27 a plan that will end shows its last day", async () => {
     const text = await showApp("/", billingFor({ cancelAtPeriodEnd: true }), true);
     expect(text).toContain("Your Pro plan ends on 5 February 2027");
@@ -296,6 +310,9 @@ describe("what a paying customer reads on the real screens", () => {
     const text = await showApp("/", billingFor({ tier: "scale", secondPlanTier: "pro" }), true);
     expect(text).toContain("You pay for two plans");
     expect(text).toContain("Pro, at US$20.00 a month");
+    expect(text).toContain("Cancel the one you do not need.");
+    const apart = billingFor({ tier: "scale", secondPlanTier: "pro", secondPlanNeedsHelp: true });
+    expect(await showApp("/", apart, true)).toContain("Write to us and we end it for you.");
   });
 
   it("28 a frozen account says why and offers nothing for sale", async () => {

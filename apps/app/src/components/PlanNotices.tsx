@@ -109,6 +109,15 @@ function describePlanState(snapshot: PlatformSnapshot): {
       actionLabel: "Write to us",
     };
   }
+  if (summary.planNotStarted) {
+    return {
+      variant: "warn",
+      title: "Your payment did not go through",
+      text: "You were not charged and no plan was started. You can try again below, with another card if you like.",
+      action: null,
+      actionLabel: "",
+    };
+  }
   if (summary.tier !== "free" && summary.status === "past_due") {
     return {
       variant: "warn",
@@ -124,9 +133,9 @@ function describePlanState(snapshot: PlatformSnapshot): {
     return {
       variant: "warn",
       title: "You pay for two plans",
-      text: `You use ${name}. You also pay for a second plan, ${planName(summary.secondPlanTier)}, at ${monthlyPrice(summary.secondPlanTier)}. Cancel the one you do not need.`,
-      action: "portal",
-      actionLabel: "Manage billing",
+      text: `You use ${name}. You also pay for a second plan, ${planName(summary.secondPlanTier)}, at ${monthlyPrice(summary.secondPlanTier)}. ${summary.secondPlanNeedsHelp ? "Write to us and we end it for you." : "Cancel the one you do not need."}`,
+      action: summary.secondPlanNeedsHelp ? "write" : "portal",
+      actionLabel: summary.secondPlanNeedsHelp ? "Write to us" : "Manage billing",
     };
   }
   if (summary.tier !== "free" && summary.cancelAtPeriodEnd) {
