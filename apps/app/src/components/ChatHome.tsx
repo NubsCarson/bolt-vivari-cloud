@@ -32,6 +32,7 @@ import {
   hasOpenRouterKey,
   isFreeOpenRouterAccount,
   isHybridFreeModeAvailable,
+  isPersonalContextAvailable,
   isRealFreeTierAccount,
   isUsingFreeStarterLane,
 } from "../state/types.ts";
@@ -829,7 +830,7 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
           />
         )}
 
-        {auth.authenticated && !freeByok && !context.connected && (
+        {auth.authenticated && !freeByok && !context.connected && isPersonalContextAvailable(snapshot) && (
           <section className="mx-auto flex w-full max-w-2xl flex-wrap items-center justify-between gap-3 border-t border-border/70 pt-4 text-xs text-muted-foreground">
             <span>
               Connect read-only Gmail &amp; Calendar for tailored ideas — raw emails are never stored.

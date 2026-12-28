@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import { Button, Input, Kbd, Popover, Separator } from "@repo/ui";
 import type { PlatformSnapshot, PlatformStore, ThemePreference } from "../state/platform-store.ts";
-import { isRealFreeTierAccount } from "../state/types.ts";
+import { isPersonalContextAvailable, isRealFreeTierAccount } from "../state/types.ts";
 import { VersionHistoryPopover } from "./VersionHistoryPopover.tsx";
 
 export interface TopBarProps {
@@ -165,17 +165,19 @@ function AccountMenu({ snapshot, store }: TopBarProps) {
               {balanceLabel}
             </span>
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              close();
-              store.openModal("privacy");
-            }}
-            className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-accent"
-          >
-            <ShieldCheck className="size-3.5 text-muted-foreground" aria-hidden="true" />
-            <span>Context &amp; Privacy</span>
-          </button>
+          {isPersonalContextAvailable(snapshot) && (
+            <button
+              type="button"
+              onClick={() => {
+                close();
+                store.openModal("privacy");
+              }}
+              className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-accent"
+            >
+              <ShieldCheck className="size-3.5 text-muted-foreground" aria-hidden="true" />
+              <span>Context &amp; Privacy</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {

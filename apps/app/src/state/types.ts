@@ -161,6 +161,15 @@ export function isFreeOpenRouterAccount({ auth, health }: Pick<PlatformSnapshot,
     (auth.billing?.tier ?? "free") === "free";
 }
 
+// spec/contextConsent.md, "Story: Protect personal email and calendar context with explicit consent"
+export function isPersonalContextAvailable({
+  auth,
+  context,
+  health,
+}: Pick<PlatformSnapshot, "auth" | "context" | "health">): boolean {
+  return auth.isDemo || context.profile !== null || health?.providers?.googleContext === true;
+}
+
 export function hasOpenRouterKey({ byok }: Pick<PlatformSnapshot, "byok">): boolean {
   return byok.providers.some((entry) => entry.provider === "openrouter" && entry.connected);
 }

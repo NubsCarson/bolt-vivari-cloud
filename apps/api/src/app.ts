@@ -364,6 +364,7 @@ export interface ApiHealthStatus {
     readonly openai: boolean;
     readonly gemini: boolean;
     readonly googleOAuth: boolean;
+    readonly googleContext: boolean;
     readonly stripeLive: boolean;
   };
 }
@@ -486,6 +487,7 @@ export function computeApiHealthStatus(env: ApiEnvMap): ApiHealthStatus {
       openai: Boolean(gatewayConfig.openaiApiKey),
       gemini: Boolean(gatewayConfig.geminiApiKey),
       googleOAuth: googleOAuthConfigured,
+      googleContext: googleOAuthConfigured && resolveStrictOptInFlag(env.GOOGLE_CONTEXT_ENABLED),
       stripeLive,
     },
   };
@@ -948,6 +950,7 @@ function buildApiAuthRoutes(params: {
   readonly cipher: FieldCipher;
   readonly billingService: BillingService;
   readonly googleOAuth: GoogleOAuthConfig | null;
+  readonly googleContextEnabled: boolean;
   readonly allowDemoMode: boolean;
   readonly resolveTier: (userId: string) => SubscriptionTier;
   readonly getFreeStarterStatus: (userId: string) => FreeStarterStatus;
@@ -959,6 +962,7 @@ function buildApiAuthRoutes(params: {
     cipher,
     billingService,
     googleOAuth,
+    googleContextEnabled,
     allowDemoMode,
     resolveTier,
     getFreeStarterStatus,
@@ -969,6 +973,7 @@ function buildApiAuthRoutes(params: {
     repos,
     cipher,
     googleOAuth,
+    googleContextEnabled,
     allowDemoMode,
     hasLiveStripe: billingService.isStripeLiveConfigured(),
     getFreeStarterStatus,
@@ -1198,6 +1203,7 @@ function resolveApiRuntimeSettings(env: ApiEnvMap, fetchImpl?: typeof fetch) {
       MAX_GLOBAL_CONCURRENT_STREAMS,
     byokEnabled: resolveStrictOptInFlag(env.ALLOW_BYOK_INFERENCE),
     managedProvisioningEnabled: resolveStrictOptInFlag(env.MANAGED_PROVISIONING_ENABLED),
+    googleContextEnabled: resolveStrictOptInFlag(env.GOOGLE_CONTEXT_ENABLED),
     stripeConfig: resolveStripeConfigFromEnv(env),
   };
 }
@@ -1224,6 +1230,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
     maxGlobalConcurrentStreams,
     byokEnabled,
     managedProvisioningEnabled,
+    googleContextEnabled,
     stripeConfig,
   } = resolveApiRuntimeSettings(env, fetchImpl);
   const billingService = createBillingService(db, {
@@ -1256,6 +1263,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
     cipher,
     billingService,
     googleOAuth,
+    googleContextEnabled,
     allowDemoMode,
     resolveTier,
     getFreeStarterStatus,
@@ -1402,6 +1410,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
         openai: Boolean(gatewayConfig.openaiApiKey),
         gemini: Boolean(gatewayConfig.geminiApiKey),
         googleOAuth: Boolean(googleOAuth),
+        googleContext: Boolean(googleOAuth) && googleContextEnabled,
         stripeLive,
       },
     };

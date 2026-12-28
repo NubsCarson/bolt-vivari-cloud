@@ -56,6 +56,7 @@ Use `.env.example` as the authoritative template (`chmod 0600 .env`, gitignored)
 | `GLOBAL_AI_KILL_SWITCH` | **`false`** (set `true` for emergency halt) | Immediately halts all platform-funded hosted AI and free starter turns (`503`). |
 | `MANAGED_PROVISIONING_ENABLED` | **`false`** (strict opt-in) | Keeps VibeCloud/Eliza platform-managed backend provisioning closed (`403 FEATURE_DISABLED_PENDING_APPROVAL`). |
 | `ALLOW_BYOK_INFERENCE` | **`false`** (strict opt-in) | Keeps multi-provider paid BYOK disabled (`403 BYOK_DISABLED`) unless intentionally enabled for Scale tier. |
+| `GOOGLE_CONTEXT_ENABLED` | **`false`** (strict opt-in) | Hides "Connect Gmail & Calendar" and refuses the request (`403 GOOGLE_CONTEXT_DISABLED`) until Google approves the `gmail.readonly` and `calendar.readonly` scopes. |
 | `FREE_OPENROUTER_BYOK` | Active when `ALLOW_DEMO_MODE=false` + `MASTER_ENCRYPTION_KEY` set | Set `false` to explicitly disable user-supplied `openrouter/free` BYOK. |
 | `FREE_PLATFORM_STARTER_ENABLED` | Active when `OPENROUTER_API_KEY` set | Set `false` to pause `$0` `openrouter/free` starter turns without impacting paid users. |
 | `FREE_PLATFORM_STARTER_TURNS_PER_USER` / `FREE_PLATFORM_STARTER_DAILY_CAP` | `3` / `800` | Per-user and global daily caps on `$0` starter turns. |

@@ -13,7 +13,7 @@ Generate an app from a prompt, preview it live in your browser, and export the w
 
 - **Instant In-Browser Vivari Studio**: Full-stack Vite and Next.js App Router apps boot, hot-reload, and run inside an isolated browser sandbox (`COOP`/`COEP` + preview bridge) with CodeMirror 6, xterm.js console, responsive Desktop/Tablet/Mobile preview viewports, ZIP export, and bounded 3-attempt auto-repair with 1-click **Fix with AI**.
 - **`v0.app` & `bolt.new` UX Parity in Monochrome Craft**: Built on an obsidian (`#060606`) / paper (`#fafafa`) design system (`Inter` + `Fira Code`) featuring a **`⌘K` Command Palette**, **1-click Enhance Prompt**, **Image/Screenshot-to-App** attachments, numbered **Version History** (`v1`, `v2`, ...) with inline file diffs and 1-click Restore, and a Workspace **Env Vars** drawer synced live to `.env.local`.
-- **Google sign-in and optional context**. Connect read-only Gmail and Calendar access for personalized build suggestions. Revoke access and purge saved context in settings.
+- **Google sign-in**. Read-only Gmail and Calendar suggestions are built but stay hidden until `GOOGLE_CONTEXT_ENABLED=true`, because Google must approve those scopes first.
 - **Hosted AI**. An active **Pro ($20/mo)** or **Scale ($60/mo)** subscription unlocks platform-funded inference. Stripe provides Checkout, billing management, and **$10 / $25 / $100** top-ups. The usage page shows charges and lets you set a monthly spending cap.
 - **Free browser studio**. Bring your own OpenRouter key in **Models & BYOK** to build with `openrouter/free`. OpenRouter rate limits apply. The browser runs the preview, and you can export the workspace.
 - **Managed provisioning**. VibeCloud backend provisioning is disabled on the public deployment. The repository includes VibeCloud, Supabase, and Vercel adapters.
@@ -74,7 +74,7 @@ Copy `.env.example` to `.env` (auto-loaded via Node 26 `process.loadEnvFile` on 
 
 1. **Encryption**: Set a 32+ character `MASTER_ENCRYPTION_KEY` for AES-256-GCM + HKDF encryption of OAuth, BYOK, and cloud tokens.
 2. **Hosted Cloud Models**: `OPENROUTER_API_KEY` (recommended primary router) and/or `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`.
-3. **Google SSO & Opt-In Context**: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`.
+3. **Google SSO & Opt-In Context**: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`. Set `GOOGLE_CONTEXT_ENABLED=true` only after Google approves the Gmail and Calendar scopes.
 4. **Stripe Billing (Unified Dollars-Only)**: Set `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`, then bootstrap all 5 products & prices automatically:
    ```bash
    pnpm cli setup-stripe          # Idempotently creates Pro $20, Scale $60, and $10/$25/$100 top-ups in Stripe & updates .env

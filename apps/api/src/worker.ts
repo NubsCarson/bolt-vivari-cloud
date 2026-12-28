@@ -70,6 +70,7 @@ export interface BoltCloudWorkerEnv {
   readonly GOOGLE_CLIENT_ID?: string;
   readonly GOOGLE_CLIENT_SECRET?: string;
   readonly GOOGLE_REDIRECT_URI?: string;
+  readonly GOOGLE_CONTEXT_ENABLED?: string;
   readonly OPENROUTER_API_KEY?: string;
   readonly ANTHROPIC_API_KEY?: string;
   readonly OPENAI_API_KEY?: string;

@@ -3,7 +3,7 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, test } from "vitest";
 import { createNodeSqliteDbStore } from "@repo/db";
 import { createEmulatorControlClient, type RunningEmulator } from "vibestack/emulate";
-import { createApiApp } from "../src/app.ts";
+import { computeApiHealthStatus, createApiApp } from "../src/app.ts";
 import {
   buildGoogleAuthUrl,
   generatePkcePair,
@@ -229,6 +229,65 @@ describe("Google Sign-In E2E via vibestack/emulate", () => {
       expect(userInfoAfterRevoke.status).toBe(401);
     } finally {
       db.close();
+      await google.stop();
+    }
+  });
+
+  // spec/contextConsent.md, "Story: Protect personal email and calendar context with explicit consent"
+  test("asks Google for Gmail and Calendar only after GOOGLE_CONTEXT_ENABLED is turned on", async () => {
+    const { startGoogleEmulator } = await loadGoogleEmulator();
+    const google = await startGoogleEmulator();
+    const connectWith = async (flag?: string) => {
+      const db = createNodeSqliteDbStore(":memory:");
+      try {
+        const env = {
+          APP_BASE_URL: "http://127.0.0.1:4325",
+          MASTER_ENCRYPTION_KEY: "test-master-encryption-key-32-chars",
+          GOOGLE_CLIENT_ID: "vibecel-emu-client",
+          GOOGLE_CLIENT_SECRET: "vibecel-emu-secret",
+          GOOGLE_OAUTH_BASE_URL: google.origin,
+          ...(flag ? { GOOGLE_CONTEXT_ENABLED: flag } : {}),
+        };
+        const app = createApiApp({ db, env });
+        const signIn = await app.handle(
+          new Request("http://127.0.0.1:4325/api/auth/google/start?mode=signin"),
+        );
+        expect(signIn.status).toBe(302);
+        const stateCookie = extractCookieValue(signIn.headers.getSetCookie(), OAUTH_STATE_COOKIE_NAME);
+        const authorize = await fetch(signIn.headers.get("location")!, { redirect: "manual" });
+        const callback = await app.handle(
+          new Request(authorize.headers.get("location")!, {
+            headers: { cookie: `${OAUTH_STATE_COOKIE_NAME}=${encodeURIComponent(stateCookie)}` },
+          }),
+        );
+        const session = extractCookieValue(callback.headers.getSetCookie(), SESSION_COOKIE_LOCAL);
+        const connect = await app.handle(
+          new Request("http://127.0.0.1:4325/api/auth/google/start?mode=connect_context", {
+            headers: { cookie: `${SESSION_COOKIE_LOCAL}=${encodeURIComponent(session)}` },
+          }),
+        );
+        const location = connect.headers.get("location");
+        return {
+          status: connect.status,
+          scope: location ? new URL(location).searchParams.get("scope") : null,
+          offered: app.health().providers.googleContext,
+          offeredByWorker: computeApiHealthStatus(env).providers.googleContext,
+        };
+      } finally {
+        db.close();
+      }
+    };
+    try {
+      const closed = { status: 403, scope: null, offered: false, offeredByWorker: false };
+      expect(await connectWith()).toEqual(closed);
+      expect(await connectWith("maybe")).toEqual(closed);
+      expect(await connectWith("true")).toEqual({
+        status: 302,
+        scope: expect.stringContaining("gmail.readonly") as string,
+        offered: true,
+        offeredByWorker: true,
+      });
+    } finally {
       await google.stop();
     }
   });

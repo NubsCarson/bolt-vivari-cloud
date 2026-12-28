@@ -957,6 +957,31 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
     expect(store.getSnapshot().cloud.liveUrl).toBe("https://atelier-tracker.vercel.app");
   });
 
+  // spec/contextConsent.md, "Story: Protect personal email and calendar context with explicit consent"
+  it("offers Gmail and Calendar to a real account only when the server says Google approved it", async () => {
+    const read = async (googleContext: boolean) => {
+      const base = makeMockApi({ initialAuthenticatedRealUser: true });
+      const api: PlatformApiClient = {
+        ...base,
+        getHealth: () => Promise.resolve({ ok: true, demoMode: false, providers: { googleOAuth: true, googleContext } }),
+      };
+      const { store, container, root } = mountApp(api);
+      await act(async () => {
+        await store.hydrate();
+        root.render(<PlatformApp store={store} />);
+      });
+      act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Account menu"]')?.click());
+      const home = container.textContent;
+      const connect = container.querySelectorAll('[data-auth-url="/api/auth/google/start?mode=connect_context"]').length;
+      act(() => store.openModal("command"));
+      const palette = container.querySelector("dialog")?.textContent ?? "";
+      await unmountAll();
+      return { connect, home: home.includes("Gmail"), menu: home.includes("Context & Privacy"), palette: palette.includes("Context & Privacy") };
+    };
+    expect(await read(false)).toEqual({ connect: 0, home: false, menu: false, palette: false });
+    expect(await read(true)).toEqual({ connect: 1, home: true, menu: true, palette: true });
+  });
+
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("unwraps enveloped API responses from cloud and snapshot endpoints", async () => {
     const mockFetch: typeof fetch = (input) => {

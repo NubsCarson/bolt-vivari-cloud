@@ -19,6 +19,7 @@ import {
 import { Input, Kbd, NativeDialog } from "@repo/ui";
 import type { PlatformSnapshot, PlatformStore } from "../state/platform-store.ts";
 import { QUICK_BUILD_STARTERS } from "../state/starters.ts";
+import { isPersonalContextAvailable } from "../state/types.ts";
 
 export interface CommandPaletteProps {
   readonly snapshot: PlatformSnapshot;
@@ -194,14 +195,18 @@ export function CommandPalette({ snapshot, store }: CommandPaletteProps) {
             icon: "billing" as const,
             run: () => closeAnd(() => store.openModal("billing")),
           },
-          {
-            id: "action-privacy",
-            group: "Actions" as const,
-            label: "Context & Privacy",
-            hint: "Inspect or purge",
-            icon: "privacy" as const,
-            run: () => closeAnd(() => store.openModal("privacy")),
-          },
+          ...(isPersonalContextAvailable(snapshot)
+            ? [
+                {
+                  id: "action-privacy",
+                  group: "Actions" as const,
+                  label: "Context & Privacy",
+                  hint: "Inspect or purge",
+                  icon: "privacy" as const,
+                  run: () => closeAnd(() => store.openModal("privacy")),
+                },
+              ]
+            : []),
         ]
       : []),
     {

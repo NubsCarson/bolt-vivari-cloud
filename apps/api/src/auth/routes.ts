@@ -47,6 +47,7 @@ export interface AuthRouteDeps {
   readonly repos: DbRepositories;
   readonly cipher: FieldCipher;
   readonly googleOAuth?: GoogleOAuthConfig | null;
+  readonly googleContextEnabled?: boolean;
   readonly allowDemoMode?: boolean;
   readonly hasLiveStripe?: boolean;
   readonly getCreditSummary?: (userId: string) => CreditSummary | null;
@@ -436,6 +437,15 @@ export function createAuthRoutes(deps: AuthRouteDeps) {
         const currentSession = resolveSession(request, deps.repos);
         if (mode === "connect_context" && !currentSession) {
           return jsonResponse({ error: "Sign in before connecting Gmail & Calendar context" }, 401);
+        }
+        if (mode === "connect_context" && deps.googleContextEnabled !== true) {
+          return jsonResponse(
+            {
+              code: "GOOGLE_CONTEXT_DISABLED",
+              error: "Gmail and Calendar are not available on this server yet.",
+            },
+            403,
+          );
         }
         const pkce = generatePkcePair();
         const state = randomBytes(24).toString("base64url");

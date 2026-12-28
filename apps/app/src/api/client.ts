@@ -183,6 +183,7 @@ export interface ApiHealthResponse {
     readonly openai?: boolean;
     readonly gemini?: boolean;
     readonly googleOAuth?: boolean;
+    readonly googleContext?: boolean;
     readonly stripeLive?: boolean;
   };
 }
