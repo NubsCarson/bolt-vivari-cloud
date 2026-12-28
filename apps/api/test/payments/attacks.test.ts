@@ -62,9 +62,13 @@ async function spend(customer: Customer, credits: number): Promise<boolean> {
 
 // spec/billingPlans.md, "Story: Keep one paid plan per customer"
 describe("notices that are late, repeated or in the wrong order", () => {
-  test("a purchase ends the same in every order of its notices", { timeout: 60_000 }, async () => {
+  test.each([
+    ["starts already paid", true, 24],
+    ["waits for its first payment", false, 120],
+  ])("a purchase whose plan %s ends the same in every order of its notices", { timeout: 60_000 }, async (_, startsPaid, count) => {
+    shop.stripe.plansStartPaid = startsPaid;
     const names: Customer[] = [];
-    const orders = everyOrder([0, 1, 2, 3, 4]);
+    const orders = everyOrder(Array.from({ length: startsPaid ? 4 : 5 }, (__, index) => index));
     for (const [index, order] of orders.entries()) {
       const wait = index * 5_000;
       vi.setSystemTime(START + wait);
@@ -80,16 +84,23 @@ describe("notices that are late, repeated or in the wrong order", () => {
       });
       expect(subscription.periodEnd).toBe(Date.UTC(2027, 1, 5, 12, 0, 0) + wait);
     }
-    expect(names).toHaveLength(120);
+    expect(names).toHaveLength(count);
   });
 
-  test("a plan change ends the same when its payment notice comes first", async () => {
+  test.each([
+    ["first", ["invoice.paid", "customer.subscription.updated"]],
+    ["last", ["customer.subscription.updated", "invoice.paid"]],
+  ])("a plan change ends the same when its payment notice comes %s", async (_, order) => {
     const ana = await shop.signIn("ana");
     await ana.buy("subscription", "pro");
     await spend(ana, 700);
     vi.setSystemTime(START + 10 * DAY);
     await ana.confirmChange(await ana.askForChange("scale"));
-    await shop.stripe.sendAll([...shop.stripe.takeNotices()].reverse());
+    const notices = shop.stripe
+      .takeNotices()
+      .toSorted((left, right) => order.indexOf(left.type) - order.indexOf(right.type));
+    expect(notices.map((item) => item.type)).toEqual(order);
+    await shop.stripe.sendAll(notices);
     expect((await ana.account()).summary).toMatchObject({
       tier: "scale",
       monthlyAllowance: 4710,
@@ -180,6 +191,61 @@ describe("notices that are late, repeated or in the wrong order", () => {
       monthlyRemaining: 2000,
       walletBalanceCents: 700,
     });
+  });
+
+  test("a dispute that Stripe tells before the payment freezes the account, whatever way it ends", async () => {
+    for (const [name, status] of [
+      ["ana", "won"],
+      ["ben", "lost"],
+    ] as const) {
+      const buyer = await shop.signIn(name);
+      const paid = shop.stripe.payCheckout(await buyer.openCheckout("subscription", "pro"));
+      const dispute = shop.stripe.openDispute(lastCharge().id);
+      expect(dispute.notices.map((item) => item.data.object.customer)).toEqual([undefined, undefined]);
+      shop.stripe.breakNext(/GET \/v1\/charges\//, 500, { times: 2 });
+      const [first] = dispute.notices;
+      if (!first) {
+        throw new Error("A dispute sends a notice");
+      }
+      expect((await shop.stripe.send(first)).status).toBe(503);
+      const told = await shop.stripe.sendAll([...dispute.notices, ...paid]);
+      expect(told.map((item) => item.body.handled)).not.toContain(false);
+      expect((await buyer.account()).summary).toMatchObject({
+        disputeFrozen: true,
+        paidEntitlementActive: false,
+      });
+      expect((await buyer.usePaidAi()).status).toBe(402);
+      expect(
+        await buyer.call("POST", "/api/billing/checkout", { kind: "subscription", tier: "scale" }),
+      ).toMatchObject({ status: 402, body: { code: "ACCOUNT_DISPUTE_FROZEN" } });
+      await shop.stripe.sendAll(shop.stripe.closeDispute(dispute.disputeId, status));
+      const { summary } = await buyer.account();
+      if (status === "won") {
+        expect(summary).toMatchObject({ tier: "pro", disputeFrozen: false, monthlyRemaining: 2000 });
+        expect((await buyer.usePaidAi()).status).toBe(200);
+      } else {
+        expect(summary).toMatchObject({ tier: "free", disputeFrozen: true, monthlyRemaining: 0 });
+        expect(await buyer.plansBeingCharged()).toEqual([]);
+      }
+    }
+  });
+
+  test("a dispute about a payment that is not from this shop changes nobody", async () => {
+    const ana = await shop.signIn("ana");
+    await ana.buy("subscription", "pro");
+    const stranger = shop.stripe.notice("charge.dispute.created", {
+      id: "du_other_shop",
+      object: "dispute",
+      amount: 2000,
+      currency: "usd",
+      charge: "ch_other_shop",
+      payment_intent: "pi_other_shop",
+      reason: "fraudulent",
+      status: "needs_response",
+      metadata: {},
+    });
+    expect(await shop.stripe.send(stranger)).toMatchObject({ status: 200, body: { handled: false } });
+    expect((await ana.account()).summary).toMatchObject({ disputeFrozen: false, paidEntitlementActive: true });
   });
 
   test("a part refund and a plan notice before the payment still leave the paid part", async () => {

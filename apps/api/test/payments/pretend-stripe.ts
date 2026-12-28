@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { startEmulator } from "./emulators.ts";
 
-export type WireShape = "current" | "older";
+export type WireShape = "current" | "older" | "mixed";
 
 export interface PretendPrice {
   readonly id: string;
@@ -103,6 +103,7 @@ interface ChargeRecord {
   readonly customer: string;
   readonly cents: number;
   readonly invoiceId: string | null;
+  readonly metadata?: StringMap;
   refundedCents: number;
 }
 
@@ -160,6 +161,7 @@ export class PretendStripe {
   shape: WireShape = "current";
   invoiceLookupStatus = 200;
   cardWorks = true;
+  plansStartPaid = true;
   extraRounds = 0;
   origin = "";
   private readonly faults: Fault[] = [];
@@ -292,8 +294,8 @@ export class PretendStripe {
     subscription.pendingPrice = null;
     this.collect(invoice);
     return [
-      this.notice("customer.subscription.updated", this.subscriptionObject(subscription)),
       this.notice("invoice.paid", this.invoiceObject(invoice)),
+      this.notice("customer.subscription.updated", this.subscriptionObject(subscription)),
     ];
   }
 
@@ -326,14 +328,17 @@ export class PretendStripe {
     }
     checkout.status = "complete";
     if (checkout.mode !== "subscription") {
-      const charge = this.takeMoney(checkout.customer, checkout.price.cents, null);
+      const charge = this.takeMoney(checkout.customer, checkout.price.cents, null, checkout.metadata);
       checkout.chargeId = charge.id;
       return [
         this.notice("charge.succeeded", this.chargeObject(charge)),
         this.notice("checkout.session.completed", this.checkoutObject(checkout, "paid")),
       ];
     }
-    const subscription = this.createSubscription(checkout, "incomplete");
+    const subscription = this.createSubscription(
+      checkout,
+      this.plansStartPaid ? "active" : "incomplete",
+    );
     const created = this.notice(
       "customer.subscription.created",
       this.subscriptionObject(subscription),
@@ -342,6 +347,14 @@ export class PretendStripe {
     this.collect(invoice);
     subscription.status = "active";
     checkout.invoiceId = invoice.id;
+    if (this.plansStartPaid) {
+      return [
+        this.notice("invoice.paid", this.invoiceObject(invoice)),
+        this.notice("invoice.payment_succeeded", this.invoiceObject(invoice)),
+        created,
+        this.notice("checkout.session.completed", this.checkoutObject(checkout, "paid")),
+      ];
+    }
     return [
       created,
       this.notice("invoice.paid", this.invoiceObject(invoice)),
@@ -429,8 +442,8 @@ export class PretendStripe {
     const subscription = mustFind(this.subscriptions, invoice.subscriptionId);
     subscription.status = "past_due";
     return [
-      this.notice("invoice.payment_failed", this.invoiceObject(invoice)),
       this.notice("customer.subscription.updated", this.subscriptionObject(subscription)),
+      this.notice("invoice.payment_failed", this.invoiceObject(invoice)),
     ];
   }
 
@@ -512,10 +525,13 @@ export class PretendStripe {
   closeDispute(disputeId: string, status: "won" | "lost"): readonly StripeNotice[] {
     const dispute = mustFind(this.disputes, disputeId);
     return [
-      this.notice("charge.dispute.closed", this.disputeObject(dispute, status)),
       ...(status === "won"
-        ? [this.notice("charge.dispute.funds_reinstated", this.disputeObject(dispute, status))]
+        ? [
+            this.notice("charge.dispute.updated", this.disputeObject(dispute, "under_review")),
+            this.notice("charge.dispute.funds_reinstated", this.disputeObject(dispute, status)),
+          ]
         : []),
+      this.notice("charge.dispute.closed", this.disputeObject(dispute, status)),
     ];
   }
 
@@ -535,13 +551,19 @@ export class PretendStripe {
     return `${prefix}_local_${String(this.sequence)}`;
   }
 
-  private takeMoney(customer: string, cents: number, invoiceId: string | null): ChargeRecord {
+  private takeMoney(
+    customer: string,
+    cents: number,
+    invoiceId: string | null,
+    metadata: StringMap = {},
+  ): ChargeRecord {
     const charge: ChargeRecord = {
       id: this.nextId("ch"),
       paymentIntentId: this.nextId("pi"),
       customer,
       cents,
       invoiceId,
+      metadata,
       refundedCents: 0,
     };
     this.charges.set(charge.id, charge);
@@ -631,7 +653,6 @@ export class PretendStripe {
       current_period_start: seconds(subscription.periodStart),
       current_period_end: seconds(subscription.periodEnd),
     };
-    const current = this.shape === "current";
     return {
       id: subscription.id,
       object: "subscription",
@@ -642,7 +663,8 @@ export class PretendStripe {
       pause_collection: subscription.collectionPaused ? { behavior: "void", resumes_at: null } : null,
       pending_update: subscription.pendingPrice ? { expires_at: seconds(Date.now()) + 82_800 } : null,
       metadata: subscription.metadata,
-      ...(current ? {} : period),
+      start_date: seconds(subscription.periodStart),
+      ...(this.shape === "current" ? {} : period),
       items: {
         object: "list",
         data: [
@@ -656,7 +678,7 @@ export class PretendStripe {
               currency: "usd",
               unit_amount: subscription.price.cents,
             },
-            ...(current ? period : {}),
+            ...(this.shape === "older" ? {} : period),
           },
         ],
       },
@@ -667,7 +689,6 @@ export class PretendStripe {
     const subscription = mustFind(this.subscriptions, invoice.subscriptionId);
     const charge = invoice.chargeId ? this.charges.get(invoice.chargeId) : undefined;
     const paid = invoice.status === "paid";
-    const current = this.shape === "current";
     const details = { metadata: subscription.metadata, subscription: subscription.id };
     return {
       id: invoice.id,
@@ -687,15 +708,19 @@ export class PretendStripe {
       metadata: {},
       period_start: seconds(invoice.periodStart),
       period_end: seconds(invoice.periodEnd),
-      ...(current
-        ? {
+      ...(this.shape === "older"
+        ? {}
+        : {
             parent: { type: "subscription_details", quote_details: null, subscription_details: details },
             total_taxes: [],
-          }
+          }),
+      ...(this.shape === "current"
+        ? {}
         : {
             subscription: subscription.id,
             subscription_details: { metadata: subscription.metadata },
             paid,
+            paid_out_of_band: false,
             tax: null,
             total_tax_amounts: [],
             payment_intent: charge?.paymentIntentId ?? null,
@@ -742,15 +767,16 @@ export class PretendStripe {
       amount: cents,
       currency: "usd",
       period: { start: seconds(invoice.periodStart), end: seconds(invoice.periodEnd) },
-      ...(this.shape === "current"
-        ? {
+      ...(this.shape === "older"
+        ? {}
+        : {
             parent: {
               type: "subscription_item_details",
               subscription_item_details: { proration, subscription: invoice.subscriptionId },
             },
             pricing: { type: "price_details", price_details: { price: price.id } },
-          }
-        : { proration, price: { id: price.id, object: "price" } }),
+          }),
+      ...(this.shape === "current" ? {} : { proration, price: { id: price.id, object: "price" } }),
     };
   }
 
@@ -766,9 +792,9 @@ export class PretendStripe {
       status: "succeeded",
       currency: "usd",
       customer: charge.customer,
-      metadata: {},
+      metadata: charge.metadata ?? {},
       payment_intent: charge.paymentIntentId,
-      ...(this.shape === "older" ? { invoice: charge.invoiceId } : {}),
+      ...(this.shape === "current" ? {} : { invoice: charge.invoiceId }),
     };
   }
 
@@ -779,7 +805,11 @@ export class PretendStripe {
       object: "dispute",
       amount: charge.cents,
       currency: "usd",
+      balance_transaction: `txn_${dispute.id}`,
       charge: charge.id,
+      enhanced_eligibility_types: [],
+      intended_submission_method: "prefer_manual",
+      is_charge_refundable: status === "won",
       payment_intent: charge.paymentIntentId,
       reason: "fraudulent",
       status,
@@ -931,6 +961,16 @@ export class PretendStripe {
           : [],
       );
     }
+    const chargeId = /^\/v1\/charges\/([^/]+)$/.exec(url.pathname)?.[1];
+    if (method === "GET" && chargeId) {
+      const charge = this.charges.get(chargeId);
+      return charge
+        ? { status: 200, body: this.chargeObject(charge) }
+        : {
+            status: 404,
+            body: { error: { type: "invalid_request_error", code: "resource_missing", message: "No such charge" } },
+          };
+    }
     const expiring = /^\/v1\/checkout\/sessions\/([^/]+)\/expire$/.exec(url.pathname)?.[1];
     if (method === "POST" && expiring) {
       const checkout = mustFind(this.checkouts, expiring);
@@ -1028,8 +1068,8 @@ export class PretendStripe {
     subscription.price = price;
     this.collect(invoice);
     this.waitingNotices.push(
-      this.notice("customer.subscription.updated", this.subscriptionObject(subscription)),
       this.notice("invoice.paid", this.invoiceObject(invoice)),
+      this.notice("customer.subscription.updated", this.subscriptionObject(subscription)),
     );
   }
 

@@ -77,6 +77,9 @@ export interface PlanShopClient {
       params: Stripe.InvoicePaymentListParams,
     ): Promise<{ readonly data: readonly Stripe.InvoicePayment[] }>;
   };
+  readonly charges?: {
+    retrieve(id: string): Promise<Stripe.Charge>;
+  };
 }
 
 export interface ConfirmPlanChangeInput {
@@ -92,6 +95,7 @@ export interface PlanShop {
   readSubscription(subscriptionId: string): Promise<Stripe.Subscription>;
   stopCollection(subscriptionId: string): Promise<void>;
   matchPayment(paymentIntentId: string): Promise<MatchedPayment | null>;
+  readCharge(chargeId: string): Promise<Stripe.Charge | null>;
 }
 
 interface PlanShopOptions {
@@ -634,6 +638,17 @@ async function matchPayment(
     : null;
 }
 
+async function readCharge(client: PlanShopClient, chargeId: string): Promise<Stripe.Charge | null> {
+  try {
+    return (await client.charges?.retrieve(chargeId)) ?? null;
+  } catch (error) {
+    if (error instanceof Stripe.errors.StripeError && error.statusCode === 404) {
+      return null;
+    }
+    throw error;
+  }
+}
+
 export function createPlanShop(shop: PlanShopOptions): PlanShop {
   const turns = new Map<string, Promise<unknown>>();
   const takeTurn = <T>(userId: string, work: () => Promise<T>): Promise<T> => {
@@ -658,5 +673,6 @@ export function createPlanShop(shop: PlanShopOptions): PlanShop {
       requirePlanApi(shop.client).subscriptions.retrieve(subscriptionId),
     stopCollection: (subscriptionId) => stopCollection(shop.client, subscriptionId),
     matchPayment: (paymentIntentId) => matchPayment(shop.client, paymentIntentId),
+    readCharge: (chargeId) => readCharge(shop.client, chargeId),
   };
 }

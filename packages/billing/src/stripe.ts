@@ -1343,6 +1343,41 @@ async function askAboutSameSecond(
   }
 }
 
+type DisputeStripeEvent = Extract<
+  Stripe.Event,
+  { readonly type: `charge.dispute.${string}` }
+>;
+
+function isDisputeEvent(event: Stripe.Event): event is DisputeStripeEvent {
+  return event.type.startsWith("charge.dispute.");
+}
+
+async function askWhoseDispute(
+  event: Stripe.Event,
+  ctx: WebhookDispatchContext,
+  planShop: PlanShop | null,
+): Promise<Stripe.Event> {
+  if (!isDisputeEvent(event) || !planShop) {
+    return event;
+  }
+  const trace = traceCharge(event, ctx);
+  if (!trace?.chargeId || trace.userId) {
+    return event;
+  }
+  try {
+    const charge = await planShop.readCharge(trace.chargeId);
+    return charge
+      ? { ...event, data: { ...event.data, object: { ...event.data.object, charge } } }
+      : event;
+  } catch {
+    throw new BillingError(
+      "STRIPE_UPSTREAM_ERROR",
+      "Stripe did not say whose payment is disputed. It is tried again when Stripe repeats this notice.",
+      503,
+    );
+  }
+}
+
 async function matchPayment(
   event: Stripe.Event,
   ctx: WebhookDispatchContext,
@@ -1561,7 +1596,11 @@ export function createBillingService(
             stripeApiKey: trimmedApiKey,
             fetchImpl: config.fetchImpl ?? fetch,
           })
-        : await askAboutSameSecond(verifiedEvent, dispatchCtx, planShop);
+        : await askWhoseDispute(
+            await askAboutSameSecond(verifiedEvent, dispatchCtx, planShop),
+            dispatchCtx,
+            planShop,
+          );
     const matched = await matchPayment(event, dispatchCtx, planShop);
 
     const result = db.transaction((): StripeWebhookResult => {

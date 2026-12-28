@@ -380,7 +380,7 @@ describe("refunds and disputes", () => {
     expect((await ana.account()).summary).toMatchObject({ tier: "free", walletBalanceCents: 1000 });
   });
 
-  for (const shape of ["current", "older"] as const) {
+  for (const shape of ["current", "older", "mixed"] as const) {
     test(`11 refunding a second purchase keeps the plan that is still paid (${shape} notices)`, async () => {
       shop.stripe.shape = shape;
       const ana = await shop.signIn("ana");

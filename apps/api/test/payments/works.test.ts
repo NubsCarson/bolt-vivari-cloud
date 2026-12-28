@@ -7,7 +7,7 @@ import { openShop, type Shop } from "./shop.ts";
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 const START = Date.UTC(2027, 0, 5, 12, 0, 0);
-const SHAPES: readonly WireShape[] = ["current", "older"];
+const SHAPES: readonly WireShape[] = ["current", "older", "mixed"];
 
 let shop: Shop;
 
