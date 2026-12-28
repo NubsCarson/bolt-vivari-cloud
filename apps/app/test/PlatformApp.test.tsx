@@ -1575,6 +1575,30 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("tells a stranger where to get each publish token and waits for it before deploying", async () => {
+    const base = makeMockApi({ initialAuthenticatedRealUser: true });
+    const { store, container, root } = mountApp({
+      ...base,
+      getHealth: () => Promise.resolve({ ok: true, managedProvisioningEnabled: false }),
+      getCloudStatus: () => Promise.resolve({ connections: [], demoMode: false }),
+    });
+    await act(async () => {
+      await store.hydrate();
+      root.render(<PlatformApp store={store} />);
+    });
+    act(() => store.openModal("publish"));
+    const read = (tab: "github" | "vercel" | "supabase", action: string) => {
+      act(() => store.setPublishTab(tab));
+      const link = container.querySelector<HTMLAnchorElement>('dialog [role="tabpanel"] a[target="_blank"]');
+      const button = [...container.querySelectorAll<HTMLButtonElement>("dialog button")].find((item) => item.textContent === action);
+      return [link && new URL(link.href).hostname, link?.textContent, button?.disabled];
+    };
+    expect(read("github", "Connect GitHub")).toEqual(["github.com", "Create an access token on GitHub", true]);
+    expect(read("vercel", "Deploy to Vercel")).toEqual(["vercel.com", "Create an access token on Vercel", true]);
+    expect(read("supabase", "Provision DB")).toEqual(["supabase.com", "Create an access token on Supabase", true]);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("hides authenticated actions in anonymous CommandPalette and prevents OAuth pending prompt loops", async () => {
     const api = makeMockApi();
     const { store, container, root } = mountApp(api);

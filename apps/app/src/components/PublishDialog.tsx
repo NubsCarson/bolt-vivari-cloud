@@ -550,6 +550,23 @@ function VibeCloudPrimaryTab({ snapshot, store }: PublishDialogProps) {
   );
 }
 
+function TokenHint({ service, href }: { readonly service: string; readonly href: string }) {
+  return (
+    <p className="text-xs text-muted-foreground">
+      This uses your own {service} account.{" "}
+      <a
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="text-foreground underline underline-offset-4"
+      >
+        Create an access token on {service}
+      </a>
+      , then paste it above.
+    </p>
+  );
+}
+
 function VercelDeploySection({ snapshot, store }: PublishDialogProps) {
   const { cloud, activeWorkspace } = snapshot;
   const vercelConn = cloud.connections.find((c) => c.provider === "vercel" && c.connected);
@@ -571,29 +588,32 @@ function VercelDeploySection({ snapshot, store }: PublishDialogProps) {
       </div>
 
       {!vercelConn ? (
-        <form
-          className="flex flex-col gap-2 sm:flex-row"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (!vercelToken.trim()) return;
-            void store.connectVercel(vercelToken.trim());
-            setVercelToken("");
-          }}
-        >
-          <Input
-            id="vercel-api-token"
-            name="vercelToken"
-            type="password"
-            aria-label="Vercel API Token"
-            placeholder="Vercel token (encrypted server-side)"
-            value={vercelToken}
-            onChange={(event) => setVercelToken(event.target.value)}
-            className="h-8 text-xs"
-          />
-          <Button type="submit" variant="outline" size="sm" loading={cloud.busy} disabled={!vercelToken.trim()}>
-            Connect
-          </Button>
-        </form>
+        <>
+          <form
+            className="flex flex-col gap-2 sm:flex-row"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!vercelToken.trim()) return;
+              void store.connectVercel(vercelToken.trim());
+              setVercelToken("");
+            }}
+          >
+            <Input
+              id="vercel-api-token"
+              name="vercelToken"
+              type="password"
+              aria-label="Vercel API Token"
+              placeholder="Vercel token (encrypted server-side)"
+              value={vercelToken}
+              onChange={(event) => setVercelToken(event.target.value)}
+              className="h-8 text-xs"
+            />
+            <Button type="submit" variant="outline" size="sm" loading={cloud.busy} disabled={!vercelToken.trim()}>
+              Connect
+            </Button>
+          </form>
+          <TokenHint service="Vercel" href="https://vercel.com/account/settings/tokens" />
+        </>
       ) : (
         <div className="flex justify-end">
           <Button variant="ghost" size="sm" onClick={() => void store.disconnectVercel()}>
@@ -616,6 +636,7 @@ function VercelDeploySection({ snapshot, store }: PublishDialogProps) {
           variant="primary"
           size="sm"
           loading={cloud.busy}
+          disabled={!vercelConn && !cloud.demoMode}
           onClick={() => void store.deployToVercel(vercelProjectName.trim() || "vibecel-app")}
           className="h-8 shrink-0 text-xs"
         >
@@ -666,37 +687,40 @@ function GitHubPushSection({ snapshot, store }: PublishDialogProps) {
       </div>
 
       {!github.connected ? (
-        <form
-          className="flex flex-col gap-2 sm:flex-row"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const trimmed = githubToken.trim();
-            if (!trimmed) return;
-            void store.connectGitHub(trimmed);
-            setGithubToken("");
-          }}
-        >
-          <Input
-            id="publish-github-token"
-            name="githubToken"
-            type="password"
-            aria-label="GitHub Personal Access Token"
-            placeholder="ghp_... (repo scope PAT, encrypted server-side)"
-            value={githubToken}
-            onChange={(event) => setGithubToken(event.target.value)}
-            className="h-8 text-xs"
-          />
-          <Button
-            type="submit"
-            variant="outline"
-            size="sm"
-            loading={github.busy}
-            disabled={!githubToken.trim()}
-            className="h-8 shrink-0 text-xs"
+        <>
+          <form
+            className="flex flex-col gap-2 sm:flex-row"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const trimmed = githubToken.trim();
+              if (!trimmed) return;
+              void store.connectGitHub(trimmed);
+              setGithubToken("");
+            }}
           >
-            Connect GitHub
-          </Button>
-        </form>
+            <Input
+              id="publish-github-token"
+              name="githubToken"
+              type="password"
+              aria-label="GitHub Personal Access Token"
+              placeholder="ghp_... (repo scope PAT, encrypted server-side)"
+              value={githubToken}
+              onChange={(event) => setGithubToken(event.target.value)}
+              className="h-8 text-xs"
+            />
+            <Button
+              type="submit"
+              variant="outline"
+              size="sm"
+              loading={github.busy}
+              disabled={!githubToken.trim()}
+              className="h-8 shrink-0 text-xs"
+            >
+              Connect GitHub
+            </Button>
+          </form>
+          <TokenHint service="GitHub" href="https://github.com/settings/tokens/new?scopes=repo&description=vibecel" />
+        </>
       ) : (
         <div className="flex flex-col gap-2.5">
           <div className="flex items-center justify-between gap-2 text-xs">
@@ -811,29 +835,32 @@ function SupabaseSection({ snapshot, store }: PublishDialogProps) {
       </div>
 
       {!supabaseConn ? (
-        <form
-          className="flex flex-col gap-2 sm:flex-row"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (!supabaseToken.trim()) return;
-            void store.connectSupabase(supabaseToken.trim());
-            setSupabaseToken("");
-          }}
-        >
-          <Input
-            id="supabase-api-token"
-            name="supabaseToken"
-            type="password"
-            aria-label="Supabase Personal Access Token"
-            placeholder="sbp_... (encrypted server-side)"
-            value={supabaseToken}
-            onChange={(event) => setSupabaseToken(event.target.value)}
-            className="h-8 text-xs"
-          />
-          <Button type="submit" variant="outline" size="sm" loading={cloud.busy} disabled={!supabaseToken.trim()}>
-            Connect
-          </Button>
-        </form>
+        <>
+          <form
+            className="flex flex-col gap-2 sm:flex-row"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!supabaseToken.trim()) return;
+              void store.connectSupabase(supabaseToken.trim());
+              setSupabaseToken("");
+            }}
+          >
+            <Input
+              id="supabase-api-token"
+              name="supabaseToken"
+              type="password"
+              aria-label="Supabase Personal Access Token"
+              placeholder="sbp_... (encrypted server-side)"
+              value={supabaseToken}
+              onChange={(event) => setSupabaseToken(event.target.value)}
+              className="h-8 text-xs"
+            />
+            <Button type="submit" variant="outline" size="sm" loading={cloud.busy} disabled={!supabaseToken.trim()}>
+              Connect
+            </Button>
+          </form>
+          <TokenHint service="Supabase" href="https://supabase.com/dashboard/account/tokens" />
+        </>
       ) : (
         <div className="flex justify-end">
           <Button variant="ghost" size="sm" onClick={() => void store.disconnectSupabase()}>
@@ -901,7 +928,14 @@ function SupabaseSection({ snapshot, store }: PublishDialogProps) {
           <option value="eu-central-1">eu-central-1</option>
           <option value="ap-southeast-1">ap-southeast-1</option>
         </Select>
-        <Button type="submit" variant="outline" size="sm" loading={cloud.busy} className="h-8 text-xs">
+        <Button
+          type="submit"
+          variant="outline"
+          size="sm"
+          loading={cloud.busy}
+          disabled={!supabaseConn && !cloud.demoMode}
+          className="h-8 text-xs"
+        >
           Provision DB
         </Button>
       </form>
