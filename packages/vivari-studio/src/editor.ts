@@ -3,7 +3,7 @@ import { css } from "@codemirror/lang-css";
 import { html } from "@codemirror/lang-html";
 import { javascript } from "@codemirror/lang-javascript";
 import { json } from "@codemirror/lang-json";
-import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { defaultHighlightStyle, HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, highlightActiveLine, keymap, lineNumbers } from "@codemirror/view";
 
@@ -48,7 +48,38 @@ function languageExtensionFor(filePath: string): Extension {
   return [];
 }
 
+const DARK_SYNTAX_COLORS: Readonly<Record<string, string>> = {
+  "#404740": "#9ca3af",
+  "#708": "#c792ea",
+  "#219": "#82aaff",
+  "#164": "#a5d6a7",
+  "#a11": "#ecc48d",
+  "#e40": "#f78c6c",
+  "#00f": "#82aaff",
+  "#30a": "#d6deeb",
+  "#085": "#7fdbca",
+  "#167": "#ffcb6b",
+  "#256": "#89ddff",
+  "#00c": "#80cbc4",
+  "#940": "#8b93a1",
+  "#f00": "#ff6b6b",
+};
+
+const darkHighlightStyle = HighlightStyle.define(
+  defaultHighlightStyle.specs.map((spec) =>
+    typeof spec.color === "string" ? { ...spec, color: DARK_SYNTAX_COLORS[spec.color] ?? "inherit" } : spec,
+  ),
+);
+
+export function syntaxStyleFor(theme: "light" | "dark"): HighlightStyle {
+  return theme === "dark" ? darkHighlightStyle : defaultHighlightStyle;
+}
+
 function buildEditorTheme(theme: "light" | "dark"): Extension {
+  return [syntaxHighlighting(syntaxStyleFor(theme), { fallback: true }), buildEditorColors(theme)];
+}
+
+function buildEditorColors(theme: "light" | "dark"): Extension {
   return EditorView.theme(
     {
       "&": {
@@ -98,7 +129,6 @@ export function mountCodeEditor(container: HTMLElement, options: MountCodeEditor
       highlightActiveLine(),
       history(),
       keymap.of([...defaultKeymap, ...historyKeymap]),
-      syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
       languageCompartment.of(languageExtensionFor(options.filePath)),
       themeCompartment.of(buildEditorTheme(options.theme ?? "dark")),
       EditorState.readOnly.of(options.readOnly ?? false),

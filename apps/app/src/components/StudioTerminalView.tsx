@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import type { VivariBrowserLogEntry, VivariTerminalChunk } from "@repo/contracts";
 import { Badge, Button, Input } from "@repo/ui";
+import { stripAnsi } from "../state/studio-errors.ts";
 
 export interface StudioTerminalViewProps {
   readonly chunks: readonly VivariTerminalChunk[];
@@ -205,7 +206,7 @@ export function StudioTerminalView({
   const handleCopy = () => {
     const text =
       pane === "runtime"
-        ? chunks.map((chunk) => chunk.data).join("")
+        ? chunks.map((chunk) => stripAnsi(chunk.data)).join("")
         : browserLogs
             .map((entry) => `[${entry.level.toUpperCase()}] ${entry.message}${entry.url ? ` (${entry.url})` : ""}`)
             .join("\n");
@@ -408,7 +409,7 @@ export function StudioTerminalView({
                   key={key}
                   className={`whitespace-pre-wrap break-words ${chunkStreamClass(chunk.stream)}`}
                 >
-                  {chunk.data}
+                  {stripAnsi(chunk.data)}
                 </span>
               ))}
             </div>

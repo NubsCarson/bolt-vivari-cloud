@@ -23,6 +23,7 @@ import {
   type PlatformApiClient,
 } from "../src/api/client.ts";
 import { ChatMarkdown } from "../src/components/ChatMarkdown.tsx";
+import { StudioTerminalView } from "../src/components/StudioTerminalView.tsx";
 import { PlatformApp } from "../src/PlatformApp.tsx";
 import { createPlatformStore } from "../src/state/platform-store.ts";
 import { createTestStudioController } from "../src/vivari/bridge.ts";
@@ -1185,6 +1186,22 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
     expect(links).toHaveLength(1);
     expect(links[0]?.getAttribute("href")).toBe("https://example.com/");
     expect(container.querySelector('button[aria-label="Copy tsx code block"]')).not.toBeNull();
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("shows console output without color codes", () => {
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    mounted.push({ container, root });
+    act(() =>
+      root.render(
+        <StudioTerminalView
+          theme="dark"
+          chunks={[{ stream: "stdout", data: "\u001b[90mDownloading npm\u001b[0m\n\u001b[1;32mready\u001b[39m", timestamp: 1 }]}
+        />,
+      ),
+    );
+    expect(container.querySelector('[aria-label="Workspace console output"]')?.textContent).toBe("Downloading npm\nready");
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"

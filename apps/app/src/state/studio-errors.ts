@@ -13,7 +13,7 @@ const WARNING_ONLY_PATTERN =
 
 const RECOVERY_PATTERN = /(?:ready in \d+\s*m?s\b|✓\s*built in\b|\bbuilt in \d+)/i;
 
-function stripAnsi(input: string): string {
+export function stripAnsi(input: string): string {
   let out = "";
   let index = 0;
   while (index < input.length) {
