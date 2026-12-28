@@ -257,7 +257,7 @@ export function buildDefaultGrowthConfig(workspace: Workspace): WorkspaceGrowthC
     workspaceId: workspace.id,
     userId: workspace.userId,
     ogTitle: workspace.title,
-    ogTagline: "Built and launched with Vivari Cloud",
+    ogTagline: "Built with vibecel",
     ogAccent: "cobalt",
     attributionEnabled: true,
     networkOptIn: true,

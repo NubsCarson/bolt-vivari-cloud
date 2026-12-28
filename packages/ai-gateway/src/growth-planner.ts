@@ -694,17 +694,17 @@ export function buildInvestorDossierAndPitchScript(
       question: "How do you keep customer acquisition costs low while testing multiple ideas?",
       answer:
         "We launch lightweight single-player apps with zero paid ad spend, measure strict week-over-week doubling, and automatically concentrate autonomous GTM effort onto the breakout winner.",
-      metricProof: `${String(metrics.doublingStreakWeeks)}/6 doubling streak at 84% gross margin.`,
+      metricProof: `${String(metrics.doublingStreakWeeks)}/6 doubling streak at an assumed 84% gross margin.`,
     },
     {
       question: "What do unit economics look like once AI inference and Stripe fees scale?",
       answer: `Every self-serve checkout monetizes at $${String(priceUsd)} (${billingMode === "subscription" ? "recurring monthly" : "one-time"}) with tiered fast-vs-frontier model routing and 2.0x margin-safe credit caps.`,
-      metricProof: `Est. LTV $${String(estimatedLtvUsd)} | Current MRR $${mrrUsd} | 84% gross margin.`,
+      metricProof: `Est. LTV $${String(estimatedLtvUsd)} | Current MRR $${mrrUsd} | 84% gross margin assumed.`,
     },
     {
       question: "Why is an Autonomous AI CEO presenting this pitch instead of hiding behind automation?",
       answer:
-        "Explicit AI CEO transparency is our product advantage: live metrics stay synchronized to the second, investor Q&A is grounded in real telemetry, and the human founder retains 1-click live takeover for every legal or capital decision.",
+        "We say openly that an AI presents: the answers use the numbers the founder logged, and the founder makes every legal or capital decision.",
       metricProof: "Human Airgap enforced on 100% of external posts, submissions, and investor commitments.",
     },
     {
@@ -718,7 +718,7 @@ export function buildInvestorDossierAndPitchScript(
   ];
 
   const disclosureLine =
-    `Hi, I am Eliza, the Autonomous AI CEO for ${companyName}. All traction figures come directly from live telemetry, and our human founder is on standby with instant live takeover.`;
+    `Hi, I am Eliza, the Autonomous AI CEO for ${companyName}. The traction figures are the ones our human founder logged, and the founder can take over at any time.`;
 
   const introScript = [
     disclosureLine,
@@ -730,20 +730,19 @@ export function buildInvestorDossierAndPitchScript(
   const demoCues: readonly string[] = [
     `[0:00] Open live app preview (${input.liveUrl ?? "Vivari Studio live preview"}) and show zero-signup single-player workflow.`,
     `[0:25] Trigger 1-click dynamic 1200x630 OG card share & show tracked referral attribution pill.`,
-    `[0:45] Click $${String(priceUsd)} Stripe Paywall Kit checkout flow and highlight 84% gross margin unit economics.`,
+    `[0:45] Click $${String(priceUsd)} Stripe Paywall Kit checkout flow and show the assumed 84% gross margin.`,
     `[1:05] Show 6-week doubling radar (${String(metrics.doublingStreakWeeks)}/6 streak, ${wowText}) and portfolio breakout selection.`,
     `[1:25] Open interactive Investor Q&A grounded in live metrics; offer founder live takeover for term discussion.`,
   ];
 
   const closingAsk = metrics.raiseReady
-    ? `We are raising a focused pre-seed / accelerator round to scale ${companyName}'s breakout weekly doubling loop. Ready to share live read-only telemetry or bring the human founder on immediately.`
+    ? `We are raising a focused pre-seed / accelerator round to scale ${companyName}'s breakout weekly doubling loop. Ready to share our logged numbers or bring the human founder on.`
     : `We are sharing early access to ${companyName}'s live traction dashboard as we complete our 6-week doubling sprint. Happy to follow up automatically on our next doubling milestone.`;
 
   const roomSlug = `pitch-${slugify(companyName)}-${input.workspaceId.slice(-6)}`;
   const blueboxHandoffPayload: Readonly<Record<string, unknown>> = {
     protocol: "bluebox_voice_webrtc_v1",
     roomSlug,
-    pitchRoomUrl: `https://pitch.vivari.cloud/${roomSlug}`,
     presenter: {
       name: "Eliza · Autonomous AI CEO",
       disclosureRequired: true,
@@ -1134,7 +1133,7 @@ function buildSimulatedOutcome(
     return `[Emulator] Verified single-player core workflow and telemetry hooks for "${goal.goalText.slice(0, 48)}" with 0 runtime errors.`;
   }
   if (task.workstreamId === "monetize") {
-    return `[Emulator] Verified Stripe Paywall Kit test-mode checkout and confirmed 84% gross margin unit economics.`;
+    return `[Emulator] Verified Stripe Paywall Kit test-mode checkout and assumed an 84% gross margin.`;
   }
   if (task.workstreamId === "viral_asset") {
     return `[Emulator] Verified 1200x630 dynamic OG SVG unfurl (CORP: cross-origin) and tracked referral redirect loop.`;

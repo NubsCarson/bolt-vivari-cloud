@@ -793,6 +793,35 @@ describe("Growth Loop, Launch GTM, Portfolio Radar & Eliza CEO UI", () => {
     expect(container.textContent).toContain("Viral OG Social Card");
     expect(container.textContent).toContain("Built with vibecel · Join the Network badge");
     expect(container.querySelector('img[src*="/api/growth/og/ws-retainer.svg"]')).not.toBeNull();
+    expect(container.textContent).toContain(`${window.location.origin}/api/growth/ref/ws-retainer`);
+    expect(container.textContent).not.toContain("viral showcase directory");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("shows no numbers and nobody else's goal to an account that logged none", async () => {
+    const { api } = makeGrowthMockApi();
+    const portfolio = await api.getPortfolioSummary?.();
+    expect(portfolio?.totalActiveUsers).toBeGreaterThan(0);
+    const { container, store } = await mountApp({
+      ...api,
+      getWorkspace: async (id) => {
+        const detail = await api.getWorkspace(id);
+        return { ...detail, workspace: { ...detail.workspace, id, title: "Client Feedback Pulse" } };
+      },
+      getPortfolioSummary: () =>
+        portfolio
+          ? Promise.resolve({ ...portfolio, totalActiveUsers: 0, totalMrrCents: 0, totalReferralClicks: 0 })
+          : Promise.reject(new Error("The mock has no portfolio")),
+    });
+    expect(container.textContent).toContain("Your projects");
+    expect(container.textContent).not.toContain("6-Week Doubling Radar");
+
+    await act(async () => {
+      await store.openWorkspaceTab("ws-feedback", "eliza_ceo");
+    });
+    const goal = container.querySelector<HTMLTextAreaElement>("#eliza-goal-input");
+    expect(goal?.value).toBe("");
+    expect(goal?.placeholder).toBe("Get 500 users for Client Feedback Pulse");
   });
 
   // spec/billingQuota.md, "Story: Meter credits safely without overspend"
@@ -850,6 +879,16 @@ describe("Growth Loop, Launch GTM, Portfolio Radar & Eliza CEO UI", () => {
     expect(store.getSnapshot().growth.overview?.artifacts[0]?.status).toBe("emulated_sent");
 
     const logWeekBtn = findButtonByText(container, "Log Traction Week");
+    const tractionFields = ["wau", "signups", "referrals", "mrr", "notes"].map(
+      (field) => container.querySelector<HTMLInputElement>(`#traction-${field}`)?.value,
+    );
+    expect(tractionFields).toEqual(["", "", "", "", ""]);
+    expect(logWeekBtn.disabled).toBe(true);
+    act(() => {
+      const users = container.querySelector<HTMLInputElement>("#traction-wau");
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(users, "6400");
+      users?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
     await act(async () => {
       logWeekBtn.click();
       await Promise.resolve();
@@ -873,7 +912,8 @@ describe("Growth Loop, Launch GTM, Portfolio Radar & Eliza CEO UI", () => {
     expect(getChatStreamCalls()).toBe(0);
     expect(store.getSnapshot().route.kind).toBe("studio");
     expect(store.getSnapshot().activeTab).toBe("eliza_ceo");
-    expect(container.textContent).toContain("Emulator Mode · Safe Dry-Run");
+    expect(container.textContent).toContain("Practice run · Nothing is real");
+    expect(container.textContent).toContain("It does not use AI, change your app, or post, email or call anyone.");
     expect(container.textContent).toContain("5-Workstream Operator Pipeline");
     expect(container.textContent).toContain("Gate: Social Post");
 
@@ -892,7 +932,8 @@ describe("Growth Loop, Launch GTM, Portfolio Radar & Eliza CEO UI", () => {
     });
 
     expect(container.textContent).toContain("184 clicks, 42 signups (zero external posts)");
-    expect(container.textContent).toContain("Immutable Operator Audit Log");
+    expect(container.textContent).toContain("Practice Log");
+    expect(container.textContent).toContain("Example, not a real result: ");
     expect(container.textContent).toContain("Investor Dossier & Eliza Video CEO Pitch Pack");
     expect(container.textContent).toContain("Autonomous AI CEO representing Friday Retainer Cockpit");
     expect(container.textContent).toContain("Investor Objection Q&A (5)");

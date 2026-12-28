@@ -129,7 +129,10 @@ export function PortfolioPulseSection({ snapshot, store }: PortfolioPulseSection
   const { auth, growth, busyChat } = snapshot;
   const portfolio = growth.portfolio;
 
-  if (!auth.authenticated || !portfolio || portfolio.apps.length === 0) {
+  const hasNumbers = portfolio
+    ? portfolio.totalActiveUsers + portfolio.totalMrrCents + portfolio.totalReferralClicks > 0
+    : false;
+  if (!auth.authenticated || !portfolio || !hasNumbers) {
     return null;
   }
 

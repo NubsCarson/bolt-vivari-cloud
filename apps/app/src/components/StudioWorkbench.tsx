@@ -59,6 +59,10 @@ export interface StudioWorkbenchProps {
   readonly store: PlatformStore;
 }
 
+function isWorkspaceOpening({ activeWorkspace, route }: PlatformSnapshot): boolean {
+  return route.kind === "studio" && activeWorkspace?.id !== route.workspaceId;
+}
+
 function viewportWidthClass(viewport: PreviewViewport): string {
   if (viewport === "mobile") return "max-w-sm";
   if (viewport === "tablet") return "max-w-3xl";
@@ -245,8 +249,7 @@ function StudioChatRail({
   const freeStarter = getFreeStarterStatus(snapshot);
   const hybridFree = isHybridFreeModeAvailable(snapshot);
   const usingFreeStarter = isUsingFreeStarterLane(snapshot);
-  const workspaceOpening = snapshot.route.kind === "studio" &&
-    activeWorkspace?.id !== snapshot.route.workspaceId;
+  const workspaceOpening = isWorkspaceOpening(snapshot);
 
   return (
     <section
@@ -962,11 +965,11 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
             />
           </TabsContent>
           <TabsContent value="launch" className="min-h-0 flex-1 overflow-y-auto rounded-xl border border-border bg-card p-4">
-            <LaunchGtmPanel snapshot={snapshot} store={store} />
+            {isWorkspaceOpening(snapshot) ? <Spinner size="md" /> : <LaunchGtmPanel snapshot={snapshot} store={store} />}
           </TabsContent>
 
           <TabsContent value="eliza_ceo" className="min-h-0 flex-1 overflow-y-auto rounded-xl border border-border bg-card p-4">
-            <ElizaCeoPanel snapshot={snapshot} store={store} />
+            {isWorkspaceOpening(snapshot) ? <Spinner size="md" /> : <ElizaCeoPanel snapshot={snapshot} store={store} />}
           </TabsContent>
         </Tabs>
       </section>

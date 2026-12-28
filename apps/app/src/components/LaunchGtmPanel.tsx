@@ -63,6 +63,19 @@ function formatArtifactPreview(content: Readonly<Record<string, unknown>>): stri
     .join(" · ");
 }
 
+function formatArtifactText(content: Readonly<Record<string, unknown>>): string {
+  return ["headline", "subject", "positioning", "fitReason", "body", "pitchAngle", "cta"]
+    .map((field) => content[field])
+    .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+    .join("\n\n");
+}
+
+function currentWeekStart(): string {
+  const day = new Date();
+  day.setUTCDate(day.getUTCDate() - ((day.getUTCDay() + 6) % 7));
+  return day.toISOString().slice(0, 10);
+}
+
 function artifactStatusVariant(status: GtmArtifactStatus): "warn" | "ok" | "info" | "outline" {
   if (status === "draft") return "warn";
   if (status === "approved") return "ok";
@@ -96,7 +109,6 @@ function ViralOgKitCard({ snapshot, store }: LaunchGtmPanelProps) {
   const [draftTagline, setDraftTagline] = useState<string | null>(null);
   const [draftAccent, setDraftAccent] = useState<ViralOgAccent | null>(null);
   const [draftAttribution, setDraftAttribution] = useState<boolean | null>(null);
-  const [draftNetworkOptIn, setDraftNetworkOptIn] = useState<boolean | null>(null);
   const [copiedRef, setCopiedRef] = useState(false);
 
   const ogTitle = draftTitle ?? config?.ogTitle ?? activeWorkspace?.title ?? "My vibecel App";
@@ -104,7 +116,6 @@ function ViralOgKitCard({ snapshot, store }: LaunchGtmPanelProps) {
     draftTagline ?? config?.ogTagline ?? "Shipped live with built-in referral growth & Stripe";
   const ogAccent: ViralOgAccent = draftAccent ?? config?.ogAccent ?? "cobalt";
   const attributionEnabled = draftAttribution ?? config?.attributionEnabled ?? true;
-  const networkOptIn = draftNetworkOptIn ?? config?.networkOptIn ?? true;
 
   const baseOgUrl =
     metrics?.ogImageUrl ??
@@ -112,9 +123,10 @@ function ViralOgKitCard({ snapshot, store }: LaunchGtmPanelProps) {
   const ogPreviewSrc = baseOgUrl
     ? `${baseOgUrl}${baseOgUrl.includes("?") ? "&" : "?"}v=${growth.ogRefreshNonce}`
     : null;
-  const referralUrl =
+  const referralPath =
     metrics?.referralUrl ??
-    (workspaceId ? `/api/growth/ref/${encodeURIComponent(workspaceId)}` : "");
+    (workspaceId ? `/api/growth/ref/${encodeURIComponent(workspaceId)}` : null);
+  const referralUrl = referralPath ? new URL(referralPath, window.location.origin).toString() : "";
 
   return (
     <Card className="gap-4 p-4">
@@ -163,6 +175,10 @@ function ViralOgKitCard({ snapshot, store }: LaunchGtmPanelProps) {
               <span>{copiedRef ? "Copied" : "Copy Link"}</span>
             </Button>
           </div>
+          <p className="text-xs text-muted-foreground">
+            The link counts clicks. It opens your app once you deploy it to Vercel with Publish, and
+            the vibecel home page until then. X and Facebook do not show this kind of picture (SVG).
+          </p>
         </div>
 
         <div className="flex flex-col gap-3">
@@ -208,17 +224,6 @@ function ViralOgKitCard({ snapshot, store }: LaunchGtmPanelProps) {
             />
           </div>
 
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2">
-            <Label htmlFor="viral-network-switch" className="text-xs font-medium">
-              Opt-in to The Network viral showcase directory
-            </Label>
-            <Switch
-              id="viral-network-switch"
-              checked={networkOptIn}
-              onCheckedChange={(checked) => setDraftNetworkOptIn(checked)}
-            />
-          </div>
-
           <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
             <Button
               type="button"
@@ -231,7 +236,6 @@ function ViralOgKitCard({ snapshot, store }: LaunchGtmPanelProps) {
                   ogTagline,
                   ogAccent,
                   attributionEnabled,
-                  networkOptIn,
                 })
               }
             >
@@ -248,7 +252,6 @@ function ViralOgKitCard({ snapshot, store }: LaunchGtmPanelProps) {
                   ogTagline,
                   ogAccent,
                   attributionEnabled,
-                  networkOptIn,
                 })
               }
             >
@@ -345,9 +348,10 @@ function StripePaywallKitCard({ snapshot, store }: LaunchGtmPanelProps) {
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 sm:col-span-3">
           <p className="text-xs text-muted-foreground">
-            Required env keys:{" "}
-            <span className="font-mono">STRIPE_SECRET_KEY</span>,{" "}
-            <span className="font-mono">VITE_STRIPE_CHECKOUT_URL</span>
+            Adds a price card to your files. To take real money, create a Stripe payment link and
+            save it under Env as <span className="font-mono">VITE_STRIPE_CHECKOUT_URL</span> (Next.js:{" "}
+            <span className="font-mono">NEXT_PUBLIC_STRIPE_CHECKOUT_URL</span>). Without it the button
+            only pretends to sell.
           </p>
           <Button type="submit" variant="primary" size="sm" loading={growth.busy}>
             <CreditCard className="size-3.5" aria-hidden="true" />
@@ -363,6 +367,10 @@ function StripePaywallKitCard({ snapshot, store }: LaunchGtmPanelProps) {
             <span className="font-mono text-muted-foreground">
               Updated: {Object.keys(growth.lastStripeResult.updatedFiles).join(", ")}
             </span>
+            <span>
+              The card is not on a page yet. Ask in the chat: &ldquo;Show StripePaywallCard on the
+              first page&rdquo;.
+            </span>
           </div>
         </Alert>
       )}
@@ -374,6 +382,7 @@ function GtmPlaybookQueueCard({ snapshot, store }: LaunchGtmPanelProps) {
   const { activeWorkspace, growth } = snapshot;
   const artifacts = growth.overview?.artifacts ?? [];
   const playbook = growth.lastPlaybook;
+  const [copiedArtifactId, setCopiedArtifactId] = useState<string | null>(null);
 
   return (
     <Card className="gap-4 p-4">
@@ -387,7 +396,7 @@ function GtmPlaybookQueueCard({ snapshot, store }: LaunchGtmPanelProps) {
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="ok">
             <ShieldCheck className="size-3" aria-hidden="true" />
-            <span>Human Airgap Enforced</span>
+            <span>Nothing is sent</span>
           </Badge>
           <Button
             type="button"
@@ -444,8 +453,8 @@ function GtmPlaybookQueueCard({ snapshot, store }: LaunchGtmPanelProps) {
 
       {artifacts.length === 0 ? (
         <p className="text-xs text-muted-foreground">
-          Generate a GTM Playbook to create ICP personas, launch copy for X/HN/Reddit, cold
-          outreach drafts, and accelerator applications ready for human approval.
+          Fills ready-made texts with your app&apos;s name: launch posts for X, Hacker News and
+          Reddit, outreach emails and accelerator answers. Copy one, edit it and send it yourself.
         </p>
       ) : (
         <ul className="flex flex-col gap-2.5">
@@ -465,6 +474,23 @@ function GtmPlaybookQueueCard({ snapshot, store }: LaunchGtmPanelProps) {
                 {formatArtifactPreview(artifact.content)}
               </p>
               <div className="flex flex-wrap items-center justify-end gap-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  aria-label={`Copy ${artifact.title}`}
+                  onClick={() => {
+                    copyTextSafe(formatArtifactText(artifact.content));
+                    setCopiedArtifactId(artifact.id);
+                  }}
+                >
+                  {copiedArtifactId === artifact.id ? (
+                    <Check className="size-3.5 text-ok" aria-hidden="true" />
+                  ) : (
+                    <Copy className="size-3.5" aria-hidden="true" />
+                  )}
+                  <span>{copiedArtifactId === artifact.id ? "Copied" : "Copy"}</span>
+                </Button>
                 {artifact.status === "draft" && (
                   <Button
                     type="button"
@@ -516,12 +542,12 @@ function WeeklyTractionCard({ snapshot, store }: LaunchGtmPanelProps) {
   const metrics = growth.overview?.metrics;
   const weeks = metrics?.weeks ?? [];
 
-  const [weekStartIso, setWeekStartIso] = useState("2026-12-07");
-  const [activeUsers, setActiveUsers] = useState("1040");
-  const [newSignups, setNewSignups] = useState("520");
-  const [referralClicks, setReferralClicks] = useState("310");
-  const [mrrDollars, setMrrDollars] = useState("4800");
-  const [notes, setNotes] = useState("Viral OG badge loop + Stripe annual tier");
+  const [weekStartIso, setWeekStartIso] = useState(currentWeekStart);
+  const [activeUsers, setActiveUsers] = useState("");
+  const [newSignups, setNewSignups] = useState("");
+  const [referralClicks, setReferralClicks] = useState("");
+  const [mrrDollars, setMrrDollars] = useState("");
+  const [notes, setNotes] = useState("");
 
   return (
     <Card className="gap-4 p-4">
@@ -619,11 +645,11 @@ function WeeklyTractionCard({ snapshot, store }: LaunchGtmPanelProps) {
       <Separator />
 
       <form
-        className="grid grid-cols-2 gap-2.5 sm:grid-cols-6"
+        className="grid grid-cols-2 gap-2.5 sm:grid-cols-3"
         onSubmit={(event) => {
           event.preventDefault();
           void store.upsertTractionWeek({
-            weekStartIso: weekStartIso.trim() || "2026-12-07",
+            weekStartIso: weekStartIso.trim() || currentWeekStart(),
             activeUsers: Math.max(0, Number.parseInt(activeUsers, 10) || 0),
             newSignups: Math.max(0, Number.parseInt(newSignups, 10) || 0),
             referralClicks: Math.max(0, Number.parseInt(referralClicks, 10) || 0),
@@ -688,8 +714,17 @@ function WeeklyTractionCard({ snapshot, store }: LaunchGtmPanelProps) {
             onChange={(event) => setNotes(event.target.value)}
           />
         </div>
-        <div className="col-span-2 flex justify-end sm:col-span-6">
-          <Button type="submit" variant="secondary" size="sm" loading={growth.busy}>
+        <div className="col-span-2 flex flex-wrap items-center justify-between gap-2 sm:col-span-3">
+          <p className="text-xs text-muted-foreground">
+            Type in your own numbers. vibecel does not measure them for you.
+          </p>
+          <Button
+            type="submit"
+            variant="secondary"
+            size="sm"
+            loading={growth.busy}
+            disabled={activeUsers.trim().length === 0}
+          >
             Log Traction Week
           </Button>
         </div>

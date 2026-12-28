@@ -34,9 +34,6 @@ export interface ElizaCeoPanelProps {
   readonly store: PlatformStore;
 }
 
-const EXAMPLE_GOAL =
-  "Get 500 users for Friday Retainer Cockpit & prep YC/hackathon submission";
-
 function copyTextSafe(text: string): void {
   if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
     void navigator.clipboard.writeText(text).catch(() => undefined);
@@ -63,14 +60,17 @@ function sideEffectLabel(action: OperatorTask["sideEffectAction"]): string | nul
 
 function GoalLauncherCard({
   goal,
+  appTitle,
   busyGoal,
   onLaunchGoal,
 }: {
   readonly goal: OperatorGoal | null;
+  readonly appTitle: string;
   readonly busyGoal: boolean;
   readonly onLaunchGoal: (goalText: string) => void;
 }) {
-  const [goalDraft, setGoalDraft] = useState(goal?.goalText ?? EXAMPLE_GOAL);
+  const [goalDraft, setGoalDraft] = useState(goal?.goalText ?? "");
+  const exampleGoal = `Get 500 users for ${appTitle}`;
 
   return (
     <Card className="gap-3 p-4">
@@ -84,7 +84,7 @@ function GoalLauncherCard({
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge variant="info">
             <ShieldCheck className="size-3" aria-hidden="true" />
-            <span>Emulator Mode · Safe Dry-Run</span>
+            <span>Practice run · Nothing is real</span>
           </Badge>
           {goal && (
             <Badge variant={goal.status === "completed" ? "ok" : "warn"}>
@@ -96,9 +96,10 @@ function GoalLauncherCard({
 
       <Alert variant="info">
         <p className="text-xs leading-relaxed">
-          Type <span className="font-mono">/goal &lt;objective&gt;</span> anywhere in vibecel chat
-          or launch below. External posts, outreach, hackathon submissions, and investor calls are
-          strictly Human Airgap gated and never auto-send without your approval.
+          This is a rehearsal. It writes the same plan for every goal and fills each step with an
+          example result. It does not use AI, change your app, or post, email or call anyone. You
+          can also start it by typing <span className="font-mono">/goal &lt;objective&gt;</span> in
+          the chat.
         </p>
       </Alert>
 
@@ -116,7 +117,7 @@ function GoalLauncherCard({
           id="eliza-goal-input"
           rows={2}
           value={goalDraft}
-          placeholder="e.g. Get 500 users for Friday Retainer Cockpit & prep YC/hackathon submission"
+          placeholder={exampleGoal}
           onChange={(event) => setGoalDraft(event.target.value)}
         />
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -124,9 +125,9 @@ function GoalLauncherCard({
             type="button"
             variant="ghost"
             size="sm"
-            onClick={() => setGoalDraft(EXAMPLE_GOAL)}
+            onClick={() => setGoalDraft(exampleGoal)}
           >
-            Load 500-User YC Preset
+            Use the example
           </Button>
           <Button
             type="submit"
@@ -223,6 +224,7 @@ function WorkstreamPipelineCard({
 
                     {task.simulatedOutcome && (
                       <p className="rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground">
+                        <span className="font-medium text-foreground">Example, not a real result: </span>
                         {task.simulatedOutcome}
                       </p>
                     )}
@@ -284,9 +286,9 @@ function InvestorDossierPitchCard({ goal }: { readonly goal: OperatorGoal }) {
             Investor Dossier &amp; Eliza Video CEO Pitch Pack
           </h3>
         </div>
-        <Badge variant="ok">
+        <Badge variant="warn">
           <Video className="size-3" aria-hidden="true" />
-          <span>Bluebox / WebRTC Ready</span>
+          <span>Draft, check every number</span>
         </Badge>
       </div>
 
@@ -319,7 +321,7 @@ function InvestorDossierPitchCard({ goal }: { readonly goal: OperatorGoal }) {
             <div className="rounded-md border border-border bg-card p-2">
               <dt className="text-muted-foreground">Unit Economics</dt>
               <dd className="font-semibold text-foreground tabular-nums">
-                {`$${dossier.unitEconomics.priceUsd}`} · {dossier.unitEconomics.grossMarginPct}% GM
+                {`$${dossier.unitEconomics.priceUsd}`} · {dossier.unitEconomics.grossMarginPct}% GM (assumed)
               </dd>
             </div>
           </dl>
@@ -429,7 +431,7 @@ function OperatorAuditLogCard({ goal }: { readonly goal: OperatorGoal }) {
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <ClipboardList className="size-4 text-primary" aria-hidden="true" />
-          <h3 className="text-sm font-semibold text-foreground">Immutable Operator Audit Log</h3>
+          <h3 className="text-sm font-semibold text-foreground">Practice Log</h3>
         </div>
         <Badge variant="outline" className="tabular-nums">
           {entries.length} events
@@ -466,6 +468,7 @@ export function ElizaCeoPanel({ snapshot, store }: ElizaCeoPanelProps) {
       <GoalLauncherCard
         key={goal?.id ?? "none"}
         goal={goal}
+        appTitle={snapshot.activeWorkspace?.title ?? "my app"}
         busyGoal={growth.busyGoal}
         onLaunchGoal={(goalText) => void store.submitGoal(goalText, "emulator")}
       />

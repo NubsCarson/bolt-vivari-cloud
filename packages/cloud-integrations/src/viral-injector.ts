@@ -154,7 +154,7 @@ export function renderViralOgCardSvg(cfg: ViralGrowthConfig): string {
     54,
     2,
   );
-  const badgeText = cfg.metricBadge?.trim() || (cfg.networkOptIn ? "Live on vibecel Network" : "Live Preview");
+  const badgeText = cfg.metricBadge?.trim() || (cfg.liveUrl ? "Live now" : "Preview");
   const footerText = cfg.attributionEnabled
     ? "Built with vibecel · Join the Network"
     : "Built with vibecel";
