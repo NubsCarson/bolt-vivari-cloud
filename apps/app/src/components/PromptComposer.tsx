@@ -815,7 +815,7 @@ export function PromptComposer({
       }}
       className={`flex flex-col gap-2 rounded-xl border bg-card p-3 shadow-elevated transition-[border-color,box-shadow] focus-within:border-ring ${
         dragActive ? "border-ring bg-surface-elevated" : "border-border"
-      }`}
+      } ${compact ? "min-h-0" : ""}`}
     >
       <AttachmentStrip attachments={attachments} onRemove={removeAttachment} />
 
@@ -896,7 +896,7 @@ export function PromptComposer({
           }
         }}
         className={`resize-none border-none bg-transparent px-1 py-0.5 text-base shadow-none focus-visible:ring-0 sm:text-sm ${
-          compact ? "h-8 min-h-8 lg:h-auto lg:min-h-15" : ""
+          compact ? "max-h-32 min-h-8 lg:max-h-60 lg:min-h-15" : ""
         }`}
       />
 

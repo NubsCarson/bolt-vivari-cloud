@@ -34,7 +34,7 @@ export function FreeAiContinueCard({ snapshot, store, compact = false }: FreeAiC
       role="region"
       aria-label="Continue building options"
       className={`flex flex-col gap-3 rounded-xl border border-border bg-surface-chrome/90 text-left shadow-panel ${
-        compact ? "p-3" : "p-4"
+        compact ? "p-3 max-lg:gap-2 max-lg:p-2" : "p-4"
       }`}
     >
       <div className="flex items-start justify-between gap-2">

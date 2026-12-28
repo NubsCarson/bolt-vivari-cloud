@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { createPlatformApiClient } from "../src/api/client.ts";
 import "../src/main.css";
 import { PlatformApp } from "../src/PlatformApp.tsx";
@@ -33,27 +33,34 @@ const MESSAGES = Array.from({ length: 12 }, (_, index) => ({
   content: { text: index === 11 ? "The newest answer." : `Message number ${String(index)} with a few words in it.` },
   createdAt: index,
 }));
+const SIGNED_IN = {
+  authenticated: true,
+  user: { id: "u-1", googleSub: "g-1", email: "sam@example.test", name: "Sam Stranger", avatarUrl: null, isDemo: false, createdAt: 1, updatedAt: 1 },
+  scopes: [],
+  hasContextScopes: false,
+  isDemo: false,
+  billing: null,
+  freeStarter: { enabled: true, dailyLimit: 3, usedToday: 2, remainingToday: 1, globalExhausted: false },
+};
 const ANSWERS: Readonly<Record<string, unknown>> = {
-  "/api/auth/me": {
-    authenticated: true,
-    user: { id: "u-1", googleSub: "g-1", email: "sam@example.test", name: "Sam Stranger", avatarUrl: null, isDemo: false, createdAt: 1, updatedAt: 1 },
-    scopes: [],
-    hasContextScopes: false,
-    isDemo: false,
-    billing: null,
-    freeStarter: { enabled: true, dailyLimit: 3, usedToday: 2, remainingToday: 1, globalExhausted: false },
-  },
+  "/api/auth/me": SIGNED_IN,
   "/api/health": { ok: true, demoMode: false, allowDemoMode: false, managedProvisioningEnabled: false, freePlatformStarterEnabled: true },
   "/api/workspaces": [PROJECT],
   "/api/workspaces/ws-1": { workspace: PROJECT, messages: MESSAGES, latestSnapshot: null },
   "/api/workspaces/ws-1/snapshots/latest": { files: { "src/App.tsx": "export const App = () => null;" } },
 };
 
-async function open(width: number, height: number) {
+const REQUEST =
+  "Add a page where my customers can see the state of their repair, with the day it is ready, the price, and a button that calls the shop when they have a question. ";
+
+const composerButtonsOutside = (container: HTMLElement) =>
+  outside(boxes(container, "#studio-chat form button"), container.querySelector("#studio-chat")?.getBoundingClientRect() ?? new DOMRect());
+
+async function open(width: number, height: number, answers = ANSWERS) {
   await page.viewport(width, height);
   const store = createPlatformStore(
     createPlatformApiClient((input) => {
-      const body = ANSWERS[input instanceof Request ? new URL(input.url).pathname : String(input)];
+      const body = answers[input instanceof Request ? new URL(input.url).pathname : String(input)];
       return Promise.resolve(Response.json(body ?? { error: "Not part of this test" }, { status: body ? 200 : 404 }));
     }),
     { autoHydrate: false, controllerFactory: createTestStudioController },
@@ -138,6 +145,19 @@ describe("the Studio fits the screen", () => {
     const newest = [...(chat?.querySelectorAll("article") ?? [])].at(-1)?.getBoundingClientRect() ?? screen;
     expect([newest.bottom <= chatBox.bottom + 1, newest.top >= chatBox.top - 1]).toEqual([true, true]);
 
+    const box = container.querySelector<HTMLTextAreaElement>("#studio-prompt-input");
+    if (!box || !chat) throw new Error("The Studio shows its message box and its chat");
+    const emptyHeight = box.clientHeight;
+    await userEvent.fill(box, REQUEST);
+    expect(box.clientHeight).toBeGreaterThan(emptyHeight);
+    expect(box.scrollHeight).toBeLessThanOrEqual(box.clientHeight);
+    await userEvent.fill(box, REQUEST.repeat(20));
+    expect(box.scrollHeight).toBeGreaterThan(box.clientHeight);
+    expect(composerButtonsOutside(container)).toEqual([]);
+    expect(chat.getBoundingClientRect().height).toBeGreaterThan(60);
+    await userEvent.clear(box);
+    expect(box.clientHeight).toBe(emptyHeight);
+
     for (const tab of ["launch", "eliza_ceo"] as const) {
       act(() => store.setActiveTab(tab));
       const panel = container.querySelector('[role="tabpanel"][data-state="active"]');
@@ -152,5 +172,22 @@ describe("the Studio fits the screen", () => {
 
     act(() => store.openModal("command"));
     expect(document.activeElement?.id).toBe("command-palette-search");
+  });
+
+  it.for([[360, 740], [390, 844]] as const)("at %i by %i a long text leaves Send in reach when the free builds are used up", async ([width, height]) => {
+    const { container } = await open(width, height, {
+      ...ANSWERS,
+      "/api/auth/me": {
+        ...SIGNED_IN,
+        freeStarter: { enabled: true, dailyLimit: 3, usedToday: 3, remainingToday: 0, globalExhausted: false },
+      },
+    });
+    const box = container.querySelector<HTMLTextAreaElement>("#studio-prompt-input");
+    if (!box) throw new Error("The Studio shows its message box");
+    expect(container.querySelector("#studio-chat")?.textContent).toContain("You've used your 3 free builds today");
+    expect(composerButtonsOutside(container)).toEqual([]);
+    await userEvent.fill(box, REQUEST.repeat(20));
+    expect(boxes(container, "#studio-chat form button").map(({ name }) => name)).toContain("Send prompt");
+    expect(composerButtonsOutside(container)).toEqual([]);
   });
 });

@@ -432,7 +432,7 @@ function StudioChatRail({
         </div>
       )}
 
-      <div className="flex shrink-0 flex-col gap-2 border-t border-border p-3">
+      <div className="flex min-h-0 flex-col gap-2 border-t border-border p-3">
         <FreeAiContinueCard snapshot={snapshot} store={store} compact />
         <PromptComposer
           lane={selectedLane}
