@@ -1,7 +1,8 @@
-import { createNodeSqliteDbStore } from "@repo/db";
+import { createFieldCipher, createNodeSqliteDbStore } from "@repo/db";
 import { describe, expect, test } from "vitest";
 import { createApiApp } from "../src/app.ts";
 import { createSessionToken, hashSessionToken, SESSION_COOKIE_LOCAL } from "../src/middleware/index.ts";
+import { confirmTestPlan } from "./fixtures/settled-plan.ts";
 import workerDefault, { type BoltCloudWorkerEnv } from "../src/worker.ts";
 
 const VALID_PNG_1X1_DATA_URL =
@@ -415,6 +416,64 @@ describe("Hybrid Free AI: Free Platform Starter, Puter message sync, and statele
       expect(failed).not.toContain("account of the owner");
       status = 429;
       expect(await ask()).toContain("The AI is busy right now. Wait a minute, then try again.");
+    } finally {
+      app.close();
+      db.close();
+    }
+  });
+
+  // spec/billingQuota.md, "Story: Meter credits safely without overspend"
+  test("Enhance and the profile sync tell a failure in plain words too, on the free and on the paid plan", async () => {
+    const db = createNodeSqliteDbStore(":memory:");
+    const masterKey = "hybrid-free-failure-master-key-32";
+    let status = 402;
+    const app = createApiApp({
+      db,
+      env: {
+        ALLOW_DEMO_MODE: "false",
+        MASTER_ENCRYPTION_KEY: masterKey,
+        OPENROUTER_API_KEY: "sk-or-v1-platform-starter-key",
+        STRIPE_SECRET_KEY: "sk_test_fixture",
+      },
+      fetchImpl: (input) => {
+        const { hostname } = new URL(input instanceof Request ? input.url : input);
+        return Promise.resolve(
+          hostname.endsWith("googleapis.com")
+            ? Response.json({ messages: [], items: [] })
+            : Response.json({ error: { message: "The account of the owner has no credit left" } }, { status }),
+        );
+      },
+    });
+    const signIn = (name: string) => {
+      const user = app.repos.users.upsertGoogleUser({ googleSub: name, email: `${name}@example.test`, name, avatarUrl: null });
+      return { id: user.id, cookie: createAuthedCookie(app, user.id) };
+    };
+    const stopped = "The AI stopped before it finished. Please try again.";
+    const busy = "The AI is busy right now. Wait a minute, then try again.";
+    try {
+      const free = signIn("free");
+      const paying = signIn("paying");
+      await confirmTestPlan(app.billingService, paying.id);
+      app.repos.oauthTokens.upsert({
+        userId: paying.id,
+        provider: "google",
+        scopes: ["https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/calendar.readonly"],
+        accessTokenEnc: createFieldCipher(masterKey).encrypt("ya29.test", "oauth:google:access"),
+        refreshTokenEnc: null,
+        expiresAt: Date.now() + 3_600_000,
+      });
+      const enhance = async (cookie: string, freeStarter: boolean): Promise<unknown> =>
+        (await authedRequest(app, cookie, "/api/chat/enhance", { prompt: "Todo list", freeStarter })).json();
+      const sync = async (): Promise<unknown> =>
+        (await authedRequest(app, paying.cookie, "/api/context/sync", { mode: "google_live" })).json();
+
+      expect(await enhance(free.cookie, true)).toEqual({ code: "FREE_MODEL_UNAVAILABLE", error: stopped });
+      expect(await enhance(paying.cookie, false)).toEqual({ code: "OPENROUTER_HTTP_402", error: stopped });
+      expect(await sync()).toEqual({ code: "CONTEXT_SYNC_FAILED", error: stopped });
+      status = 429;
+      expect(await enhance(free.cookie, true)).toEqual({ code: "FREE_MODEL_UNAVAILABLE", error: busy });
+      expect(await enhance(paying.cookie, false)).toEqual({ code: "OPENROUTER_HTTP_429", error: busy });
+      expect(await sync()).toEqual({ code: "CONTEXT_SYNC_FAILED", error: busy });
     } finally {
       app.close();
       db.close();

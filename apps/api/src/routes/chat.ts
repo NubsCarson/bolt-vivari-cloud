@@ -945,11 +945,18 @@ function readProviderReason(raw: string): string {
   }
 }
 
-function publicAiErrorMessage(code: string, ownKeyReason?: string): string {
-  if (ownKeyReason) {
-    return `Your AI provider answered: ${readProviderReason(ownKeyReason).slice(0, 200).replace(/\.+$/, "")}. Check your key and its limits, then try again.`;
+// spec/billingQuota.md, "Story: Meter credits safely without overspend"
+export function publicAiErrorMessage(
+  error: { readonly code: string; readonly message: string },
+  usesOwnKey = false,
+): string {
+  if (error.code === "NO_CLOUD_PROVIDER_CONFIGURED") {
+    return error.message;
   }
-  return code.endsWith("_429")
+  if (usesOwnKey) {
+    return `Your AI provider answered: ${readProviderReason(error.message).slice(0, 200).replace(/\.+$/, "")}. Check your key and its limits, then try again.`;
+  }
+  return error.code.endsWith("_429")
     ? "The AI is busy right now. Wait a minute, then try again."
     : "The AI stopped before it finished. Please try again.";
 }
@@ -971,9 +978,7 @@ function mapAgentEventToSse(event: AgentStreamEvent, usesOwnKey: boolean): Works
     return event;
   }
   if (event.type === "error") {
-    return event.code === "NO_CLOUD_PROVIDER_CONFIGURED"
-      ? event
-      : { ...event, message: publicAiErrorMessage(event.code, usesOwnKey ? event.message : undefined) };
+    return { ...event, message: publicAiErrorMessage(event, usesOwnKey) };
   }
   return null;
 }
@@ -1382,7 +1387,7 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
           enqueue({
             type: "error",
             code: "CHAT_STREAM_ERROR",
-            message: publicAiErrorMessage("CHAT_STREAM_ERROR"),
+            message: publicAiErrorMessage({ code: "CHAT_STREAM_ERROR", message: "" }),
             retryable: true,
           });
           enqueue({ type: "done", finishReason: "aborted" });
@@ -1643,8 +1648,8 @@ async function executeEnhanceRequest(
         {
           code: "FREE_MODEL_UNAVAILABLE",
           error:
-            err instanceof Error
-              ? err.message
+            err instanceof EnhancePromptError
+              ? publicAiErrorMessage(err, Boolean(byok?.freeOnly) && err.code.includes("_HTTP_"))
               : isPlatformFreeStarter
                 ? "Instant free starter model is temporarily unavailable. Continue free with Puter or retry."
                 : "OpenRouter could not enhance the prompt. Check your key and free-model limits.",
@@ -1654,7 +1659,7 @@ async function executeEnhanceRequest(
     }
     if (err instanceof EnhancePromptError) {
       const status = err.status >= 400 && err.status < 600 ? err.status : 502;
-      return jsonResponse({ code: err.code, error: err.message }, status);
+      return jsonResponse({ code: err.code, error: publicAiErrorMessage(err) }, status);
     }
     throw err;
   }

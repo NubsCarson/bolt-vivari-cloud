@@ -5,6 +5,7 @@ import {
   DEFAULT_CLOUD_LANE_MODELS,
   lookupModelPricing,
   OPENROUTER_LANE_FALLBACK_MODELS,
+  ProviderHttpError,
   quoteExactWirePayload,
   QuoteValidationError,
   type PlatformExtractContextInput,
@@ -40,6 +41,7 @@ import {
   syncPersonalContext,
 } from "@repo/context-engine";
 import { z } from "zod";
+import { publicAiErrorMessage } from "./chat.ts";
 
 export interface ContextRouteSession {
   readonly user: UserProfile;
@@ -526,7 +528,12 @@ async function executeContextSync(
       const status = err.status === 401 || err.status === 403 ? err.status : 502;
       return jsonResponse({ code: err.code, error: err.message }, status);
     }
-    const message = err instanceof Error ? err.message : "Failed to sync personal context.";
+    const message =
+      err instanceof ProviderHttpError
+        ? publicAiErrorMessage(err)
+        : err instanceof Error
+          ? err.message
+          : "Failed to sync personal context.";
     return jsonResponse({ code: "CONTEXT_SYNC_FAILED", error: message }, 502);
   }
 }

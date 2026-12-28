@@ -101,7 +101,9 @@ describe("Free OpenRouter inference and paid cloud isolation", () => {
       rateLimited = true;
       expect(await (await request(chat, prompt)).text()).toContain("Your AI provider answered: Rate limited. Check your key");
       expect(await (await request(repair, repairBody)).text()).toContain("Rate limited");
-      expect((await request(enhance, prompt)).status).toBe(502);
+      reply = await request(enhance, prompt);
+      expect(reply.status).toBe(502);
+      expect(await reply.text()).toContain("Your AI provider answered: Rate limited. Check your key");
       expect(requests).toHaveLength(6);
       for (const call of requests) {
         expect(call.path).toBe("https://openrouter.ai/api/v1/chat/completions");
