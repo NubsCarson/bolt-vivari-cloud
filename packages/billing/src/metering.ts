@@ -2445,6 +2445,9 @@ function recordPlanPaymentInTx(ctx: MeteringContext, input: PlanPaymentInput): P
         ...(base.lastEventAt === 0 && isLatestPeriod && !input.isUpgrade
           ? { periodStart: payment.periodStart, periodEnd: payment.periodEnd }
           : {}),
+        ...(earlier?.applied && base.creditPeriodStart === earlier.periodStart
+          ? { creditPeriodStart: payment.periodStart }
+          : {}),
         ...(reopens ? { closed: null, stopEventId: null, collectionStoppedAt: null } : {}),
       },
       input.eventId,
@@ -2470,7 +2473,7 @@ function recordPlanPaymentInTx(ctx: MeteringContext, input: PlanPaymentInput): P
     notes.push(note);
   }
   const kept = selectSubscription(ctx.db, input.userId)?.stripeSubscriptionId;
-  if (isNewPayment && kept && kept !== input.subscriptionId) {
+  if (isNewPayment && base.closed !== "ended" && kept && kept !== input.subscriptionId) {
     const note = `${formatUsdCents(input.amountCents)} was paid for a second plan (${input.subscriptionId}). The customer keeps ${kept}. Please refund the second payment in Stripe.`;
     recordOwnerNote(ctx, "second_plan_paid", input.userId, note, {
       paymentKey: input.paymentKey,

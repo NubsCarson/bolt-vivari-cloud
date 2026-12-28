@@ -97,6 +97,16 @@ describe("notices that are late, repeated or in the wrong order", () => {
     });
   });
 
+  test("a purchase that is told days late, page first, still gives back the right part", async () => {
+    const ana = await shop.signIn("ana");
+    const paid = shop.stripe.payCheckout(await ana.openCheckout("subscription", "pro"));
+    vi.setSystemTime(START + 3 * DAY);
+    await shop.stripe.sendAll([...paid].reverse());
+    expect((await ana.account()).subscription.periodEnd).toBe(Date.UTC(2027, 1, 5, 12, 0, 0));
+    await shop.stripe.sendAll(shop.stripe.refund(lastCharge().id, 500));
+    expect((await ana.account()).summary).toMatchObject({ tier: "pro", monthlyRemaining: 1500 });
+  });
+
   test("two notices from the same second end with what Stripe says now", async () => {
     const ana = await shop.signIn("ana");
     await ana.buy("subscription", "pro");
