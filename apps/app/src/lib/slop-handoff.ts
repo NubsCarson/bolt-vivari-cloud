@@ -79,7 +79,11 @@ export function buildSlopHandoffPrompt(input: {
   if (input.githubRepoUrl) {
     lines.push(`GitHub: ${input.githubRepoUrl}`);
   } else {
-    lines.push("Source: Attach or import the exported Vibecel ZIP archive.");
+    lines.push(
+      input.agentName
+        ? "Source: The ZIP downloaded from Vibecel."
+        : "Source: Not on GitHub yet. slop.tech reads code from a public GitHub repository.",
+    );
   }
 
   if (topFiles.length > 0) {

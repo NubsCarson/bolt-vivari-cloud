@@ -1055,6 +1055,12 @@ function SlopTechHandoffSection({ snapshot, store }: PublishDialogProps) {
         Hand your project straight to slop.tech.
       </p>
 
+      {!githubRepoUrl && (
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          slop.tech reads your code from a public GitHub repository, not from a ZIP. Send it to GitHub first.
+        </p>
+      )}
+
       {githubRepoUrl && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface-chrome/80 px-3 py-2 text-xs shadow-inset">
           <span className="text-muted-foreground">GitHub repo included in handoff</span>
@@ -1089,7 +1095,7 @@ function SlopTechHandoffSection({ snapshot, store }: PublishDialogProps) {
           className="h-8 gap-1.5 rounded-lg bg-surface-elevated px-3 text-xs shadow-control"
         >
           <Download className="size-3.5" aria-hidden="true" />
-          <span>Download ZIP for slop.tech</span>
+          <span>Download ZIP</span>
         </Button>
         {feedback && (
           <span

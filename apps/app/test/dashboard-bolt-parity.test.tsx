@@ -577,7 +577,11 @@ describe("Dashboard, Sidebar, Imports, Studio Power-Up & User-Owned Publish", ()
       expect(publishDialog?.textContent).toContain(
         "Ready for cloud sandboxes, CI checks, production Cloudflare hosting, or iOS/Android builds? Hand your project straight to slop.tech.",
       );
-      expect(publishDialog?.textContent).toContain("Download ZIP for slop.tech");
+      expect(publishDialog?.textContent).toContain("Download ZIP");
+      expect(publishDialog?.textContent).not.toContain("ZIP for slop.tech");
+      expect(publishDialog?.textContent).toContain(
+        "slop.tech reads your code from a public GitHub repository, not from a ZIP. Send it to GitHub first.",
+      );
       expect(publishDialog?.textContent).toContain("Claude Desktop");
       expect(publishDialog?.textContent).toContain("Antigravity");
       expect(publishDialog?.textContent).toContain("Grok Build");
@@ -593,6 +597,7 @@ describe("Dashboard, Sidebar, Imports, Studio Power-Up & User-Owned Publish", ()
       expect(openedUrls).toEqual(["https://slop.tech/"]);
       expect(copiedTexts[0]).toContain("Project: Studio Fork");
       expect(copiedTexts[0]).toContain("src/App.tsx");
+      expect(copiedTexts[0]).toContain("slop.tech reads code from a public GitHub repository.");
       expect(publishDialog?.textContent).toContain("Copied handoff prompt!");
 
       const claudeBtn = [...(publishDialog?.querySelectorAll("button") ?? [])].find((btn) =>
