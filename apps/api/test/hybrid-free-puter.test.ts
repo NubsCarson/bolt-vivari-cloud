@@ -124,6 +124,32 @@ describe("Hybrid Free AI: Free Platform Starter, Puter message sync, and statele
     expect(doFetchCount).toBe(0);
   });
 
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  test("serves the app page on its own addresses and passes every other address to the files, 404 included", async () => {
+    const env: BoltCloudWorkerEnv = {
+      BOLT_STATE: {
+        idFromName: (name: string) => ({ toString: () => name }),
+        get: () => ({ fetch: () => Promise.reject(new Error("unexpected DO call")) }),
+      },
+      ASSETS: {
+        fetch: (request: Request) => {
+          const found = new URL(request.url).pathname === "/";
+          return Promise.resolve(new Response(found ? "app page" : "not found page", { status: found ? 200 : 404 }));
+        },
+      },
+    };
+    const read = async (address: string) => {
+      const res = await workerDefault.fetch(new Request(`https://vibecel.dev${address}`), env);
+      return [address, res.status, await res.text(), res.headers.get("x-frame-options")];
+    };
+    for (const address of ["/", "/w/ws_1", "/w/ws_1/", "/billing/return?status=success"]) {
+      expect(await read(address)).toEqual([address, 200, "app page", "DENY"]);
+    }
+    for (const address of ["/w", "/w/ws_1/extra", "/billing", "/no/such/page", "/assets/gone.js"]) {
+      expect(await read(address)).toEqual([address, 404, "not found page", "DENY"]);
+    }
+  });
+
   test("Free Platform Starter enforces $0 wire max_price, 3-turn durable quota, global cap, and preserves 402 without opt-in", async () => {
     const db = createNodeSqliteDbStore(":memory:");
     const capturedCalls: Array<{

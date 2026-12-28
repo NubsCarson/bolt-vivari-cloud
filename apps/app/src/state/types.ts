@@ -64,6 +64,7 @@ export interface BillingReturn {
   readonly bought: "plan" | "topup";
 }
 
+export type UnavailableReason = "page" | "project" | "sign_in";
 export type ModalKind = "billing" | "privacy" | "publish" | "env" | "command" | "import" | null;
 export type BillingModalTab = "plans" | "models";
 export type ImportModalTab = "github" | "folder" | "zip";
@@ -287,7 +288,8 @@ export interface PlatformSnapshot {
   readonly route:
     | { readonly kind: "home" }
     | { readonly kind: "studio"; readonly workspaceId: string }
-    | { readonly kind: "puter_auth" };
+    | { readonly kind: "puter_auth" }
+    | { readonly kind: "unavailable"; readonly reason: UnavailableReason };
   readonly auth: AuthMeResponse;
   readonly context: ContextProfileResponse;
   readonly workspaces: readonly Workspace[];

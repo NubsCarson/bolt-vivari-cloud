@@ -495,6 +495,22 @@ async function handleApiWorkerRequest(
   return await stub.fetch(boundedRequest);
 }
 
+function isAppPagePath(pathname: string): boolean {
+  return pathname === "/billing/return" || /^\/w\/[^/]+\/?$/.test(pathname);
+}
+
+async function fetchAppPage(
+  request: Request,
+  url: URL,
+  assets: AssetsFetcherLike,
+): Promise<Response> {
+  const method = request.method.toUpperCase() === "HEAD" ? "HEAD" : "GET";
+  const page = await assets.fetch(new Request(new URL("/", url.origin).toString(), { method }));
+  return page.status === 200
+    ? page
+    : await assets.fetch(new Request(new URL("/index.html", url.origin).toString(), { method }));
+}
+
 async function handlePuterAuthBridge(
   request: Request,
   url: URL,
@@ -507,14 +523,7 @@ async function handlePuterAuthBridge(
     });
   }
   const fetchMethod = request.method.toUpperCase() === "HEAD" ? "HEAD" : "GET";
-  let assetResponse = await assets.fetch(
-    new Request(new URL("/", url.origin).toString(), { method: fetchMethod }),
-  );
-  if (assetResponse.status !== 200) {
-    assetResponse = await assets.fetch(
-      new Request(new URL("/index.html", url.origin).toString(), { method: fetchMethod }),
-    );
-  }
+  const assetResponse = await fetchAppPage(request, url, assets);
   const headers = new Headers(assetResponse.headers);
   headers.delete("cross-origin-embedder-policy");
   headers.set("cross-origin-opener-policy", "same-origin-allow-popups");
@@ -642,7 +651,9 @@ export default {
       });
     }
 
-    const assetResponse = await env.ASSETS.fetch(request);
+    const assetResponse = isAppPagePath(url.pathname)
+      ? await fetchAppPage(request, url, env.ASSETS)
+      : await env.ASSETS.fetch(request);
     return withSpaIsolationHeaders(url.pathname, assetResponse);
   },
 };

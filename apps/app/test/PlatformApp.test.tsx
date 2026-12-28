@@ -780,8 +780,8 @@ function makeMockApi(options?: {
   };
 }
 
-function mountApp(api: PlatformApiClient) {
-  window.history.replaceState({}, "", "/");
+function mountApp(api: PlatformApiClient, address = "/") {
+  window.history.replaceState({}, "", address);
   const store = createPlatformStore(api, {
     autoHydrate: false,
     controllerFactory: () => createTestStudioController(),
@@ -879,6 +879,49 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
     act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Expand chat sidebar"]')?.click());
     expect(chat?.hidden).toBe(false);
     expect(chat?.querySelector("textarea")).toBe(composer);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("says so when a page or a project does not exist, or needs a sign-in, instead of loading forever", async () => {
+    const visit = async (address: string, signedIn: boolean) => {
+      const base = makeMockApi({ initialAuthenticatedRealUser: signedIn });
+      const { store, container, root } = mountApp({
+        ...base,
+        getWorkspace: () => Promise.reject(new ApiHttpError(404, "Workspace not found")),
+      }, address);
+      await act(async () => {
+        await store.hydrate();
+        root.render(<PlatformApp store={store} />);
+      });
+      return { store, container };
+    };
+
+    for (const [address, signedIn, heading] of [
+      ["/no/such/page", false, "This page does not exist"],
+      ["/w", true, "This page does not exist"],
+      ["/w/%E0%A4%A", true, "This page does not exist"],
+      ["/w/gone", true, "This project does not exist"],
+      ["/w/private", false, "Sign in to open this project"],
+    ] as const) {
+      const { store, container } = await visit(address, signedIn);
+      expect([address, container.querySelector("main h1")?.textContent]).toEqual([address, heading]);
+      expect(container.textContent).not.toContain("Starting live preview");
+      expect(container.querySelector("textarea")).toBeNull();
+      expect(store.getSnapshot().urgentAlert).toBeNull();
+      expect(container.querySelectorAll('main button[data-auth-url="/api/auth/google/start?mode=signin"]'))
+        .toHaveLength(heading.startsWith("Sign in") ? 1 : 0);
+
+      act(() => {
+        [...container.querySelectorAll<HTMLButtonElement>("main button")]
+          .find((button) => button.textContent === "Go to the home page")?.click();
+      });
+      expect(window.location.pathname).toBe("/");
+      expect(container.querySelector("textarea")).not.toBeNull();
+      await unmountAll();
+    }
+
+    const { container } = await visit("/billing/return?status=canceled&bought=plan", true);
+    expect(container.querySelector("textarea")).not.toBeNull();
   });
 
   // spec/billingQuota.md, "Story: Meter credits safely without overspend"

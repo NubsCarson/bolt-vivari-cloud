@@ -83,6 +83,8 @@ export const WORKER_FIRST_ASSET_PATTERNS = [
   "/__vv-preview/*",
   "/preview",
   "/preview/*",
+  "/w/*",
+  "/billing/return",
 ] as const;
 
 export function forwardedWorkerEnv(
@@ -122,7 +124,7 @@ export function makeBoltCloudWorker(
     assets: {
       directory: assets.directory,
       hash: assets.hash,
-      notFoundHandling: "single-page-application",
+      notFoundHandling: "404-page",
       runWorkerFirst: [...WORKER_FIRST_ASSET_PATTERNS],
     },
     limits: {

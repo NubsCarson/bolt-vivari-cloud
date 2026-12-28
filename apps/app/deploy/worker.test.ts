@@ -26,6 +26,8 @@ const WORKER_FIRST_ASSET_PATTERNS = [
   "/__vv-preview/*",
   "/preview",
   "/preview/*",
+  "/w/*",
+  "/billing/return",
 ];
 
 function assertAlchemyConfigParity(): void {
@@ -33,6 +35,7 @@ function assertAlchemyConfigParity(): void {
   for (const pattern of WORKER_FIRST_ASSET_PATTERNS) {
     expect(alchemySource).toContain(`"${pattern}"`);
   }
+  expect(alchemySource).toContain('notFoundHandling: "404-page",\n      runWorkerFirst');
   for (const envKey of [
     "PROJECT_DAILY_SPEND_CAP_CENTS",
     "PROJECT_TOTAL_SPEND_CAP_CENTS",
@@ -81,7 +84,7 @@ const AppStack = Alchemy.Stack(
       assets: {
         directory: assets.directory,
         hash: assets.hash,
-        notFoundHandling: "single-page-application",
+        notFoundHandling: "404-page",
         runWorkerFirst: WORKER_FIRST_ASSET_PATTERNS,
       },
       limits: {
@@ -200,6 +203,23 @@ test(
 
     assertAlchemyConfigParity();
     yield* Effect.promise(() => assertPuterAuthBridge(base));
+
+    for (const [appPath, status] of [
+      ["/w/workspace-deep-link/", 200],
+      ["/billing/return?status=success&bought=plan", 200],
+      ["/no/such/page", 404],
+      ["/w", 404],
+      ["/w/workspace-deep-link/extra", 404],
+      ["/assets/gone-after-a-deploy.js", 404],
+    ] as const) {
+      const res = yield* Effect.promise(() => fetch(`${base}${appPath}`));
+      expect([appPath, res.status]).toEqual([appPath, status]);
+      expect(res.headers.get("cross-origin-opener-policy")).toBe("same-origin");
+      expect(yield* Effect.promise(() => res.text())).toContain('id="root"');
+    }
+    const privacyRes = yield* Effect.promise(() => fetch(`${base}/privacy`));
+    expect(privacyRes.status).toBe(200);
+    expect(yield* Effect.promise(() => privacyRes.text())).toContain("Privacy Policy");
 
     const vivariWorkerRes = yield* Effect.promise(() =>
       fetch(`${base}/assets/process-worker-BmvL8ir5.js`, { method: "HEAD" }),

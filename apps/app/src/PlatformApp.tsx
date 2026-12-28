@@ -12,6 +12,7 @@ import { PublishDialog } from "./components/PublishDialog.tsx";
 import { PuterAuthBridge } from "./components/PuterAuthBridge.tsx";
 import { StudioWorkbench } from "./components/StudioWorkbench.tsx";
 import { TopBar } from "./components/TopBar.tsx";
+import { UnavailablePage } from "./components/UnavailablePage.tsx";
 import { WorkspaceSidebar } from "./components/WorkspaceSidebar.tsx";
 import { type PlatformStore, createPlatformStore } from "./state/platform-store.ts";
 
@@ -106,6 +107,8 @@ export function PlatformApp({ store }: PlatformAppProps) {
         <div className={`flex min-w-0 flex-1 flex-col ${isStudio ? "min-h-0 overflow-hidden" : ""}`}>
           {isStudio ? (
             <StudioWorkbench snapshot={snapshot} store={activeStore} />
+          ) : snapshot.route.kind === "unavailable" ? (
+            <UnavailablePage reason={snapshot.route.reason} store={activeStore} />
           ) : (
             <ChatHome snapshot={snapshot} store={activeStore} />
           )}

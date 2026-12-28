@@ -66,6 +66,7 @@ export type {
   StreamingAssistantDraft,
   StudioTab,
   ThemePreference,
+  UnavailableReason,
   VibeCloudState,
 } from "./types.ts";
 
@@ -86,14 +87,22 @@ function applyThemeToDocument(pref: ThemePreference): "light" | "dark" {
   return resolved;
 }
 
+const HOME_PATHS: ReadonlySet<string> = new Set(["/", "/index.html", "/billing/return"]);
+
 function parseRouteFromLocation(): PlatformSnapshot["route"] {
   if (typeof window === "undefined") return { kind: "home" };
   const pathname = window.location.pathname;
   if (pathname === "/auth/puter" || pathname === "/auth/puter/") {
     return { kind: "puter_auth" };
   }
-  const match = /^\/w\/([^/?#]+)/.exec(pathname);
-  return match?.[1] ? { kind: "studio", workspaceId: decodeURIComponent(match[1]) } : { kind: "home" };
+  if (HOME_PATHS.has(pathname)) return { kind: "home" };
+  const match = /^\/w\/([^/]+)\/?$/.exec(pathname);
+  if (!match?.[1]) return { kind: "unavailable", reason: "page" };
+  try {
+    return { kind: "studio", workspaceId: decodeURIComponent(match[1]) };
+  } catch {
+    return { kind: "unavailable", reason: "page" };
+  }
 }
 
 function parseBillingReturnFromLocation(): PlatformSnapshot["billingReturn"] {
@@ -557,8 +566,10 @@ function attachWindowStoreHandlers(
     const cur = getState();
     if (nextRoute.kind === "home") {
       setState({ route: nextRoute, viewState: deriveHomeViewState(cur.auth, cur.context) });
-    } else if (nextRoute.kind === "puter_auth") {
+    } else if (nextRoute.kind !== "studio") {
       setState({ route: nextRoute });
+    } else if (!cur.auth.authenticated) {
+      setState({ route: { kind: "unavailable", reason: "sign_in" } });
     } else {
       void openWorkspace(nextRoute.workspaceId);
     }
@@ -639,6 +650,9 @@ async function runHydrateFlow(
       initialized: true,
       ...(oauthError ? { urgentAlert: oauthError } : {}),
       viewState: auth.authenticated ? "CHAT_HOME" : "ANON_HOME",
+      ...(!auth.authenticated && getState().route.kind === "studio"
+        ? { route: { kind: "unavailable", reason: "sign_in" } }
+        : {}),
     });
     if (auth.authenticated) {
       await fetchAuthenticatedData(api, getState, setState);

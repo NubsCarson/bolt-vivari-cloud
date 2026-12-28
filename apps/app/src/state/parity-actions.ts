@@ -1,5 +1,5 @@
 import type { FreeWorkspaceMode, Workspace } from "@repo/contracts";
-import type { PlatformApiClient } from "../api/client.ts";
+import { ApiHttpError, type PlatformApiClient } from "../api/client.ts";
 import { loadLockedFiles, saveLockedFiles } from "../lib/project-import.ts";
 import { buildLocalFileTree, type VivariStudioController } from "../vivari/bridge.ts";
 import {
@@ -877,6 +877,10 @@ export function createWorkspaceParityActions(
       }
       await ensureWorkspacePreviewRunning(controller, detail.workspace.id, files);
     } catch (err) {
+      if (err instanceof ApiHttpError && err.status === 404) {
+        kernel.setState({ route: { kind: "unavailable", reason: "project" } });
+        return;
+      }
       kernel.setState({
         urgentAlert: err instanceof Error ? err.message : "Could not open workspace.",
         viewState: "STUDIO_READY",

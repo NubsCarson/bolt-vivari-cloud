@@ -147,6 +147,10 @@ function localVivariAssets(): Plugin {
       server.middlewares.use(serveCachedVivariFile);
     },
     closeBundle() {
+      const appPage = path.join(outDir, "index.html");
+      if (existsSync(appPage)) {
+        copyFileSync(appPage, path.join(outDir, "404.html"));
+      }
       copyVivariCacheDir(
         path.resolve(import.meta.dirname, ".cache/vivari-assets"),
         path.join(outDir, "assets"),
@@ -164,8 +168,23 @@ function localVivariAssets(): Plugin {
   };
 }
 
+function localPublicPages(): Plugin {
+  return {
+    name: "local-public-pages",
+    configureServer(server) {
+      server.middlewares.use((req, _res, next) => {
+        const page = /^\/([a-z-]+)\/?(?:\?.*)?$/.exec(req.url ?? "")?.[1];
+        if (page && existsSync(path.resolve(import.meta.dirname, "public", page, "index.html"))) {
+          req.url = `/${page}/index.html`;
+        }
+        next();
+      });
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [localVivariPreview(), localVivariAssets(), vibelang(), react(), tailwindcss(), ...vibestackVite()],
+  plugins: [localVivariPreview(), localVivariAssets(), localPublicPages(), vibelang(), react(), tailwindcss(), ...vibestackVite()],
   optimizeDeps: {
     exclude: ["@vivari/core"],
   },
