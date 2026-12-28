@@ -67,6 +67,13 @@ describe("payments that work, as a signed-in customer", () => {
     expect((await ana.account()).summary.walletBalanceCents).toBeGreaterThan(cents * 0.9);
   });
 
+  test("every payment page asks for US dollars only, because the credit is counted in US dollars", async () => {
+    const ana = await shop.signIn("ana");
+    await ana.buy("subscription", "pro");
+    await ana.buy("topup", "pack_1000");
+    expect([...shop.stripe.checkouts.values()].map((page) => page.onlyDollars)).toEqual([true, true]);
+  });
+
   test("a customer without a plan is refused a top-up before any payment page opens", async () => {
     const ana = await shop.signIn("ana");
     const answer = await ana.call("POST", "/api/billing/checkout", {

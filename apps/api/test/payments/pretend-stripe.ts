@@ -46,6 +46,7 @@ interface CheckoutRecord {
   readonly price: PretendPrice;
   readonly successUrl: string;
   readonly cancelUrl: string;
+  readonly onlyDollars: boolean;
   status: "open" | "complete" | "expired";
   subscriptionId: string | null;
   invoiceId: string | null;
@@ -278,6 +279,7 @@ export class PretendStripe {
       price,
       successUrl: "",
       cancelUrl: "",
+      onlyDollars: true,
       status: "open",
       subscriptionId: null,
       invoiceId: null,
@@ -1085,6 +1087,7 @@ export class PretendStripe {
       price,
       successUrl: form.get("success_url") ?? "",
       cancelUrl: form.get("cancel_url") ?? "",
+      onlyDollars: form.get("adaptive_pricing[enabled]") === "false",
       status: "open",
       subscriptionId: null,
       invoiceId: null,

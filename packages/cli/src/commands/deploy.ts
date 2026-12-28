@@ -116,7 +116,7 @@ export async function runDeploy(
   }
 
   const action: DeploySummary["action"] = flags["dry-run"] ? "plan" : flags.destroy ? "destroy" : "deploy";
-  const args = ["--fast-distilled", action, "--stage", target.stage, "--config", configPath];
+  const args = ["--fast-distilled", action, "--stage", flags.stage?.trim() ?? target.stage, "--config", configPath];
   if (action !== "plan") args.push("--yes", "--no-input");
   if (ctx.json) args.push("--log-format", "json");
 

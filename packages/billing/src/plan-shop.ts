@@ -481,6 +481,7 @@ async function openCheckout(
       customer,
       client_reference_id: input.userId,
       line_items: [{ price: priceId, quantity: 1 }],
+      adaptive_pricing: { enabled: false },
       success_url: input.successUrl,
       cancel_url: input.cancelUrl,
       metadata: { userId: input.userId, kind: input.kind, targetId: target },
