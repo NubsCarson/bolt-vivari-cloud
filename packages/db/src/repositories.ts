@@ -28,6 +28,7 @@ import type {
   WorkspaceRuntimeAdapterId,
   WorkspaceSnapshot,
 } from "@repo/contracts";
+import { isUnansweredFirstPrompt } from "@repo/contracts";
 import { createGrowthRepositories, DEMO_PORTFOLIO_TEMPLATE_ID } from "./growth-repositories.ts";
 import type { DbStore } from "./store.ts";
 
@@ -711,8 +712,21 @@ function createWorkspacesRepo(db: DbStore) {
   return workspaces;
 }
 
+interface ChatMessageDraft {
+  readonly workspaceId: string;
+  readonly role: ChatMessageRole;
+  readonly content: ChatMessageContent;
+  readonly modelId?: string | null;
+  readonly lane?: ModelLane | null;
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly costMicroUsd?: number;
+  readonly creditsCharged?: number;
+  readonly createdAt?: number;
+}
+
 function createChatMessagesRepo(db: DbStore) {
-  return {
+  const chatMessages = {
     listByWorkspaceId(workspaceId: string, limit?: number): readonly ChatMessage[] {
       if (typeof limit === "number" && Number.isInteger(limit) && limit > 0) {
         return db
@@ -771,18 +785,7 @@ function createChatMessagesRepo(db: DbStore) {
       db.execute("UPDATE workspaces SET updated_at = ? WHERE id = ?", [Date.now(), workspaceId]);
       return res.changes;
     },
-    append(input: {
-      readonly workspaceId: string;
-      readonly role: ChatMessageRole;
-      readonly content: ChatMessageContent;
-      readonly modelId?: string | null;
-      readonly lane?: ModelLane | null;
-      readonly inputTokens?: number;
-      readonly outputTokens?: number;
-      readonly costMicroUsd?: number;
-      readonly creditsCharged?: number;
-      readonly createdAt?: number;
-    }): ChatMessage {
+    append(input: ChatMessageDraft): ChatMessage {
       const id = `msg_${randomUUID()}`;
       const createdAt = input.createdAt ?? Date.now();
       db.execute(
@@ -818,7 +821,25 @@ function createChatMessagesRepo(db: DbStore) {
         createdAt,
       };
     },
+    // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+    appendPrompt(input: ChatMessageDraft): ChatMessage {
+      const stored = chatMessages.listByWorkspaceId(input.workspaceId, 2);
+      const [first] = stored;
+      if (!first || !isUnansweredFirstPrompt(stored, input.content.text)) {
+        return chatMessages.append(input);
+      }
+      const content = { ...first.content, ...input.content };
+      const lane = input.lane ?? first.lane;
+      db.execute("UPDATE chat_messages SET content_json = ?, lane = ? WHERE id = ?", [
+        JSON.stringify(content),
+        lane,
+        first.id,
+      ]);
+      db.execute("UPDATE workspaces SET updated_at = ? WHERE id = ?", [Date.now(), input.workspaceId]);
+      return { ...first, content, lane };
+    },
   };
+  return chatMessages;
 }
 
 function createSnapshotsRepo(

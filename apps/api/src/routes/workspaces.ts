@@ -53,7 +53,7 @@ const createWorkspaceSchema = z.object({
   mode: z.enum(["chat", "studio"]).optional(),
   templateId: z.string().trim().max(80).optional(),
   suggestionId: z.string().trim().max(120).optional(),
-  seedPrompt: z.string().trim().min(1).max(8000).optional(),
+  seedPrompt: z.string().trim().min(1).max(60_000).optional(),
   freeMode: z.enum(["starter", "puter"]).optional(),
   freeStarter: z.boolean().optional(),
 });
@@ -803,7 +803,7 @@ async function handleSyncWorkspaceMessages(
   const nextMode: WorkspaceMode =
     mode === "studio" || cleanFileOps.length > 0 ? "studio" : workspace.mode;
   const synced = deps.db.transaction(() => {
-    const userMessage = deps.repos.chatMessages.append({
+    const userMessage = deps.repos.chatMessages.appendPrompt({
       workspaceId: workspace.id,
       role: "user",
       content: { text: userContent },

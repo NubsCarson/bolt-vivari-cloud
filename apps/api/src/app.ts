@@ -729,7 +729,8 @@ function buildApiChatRoutes(params: {
       repos.workspaces.findByIdForUser(workspaceId, userId) ?? null,
     listWorkspaceMessages: (workspaceId, limit) =>
       repos.chatMessages.listByWorkspaceId(workspaceId, limit),
-    appendChatMessage: (input) => repos.chatMessages.append(input),
+    appendChatMessage: (input) =>
+      input.role === "user" ? repos.chatMessages.appendPrompt(input) : repos.chatMessages.append(input),
     updateWorkspaceMode: (workspaceId, mode) => {
       db.execute("UPDATE workspaces SET mode = ?, updated_at = ? WHERE id = ?", [
         mode,

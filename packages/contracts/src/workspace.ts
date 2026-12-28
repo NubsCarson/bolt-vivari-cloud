@@ -80,6 +80,14 @@ export interface ChatMessage {
   readonly createdAt: number;
 }
 
+export function isUnansweredFirstPrompt(
+  messages: readonly Pick<ChatMessage, "role" | "content">[],
+  prompt: string,
+): boolean {
+  const [first, ...later] = messages;
+  return later.length === 0 && first?.role === "user" && first.content.text === prompt;
+}
+
 export interface SnapshotManifestEntry {
   readonly sha256: string;
   readonly size: number;

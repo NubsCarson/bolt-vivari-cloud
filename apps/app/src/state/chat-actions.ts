@@ -13,6 +13,7 @@ import type {
   WorkspaceSnapshotSummary,
   WorkspaceSseEvent,
 } from "@repo/contracts";
+import { isUnansweredFirstPrompt } from "@repo/contracts";
 import {
   ApiHttpError,
   type PlatformApiClient,
@@ -45,6 +46,7 @@ import {
 } from "./types.ts";
 
 const PENDING_PROMPT_STORAGE_KEY = "vibecel_pending_prompt";
+const MAX_SEED_PROMPT_BYTES = 60_000;
 
 const DEV_SERVER_CMD =
   /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|preview)\b|\b(?:vite|next\s+dev|astro\s+dev|nuxt\s+dev)\b/i;
@@ -204,6 +206,9 @@ async function ensureWorkspaceForPrompt(
   const workspace = await api.createWorkspace({
     title: prompt.slice(0, 60),
     mode: forceStudio ? "studio" : "chat",
+    ...(new TextEncoder().encode(JSON.stringify(prompt)).length <= MAX_SEED_PROMPT_BYTES
+      ? { seedPrompt: prompt }
+      : {}),
     ...(freeMode ? { freeMode } : {}),
     ...(freeMode === "starter" ? { freeStarter: true } : {}),
   });
@@ -611,7 +616,8 @@ async function runPromptTurn(
           : undefined;
 
     const workspace = await ensureWorkspaceForPrompt(api, kernel, prompt, forceStudio, freeMode);
-    const priorMessages = kernel.getState().messages;
+    const { messages } = kernel.getState();
+    const priorMessages = isUnansweredFirstPrompt(messages, prompt) ? [] : messages;
     const userMessage: ChatMessage = {
       id: `local-user-${Date.now()}`,
       workspaceId: workspace.id,
