@@ -640,7 +640,7 @@ function buildCustomPromptApp(prompt: string): DemoAppBundle {
     '    <main className="shell">',
     '      <header className="header">',
     "        <div>",
-    '          <p className="eyebrow">Bolt Vivari Cloud App</p>',
+    '          <p className="eyebrow">Built with vibecel</p>',
     "          <h1>{APP_TITLE}</h1>",
     '          <p className="subtitle">{PROMPT_SUMMARY}</p>',
     "        </div>",

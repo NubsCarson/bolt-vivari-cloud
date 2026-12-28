@@ -204,7 +204,6 @@ async function ensureWorkspaceForPrompt(
   const workspace = await api.createWorkspace({
     title: prompt.slice(0, 60),
     mode: forceStudio ? "studio" : "chat",
-    seedPrompt: prompt,
     ...(freeMode ? { freeMode } : {}),
     ...(freeMode === "starter" ? { freeStarter: true } : {}),
   });

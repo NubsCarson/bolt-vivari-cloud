@@ -33,6 +33,17 @@ function buildFollowUpChatResponse(prompt: string, personalContext?: PersonalCon
   return `I can answer questions right here in Chat mode, or switch seamlessly into Studio the moment you ask me to build an app.${roleHint}`;
 }
 
+const DEMO_CANNOT_EDIT_REPLY =
+  "The sandbox only shows ready-made apps, so it cannot make this change. I left your app as it is. Sign in with Google for real AI edits, or start a new project to see another example.";
+
+function hasBuiltDemoApp(input: AgentContextInput): boolean {
+  const lastReply = input.messages.findLastIndex((msg) => msg.role === "assistant");
+  const hasFiles = (input.workspaceSummary?.files.length ?? 0) > 0;
+  return input.messages
+    .slice(0, Math.max(0, lastReply))
+    .some((msg) => msg.role === "user" && detectBuildIntent([msg], hasFiles).mode === "build_app");
+}
+
 function synthesizeDemoProfileFromSignals(input: ExtractContextProfileInput): {
   readonly profile: PersonalContextProfile;
   readonly suggestions: readonly BuildSuggestionDraft[];
@@ -282,21 +293,26 @@ export class MockDemoRuntimeAdapter implements AgentRuntimeAdapter {
       !isDiscussMode &&
       (attachments.length > 0 ||
         (input.lane === "frontier_code" && prompt.length > 0 && detected.mode === "build_app"));
-    const mode = isDiscussMode ? "chat" : forceBuild ? "build_app" : detected.mode;
+    const cannotEdit = !isDiscussMode && (forceBuild || detected.mode === "build_app") && hasBuiltDemoApp(input);
+    const mode = isDiscussMode || cannotEdit ? "chat" : forceBuild ? "build_app" : detected.mode;
     const events: AgentStreamEvent[] = [
       {
         type: "intent",
         mode,
         reason: isDiscussMode
           ? "Discuss mode requested; providing an architectural plan without modifying files."
-          : detected.reason,
+          : cannotEdit
+            ? "The sandbox cannot edit an app it already built."
+            : detected.reason,
       },
     ];
 
     if (mode === "chat") {
       const reply = isDiscussMode
         ? `Plan for "${prompt || "your workspace"}":\n1. Review existing structure${input.contextFiles && input.contextFiles.length > 0 ? ` (${input.contextFiles.join(", ")})` : ""}.\n2. Keep changes scoped and respect any locked files${lockedSet.size > 0 ? ` (${[...lockedSet].join(", ")})` : ""}.\n3. Click **Build this plan** when you are ready to apply code edits.`
-        : buildFollowUpChatResponse(prompt, input.personalContext);
+        : cannotEdit
+          ? DEMO_CANNOT_EDIT_REPLY
+          : buildFollowUpChatResponse(prompt, input.personalContext);
       const chunks = reply.match(/.{1,48}/g) ?? [reply];
       for (const chunk of chunks) {
         events.push({ type: "text_delta", delta: chunk });
