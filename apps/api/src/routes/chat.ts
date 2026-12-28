@@ -934,7 +934,27 @@ function normalizeLockedFilePath(rawPath: string): string {
     .replace(/\/+/g, "/");
 }
 
-function mapAgentEventToSse(event: AgentStreamEvent): WorkspaceSseEvent | null {
+const providerErrorSchema = z.object({ error: z.object({ message: z.string().min(1) }) });
+
+function readProviderReason(raw: string): string {
+  try {
+    const parsed = providerErrorSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data.error.message : raw;
+  } catch {
+    return raw;
+  }
+}
+
+function publicAiErrorMessage(code: string, ownKeyReason?: string): string {
+  if (ownKeyReason) {
+    return `Your AI provider answered: ${readProviderReason(ownKeyReason).slice(0, 200).replace(/\.+$/, "")}. Check your key and its limits, then try again.`;
+  }
+  return code.endsWith("_429")
+    ? "The AI is busy right now. Wait a minute, then try again."
+    : "The AI stopped before it finished. Please try again.";
+}
+
+function mapAgentEventToSse(event: AgentStreamEvent, usesOwnKey: boolean): WorkspaceSseEvent | null {
   if (event.type === "text_delta") {
     return { type: "token", delta: event.delta };
   }
@@ -946,10 +966,14 @@ function mapAgentEventToSse(event: AgentStreamEvent): WorkspaceSseEvent | null {
     event.type === "shell_op" ||
     event.type === "repair_plan" ||
     event.type === "usage" ||
-    event.type === "status" ||
-    event.type === "error"
+    event.type === "status"
   ) {
     return event;
+  }
+  if (event.type === "error") {
+    return event.code === "NO_CLOUD_PROVIDER_CONFIGURED"
+      ? event
+      : { ...event, message: publicAiErrorMessage(event.code, usesOwnKey ? event.message : undefined) };
   }
   return null;
 }
@@ -1320,7 +1344,7 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
             finishReason = rawEvent.finishReason;
           }
 
-          const mapped = mapAgentEventToSse(rawEvent);
+          const mapped = mapAgentEventToSse(rawEvent, params.meter === "OwnInference");
           if (mapped) {
             enqueue(mapped);
           }
@@ -1352,13 +1376,13 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
           enqueue,
         });
         closeStream();
-      } catch (err) {
+      } catch {
         await finalizeHoldOnAbortOrError();
         if (!params.requestSignal.aborted) {
           enqueue({
             type: "error",
             code: "CHAT_STREAM_ERROR",
-            message: err instanceof Error ? err.message : "Streaming turn failed.",
+            message: publicAiErrorMessage("CHAT_STREAM_ERROR"),
             retryable: true,
           });
           enqueue({ type: "done", finishReason: "aborted" });

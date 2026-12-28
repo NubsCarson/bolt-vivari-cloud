@@ -712,6 +712,8 @@ async function runPromptTurn(
       kernel,
     );
 
+    const hasAnswer =
+      outcome.draftText.trim().length > 0 || outcome.fileOps.length > 0 || outcome.shellOps.length > 0;
     const assistantMessage: ChatMessage = {
       id: `local-assistant-${Date.now()}`,
       workspaceId: workspace.id,
@@ -735,7 +737,7 @@ async function runPromptTurn(
       busyChat: false,
       streamingDraft: null,
       contextFiles: [],
-      messages: [...kernel.getState().messages, assistantMessage],
+      messages: hasAnswer ? [...kernel.getState().messages, assistantMessage] : kernel.getState().messages,
       viewState: kernel.getState().route.kind === "studio" ? "STUDIO_READY" : kernel.getState().viewState,
       announcement:
         outcome.fileOps.length > 0

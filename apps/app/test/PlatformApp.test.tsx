@@ -1228,6 +1228,22 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("adds no empty answer to the chat when the AI fails", async () => {
+    const { store } = mountApp({
+      ...makeMockApi({ initialAuthenticatedRealUser: true }),
+      streamChat: async function* () {
+        await Promise.resolve();
+        yield { type: "error", code: "OPENROUTER_HTTP_500", message: "The AI stopped before it finished. Please try again.", retryable: true };
+        yield { type: "done", finishReason: "stop" };
+      },
+    });
+    await store.hydrate();
+    await store.sendPrompt("Build a todo list", true);
+    expect(store.getSnapshot().messages.map((message) => message.role)).toEqual(["user"]);
+    expect(store.getSnapshot().urgentAlert).toContain("Please try again");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("renders chat replies on the home screen and continues the same workspace", async () => {
     const base = makeMockApi({ initialAuthenticatedRealUser: true });
     const requestedWorkspaces: string[] = [];

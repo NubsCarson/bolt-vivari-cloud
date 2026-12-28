@@ -389,6 +389,38 @@ describe("Hybrid Free AI: Free Platform Starter, Puter message sync, and statele
     }
   });
 
+  // spec/billingQuota.md, "Story: Meter credits safely without overspend"
+  test("an AI failure is told in plain words, without what the provider said about the platform account", async () => {
+    const db = createNodeSqliteDbStore(":memory:");
+    let status = 500;
+    const app = createApiApp({
+      db,
+      env: {
+        ALLOW_DEMO_MODE: "false",
+        MASTER_ENCRYPTION_KEY: "hybrid-free-failure-master-key-32",
+        OPENROUTER_API_KEY: "sk-or-v1-platform-starter-key",
+        STRIPE_SECRET_KEY: "sk_test_fixture",
+      },
+      fetchImpl: () =>
+        Promise.resolve(Response.json({ error: { message: "The account of the owner has no credit left" } }, { status })),
+    });
+    try {
+      const user = app.repos.users.upsertGoogleUser({ googleSub: "failing-user", email: "f@example.test", name: "F", avatarUrl: null });
+      const cookie = createAuthedCookie(app, user.id);
+      const project = app.repos.workspaces.create({ userId: user.id, title: "Todo", mode: "studio" });
+      const ask = async () =>
+        (await authedRequest(app, cookie, `/api/workspaces/${project.id}/chat`, { prompt: "Build a todo list", freeStarter: true })).text();
+      const failed = await ask();
+      expect(failed).toContain('"message":"The AI stopped before it finished. Please try again."');
+      expect(failed).not.toContain("account of the owner");
+      status = 429;
+      expect(await ask()).toContain("The AI is busy right now. Wait a minute, then try again.");
+    } finally {
+      app.close();
+      db.close();
+    }
+  });
+
   test("Free Starter respects kill switch, dispute freeze, disabled flag, and unpaid PAID_PLAN_REQUIRED without BYOK", async () => {
     const db = createNodeSqliteDbStore(":memory:");
     const appNoByok = createApiApp({

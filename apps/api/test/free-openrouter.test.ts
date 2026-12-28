@@ -26,7 +26,7 @@ describe("Free OpenRouter inference and paid cloud isolation", () => {
           payload: await req.json(),
         });
         if (rateLimited) {
-          return Response.json({ error: { message: "Rate limited" } }, { status: 429 });
+          return Response.json({ error: { message: "Rate limited." } }, { status: 429 });
         }
         const body = requests.at(-1)?.payload as { stream?: boolean };
         if (!body.stream) {
@@ -99,7 +99,7 @@ describe("Free OpenRouter inference and paid cloud isolation", () => {
       expect(await reply.json()).toMatchObject({ provider: "openrouter", mode: "live" });
 
       rateLimited = true;
-      expect(await (await request(chat, prompt)).text()).toContain("Rate limited");
+      expect(await (await request(chat, prompt)).text()).toContain("Your AI provider answered: Rate limited. Check your key");
       expect(await (await request(repair, repairBody)).text()).toContain("Rate limited");
       expect((await request(enhance, prompt)).status).toBe(502);
       expect(requests).toHaveLength(6);
