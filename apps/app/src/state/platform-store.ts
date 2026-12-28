@@ -468,7 +468,7 @@ async function startGoogleAuthFlow(
   setState({
     urgentAlert:
       mode === "signin"
-        ? "Google SSO is not configured on this server yet. Click \"Try Interactive Demo\" to launch the full sandbox, or set GOOGLE_CLIENT_ID in .env."
+        ? "Google sign-in is not set up on this server. Click \"Try sandbox demo\", or set GOOGLE_CLIENT_ID in .env."
         : "Google OAuth is not configured on this server yet. Use Demo Mode or configure GOOGLE_CLIENT_ID in .env to connect Gmail & Calendar.",
   });
 }

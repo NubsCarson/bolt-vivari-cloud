@@ -726,7 +726,7 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
           <p className="max-w-lg text-sm leading-relaxed text-muted-foreground">
             {freeByok && !hybridFree
               ? "Build and preview an app in your browser using your own OpenRouter key."
-              : "Describe an app in plain English, drop in a screenshot, or run a /goal to publish and grow live."}
+              : "Describe an app in plain English or drop in a screenshot. It runs right here in your browser."}
           </p>
         </section>
 
@@ -743,7 +743,7 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
             hybridFreeEnabled={hybridFree}
             usingFreeStarter={usingFreeStarter}
             onConnectPuter={() => store.openPuterAuthBridge()}
-            placeholder="Describe an app to build, attach a screenshot, or run '/goal ...'..."
+            placeholder="Describe an app to build, or attach a screenshot..."
             onLaneChange={(lane) => store.setLane(lane)}
             onSubmit={(prompt, attachments) => void store.sendPrompt(prompt, false, attachments)}
             onEnhance={auth.authenticated ? (prompt) => store.enhancePrompt(prompt) : undefined}

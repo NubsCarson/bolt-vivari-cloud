@@ -842,7 +842,7 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
     await act(async () => {
       await store.startGoogleAuth("signin");
     });
-    expect(store.getSnapshot().urgentAlert).toContain("Try Interactive Demo");
+    expect(store.getSnapshot().urgentAlert).toContain("Try sandbox demo");
 
     await act(async () => {
       await store.startDemoMode();
@@ -923,6 +923,29 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
 
     const { container } = await visit("/billing/return?status=canceled&bought=plan", true);
     expect(container.querySelector("textarea")).not.toBeNull();
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("offers to publish only when a project is open", async () => {
+    const { store, container, root } = mountApp(makeMockApi({ initialAuthenticatedRealUser: true }));
+    await act(async () => {
+      await store.hydrate();
+      root.render(<PlatformApp store={store} />);
+    });
+    const offers = () => {
+      act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Account menu"]')?.click());
+      const menu = [...container.querySelectorAll("button")].filter((button) => button.textContent === "Publish").length;
+      act(() => store.openModal("command"));
+      const palette = container.querySelector("dialog")?.textContent ?? "";
+      act(() => store.openModal(null));
+      act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Account menu"]')?.click());
+      return [menu, palette.includes("Publish app"), palette.includes("Push to GitHub"), palette.includes("Environment variables")];
+    };
+    expect(offers()).toEqual([0, false, false, false]);
+    await act(async () => {
+      await store.openWorkspace("ws-1");
+    });
+    expect(offers()).toEqual([2, true, true, true]);
   });
 
   // spec/billingQuota.md, "Story: Meter credits safely without overspend"

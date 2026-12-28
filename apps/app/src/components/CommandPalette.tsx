@@ -126,6 +126,34 @@ export function CommandPalette({ snapshot, store }: CommandPaletteProps) {
             icon: "duplicate" as const,
             run: () => closeAnd(() => void store.duplicateWorkspace(activeWs.id)),
           },
+          ...(healthFlags?.userOwnedDeployEnabled !== false || healthFlags?.managedProvisioningEnabled !== false
+            ? [
+                {
+                  id: "action-github",
+                  group: "Actions" as const,
+                  label: "Push to GitHub",
+                  hint: "GitHub repo",
+                  icon: "github" as const,
+                  run: () => closeAnd(() => store.openModal("publish", "github")),
+                },
+              ]
+            : []),
+          {
+            id: "action-publish",
+            group: "Actions" as const,
+            label: "Publish app",
+            hint: "ZIP, GitHub, Vercel & Supabase",
+            icon: "publish" as const,
+            run: () => closeAnd(() => store.openModal("publish")),
+          },
+          {
+            id: "action-env",
+            group: "Actions" as const,
+            label: "Environment variables",
+            hint: ".env.local",
+            icon: "env" as const,
+            run: () => closeAnd(() => store.openModal("env")),
+          },
         ]
       : []),
     ...matchingWorkspaces.map((ws): PaletteItem => ({
@@ -158,35 +186,6 @@ export function CommandPalette({ snapshot, store }: CommandPaletteProps) {
       : []),
     ...(isAuthenticated
       ? [
-          ...(healthFlags?.userOwnedDeployEnabled !== false ||
-          healthFlags?.managedProvisioningEnabled !== false
-            ? [
-                {
-                  id: "action-github",
-                  group: "Actions" as const,
-                  label: "Push to GitHub",
-                  hint: "GitHub repo",
-                  icon: "github" as const,
-                  run: () => closeAnd(() => store.openModal("publish")),
-                },
-              ]
-            : []),
-          {
-            id: "action-publish",
-            group: "Actions" as const,
-            label: "Publish app",
-            hint: "ZIP, GitHub, Vercel & Supabase",
-            icon: "publish" as const,
-            run: () => closeAnd(() => store.openModal("publish")),
-          },
-          {
-            id: "action-env",
-            group: "Actions" as const,
-            label: "Environment variables",
-            hint: ".env.local",
-            icon: "env" as const,
-            run: () => closeAnd(() => store.openModal("env")),
-          },
           {
             id: "action-billing",
             group: "Actions" as const,

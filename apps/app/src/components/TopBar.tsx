@@ -178,17 +178,19 @@ function AccountMenu({ snapshot, store }: TopBarProps) {
               <span>Context &amp; Privacy</span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => {
-              close();
-              store.openModal("publish");
-            }}
-            className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-accent"
-          >
-            <Upload className="size-3.5 text-muted-foreground" aria-hidden="true" />
-            <span>Publish</span>
-          </button>
+          {snapshot.activeWorkspace && (
+            <button
+              type="button"
+              onClick={() => {
+                close();
+                store.openModal("publish");
+              }}
+              className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-accent"
+            >
+              <Upload className="size-3.5 text-muted-foreground" aria-hidden="true" />
+              <span>Publish</span>
+            </button>
+          )}
           <Separator className="my-1" />
           <button
             type="button"
