@@ -4,7 +4,6 @@ import {
   decomposeCompanyGoal,
   generateGtmPlaybook,
   stepGoalEmulator,
-  type PlatformGatewayConfig,
 } from "@repo/ai-gateway";
 import {
   CloudIntegrationError,
@@ -113,7 +112,10 @@ const stepGoalSchema = z.object({
 export interface GrowthRouteDeps {
   readonly repos: DbRepositories;
   readonly appBaseUrl: string;
-  readonly gatewayConfig?: PlatformGatewayConfig | null;
+}
+
+function publicReferralUrl(deps: GrowthRouteDeps, metrics: PortfolioAppMetrics): string {
+  return `${deps.appBaseUrl.replace(/\/+$/, "")}${metrics.referralUrl}`;
 }
 
 function buildMetricBadge(metrics: PortfolioAppMetrics): string | null {
@@ -550,10 +552,9 @@ async function handlePlaybookGeneration(
     priceUsd: parsed.data.priceUsd ?? config.stripePriceUsd,
     billingMode: parsed.data.billingMode ?? config.stripeBillingMode,
     liveUrl,
-    referralUrl: metrics.referralUrl,
+    referralUrl: publicReferralUrl(deps, metrics),
     personalContext,
     workspaceFiles: Object.keys(files),
-    gatewayConfig: deps.gatewayConfig ?? null,
     isDemo: session.user.isDemo,
   });
   const drafts: readonly CreateGtmArtifactInput[] = generated.artifacts.map((artifact) => ({
@@ -610,7 +611,7 @@ async function handleTractionWeekUpdate(
       priceUsd: config.stripePriceUsd,
       billingMode: config.stripeBillingMode,
       liveUrl,
-      referralUrl: metrics.referralUrl,
+      referralUrl: publicReferralUrl(deps, metrics),
       tractionWeeks: metrics.weeks,
       metrics: {
         activeUsers: metrics.latestActiveUsers,
@@ -836,7 +837,7 @@ async function handleWorkspaceGoalAction(
       priceUsd: config.stripePriceUsd,
       billingMode: config.stripeBillingMode,
       liveUrl,
-      referralUrl: metrics.referralUrl,
+      referralUrl: publicReferralUrl(deps, metrics),
       tractionWeeks: metrics.weeks,
       metrics: {
         activeUsers: metrics.latestActiveUsers,

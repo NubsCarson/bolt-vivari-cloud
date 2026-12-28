@@ -11,7 +11,7 @@ import type {
 } from "@repo/contracts";
 import { createNodeSqliteDbStore } from "@repo/db";
 import { createApiApp } from "../src/index.ts";
-import { SESSION_COOKIE_LOCAL } from "../src/middleware/index.ts";
+import { createSessionToken, hashSessionToken, SESSION_COOKIE_LOCAL } from "../src/middleware/index.ts";
 
 function extractSessionCookie(response: Response): string {
   const cookies = response.headers.getSetCookie();
@@ -322,6 +322,60 @@ describe("Growth Loop, Viral OG/Ref Edge Routes, and Eliza CEO /goal API", () =>
         .flatMap((ws) => ws.tasks)
         .find((task) => task.id === gatedTask?.id);
       expect(emulatedTask?.status).toBe("emulated");
+    } finally {
+      app.close();
+      db.close();
+    }
+  });
+
+  // spec/billingQuota.md, "Story: Meter credits safely without overspend"
+  test("writes a playbook for a real account without calling any AI, and links to a full address", async () => {
+    const db = createNodeSqliteDbStore(":memory:");
+    const aiCalls: string[] = [];
+    const app = createApiApp({
+      db,
+      env: {
+        APP_BASE_URL: "https://vibecel.dev/",
+        ALLOW_DEMO_MODE: "false",
+        MASTER_ENCRYPTION_KEY: "growth-playbook-master-key-32-chars",
+        OPENROUTER_API_KEY: "sk-or-v1-fixture-key",
+        STRIPE_SECRET_KEY: "sk_test_fixture",
+      },
+      fetchImpl: (input) => {
+        aiCalls.push(input instanceof Request ? input.url : String(input));
+        return Promise.resolve(new Response("data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } }));
+      },
+    });
+    try {
+      const user = app.repos.users.upsertGoogleUser({
+        googleSub: "google-playbook-user",
+        email: "sam@example.test",
+        name: "Sam Stranger",
+        avatarUrl: null,
+      });
+      const token = createSessionToken();
+      app.repos.sessions.create({ id: hashSessionToken(token), userId: user.id, expiresAt: Date.now() + 60_000, ipHash: null });
+      const project = app.repos.workspaces.create({ userId: user.id, title: "Todo list", mode: "studio" });
+      const res = await app.handle(
+        new Request(`http://localhost:4325/api/workspaces/${project.id}/growth/playbook`, {
+          method: "POST",
+          headers: {
+            cookie: `${SESSION_COOKIE_LOCAL}=${encodeURIComponent(token)}`,
+            "content-type": "application/json",
+            "sec-fetch-site": "same-origin",
+          },
+          body: "{}",
+        }),
+      );
+      expect(res.status).toBe(200);
+      expect(aiCalls).toEqual([]);
+      const body = (await res.json()) as { readonly artifacts: readonly GtmArtifact[] };
+      const posts = body.artifacts.filter((artifact) => artifact.kind === "social_post");
+      expect(posts).toHaveLength(3);
+      for (const post of posts.filter((artifact) => String(artifact.content.body).includes("/api/growth/ref/"))) {
+        expect(post.content.body).toContain(`https://vibecel.dev/api/growth/ref/${project.id}`);
+      }
+      expect(posts.some((post) => String(post.content.body).includes("https://vibecel.dev/api/growth/ref/"))).toBe(true);
     } finally {
       app.close();
       db.close();

@@ -1321,7 +1321,6 @@ export function createApiApp(options: CreateApiAppOptions = {}): ApiApp {
   const growthRoutes = createGrowthRoutes({
     repos,
     appBaseUrl,
-    gatewayConfig,
   });
 
   const githubImportRoutes = createGitHubImportRoutes({
