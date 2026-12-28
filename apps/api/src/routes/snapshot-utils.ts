@@ -14,6 +14,12 @@ function sanitizeStarterTitle(title: string): string {
   return cleaned.length > 0 ? cleaned.slice(0, 80) : "Untitled Workspace";
 }
 
+const EMPTY_PROJECT_NOTE = "Ready for your first prompt in Browser Builder Studio.";
+
+export function holdsAnApp(files: Readonly<Record<string, string>>): boolean {
+  return Object.keys(files).length > 0 && files["src/App.tsx"]?.includes(EMPTY_PROJECT_NOTE) !== true;
+}
+
 export function buildInitialStarterFiles(title: string): Readonly<Record<string, string>> {
   const safeTitle = sanitizeStarterTitle(title);
   return {
@@ -81,7 +87,7 @@ export function buildInitialStarterFiles(title: string): Readonly<Record<string,
       "  return (",
       '    <main style={{ fontFamily: "system-ui, sans-serif", padding: "2rem", maxWidth: 720, margin: "0 auto" }}>',
       `      <h1>${safeTitle}</h1>`,
-      "      <p>Ready for your first prompt in Browser Builder Studio.</p>",
+      `      <p>${EMPTY_PROJECT_NOTE}</p>`,
       "    </main>",
       "  );",
       "}",

@@ -40,6 +40,7 @@ export interface CreateAgentRuntimeAdapterOptions {
   readonly isDemo?: boolean;
   readonly gatewayConfig?: PlatformGatewayConfig;
   readonly elizaOptions?: ElizaOSRuntimeStubOptions;
+  readonly projectHoldsAnApp?: () => boolean;
 }
 
 export function createAgentRuntimeAdapter(
@@ -52,10 +53,10 @@ export function createAgentRuntimeAdapter(
     return new ElizaOSRuntimeAdapterStub(options.elizaOptions);
   }
   if (mode === "mock_demo" || options.isDemo) {
-    return new MockDemoRuntimeAdapter();
+    return new MockDemoRuntimeAdapter(options.projectHoldsAnApp);
   }
   if (mode === "platform_gateway" || hasConfiguredCloudProvider(gatewayConfig)) {
     return new PlatformGatewayAdapter(gatewayConfig);
   }
-  return new MockDemoRuntimeAdapter();
+  return new MockDemoRuntimeAdapter(options.projectHoldsAnApp);
 }

@@ -36,14 +36,6 @@ function buildFollowUpChatResponse(prompt: string, personalContext?: PersonalCon
 const DEMO_CANNOT_EDIT_REPLY =
   "The sandbox only shows ready-made apps, so it cannot make this change. I left your app as it is. Sign in with Google for real AI edits, or start a new project to see another example.";
 
-function hasBuiltDemoApp(input: AgentContextInput): boolean {
-  const lastReply = input.messages.findLastIndex((msg) => msg.role === "assistant");
-  const hasFiles = (input.workspaceSummary?.files.length ?? 0) > 0;
-  return input.messages
-    .slice(0, Math.max(0, lastReply))
-    .some((msg) => msg.role === "user" && detectBuildIntent([msg], hasFiles).mode === "build_app");
-}
-
 function synthesizeDemoProfileFromSignals(input: ExtractContextProfileInput): {
   readonly profile: PersonalContextProfile;
   readonly suggestions: readonly BuildSuggestionDraft[];
@@ -271,6 +263,11 @@ function toAsyncEventStream(
 
 export class MockDemoRuntimeAdapter implements AgentRuntimeAdapter {
   readonly id = "mock_demo" as const;
+  private readonly projectHoldsAnApp: () => boolean;
+
+  constructor(projectHoldsAnApp: () => boolean = () => false) {
+    this.projectHoldsAnApp = projectHoldsAnApp;
+  }
 
   streamTurn(input: AgentContextInput): AsyncIterable<AgentStreamEvent> {
     if (input.signal?.aborted) {
@@ -293,7 +290,8 @@ export class MockDemoRuntimeAdapter implements AgentRuntimeAdapter {
       !isDiscussMode &&
       (attachments.length > 0 ||
         (input.lane === "frontier_code" && prompt.length > 0 && detected.mode === "build_app"));
-    const cannotEdit = !isDiscussMode && (forceBuild || detected.mode === "build_app") && hasBuiltDemoApp(input);
+    const cannotEdit =
+      !isDiscussMode && (forceBuild || detected.mode === "build_app") && this.projectHoldsAnApp();
     const mode = isDiscussMode || cannotEdit ? "chat" : forceBuild ? "build_app" : detected.mode;
     const events: AgentStreamEvent[] = [
       {
@@ -302,7 +300,7 @@ export class MockDemoRuntimeAdapter implements AgentRuntimeAdapter {
         reason: isDiscussMode
           ? "Discuss mode requested; providing an architectural plan without modifying files."
           : cannotEdit
-            ? "The sandbox cannot edit an app it already built."
+            ? "The sandbox cannot edit an app that is already there."
             : detected.reason,
       },
     ];

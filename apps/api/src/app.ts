@@ -65,7 +65,7 @@ import { createCloudRoutes } from "./routes/cloud.ts";
 import { createContextRoutes } from "./routes/context.ts";
 import { createGitHubImportRoutes } from "./routes/github-import.ts";
 import { createGrowthRoutes, seedDemoPortfolioForUser } from "./routes/growth.ts";
-import { applyFileOpsToFiles, findSnapshotWithPosition } from "./routes/snapshot-utils.ts";
+import { applyFileOpsToFiles, findSnapshotWithPosition, holdsAnApp } from "./routes/snapshot-utils.ts";
 import {
   checkStorageQuotaForWrite,
   createWorkspaceRoutes,
@@ -864,6 +864,10 @@ function buildApiChatRoutes(params: {
                   ? "eliza_os"
                   : "auto",
             isDemo: session.user.isDemo,
+            projectHoldsAnApp: () => {
+              const latest = repos.snapshots.getLatest(workspace.id);
+              return holdsAnApp(latest ? (repos.snapshots.getFilesBySnapshotId(latest.id) ?? {}) : {});
+            },
             gatewayConfig: platformFreeStarter
               ? buildFreeStarterGatewayConfig(gatewayConfig)
               : freeOnly

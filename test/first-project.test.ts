@@ -182,3 +182,43 @@ test("a suggested build and a first prompt with a picture are each kept once", a
     browser.close();
   }
 });
+
+test("the sandbox leaves its ready-made apps and an imported app alone", async () => {
+  const browser = openBrowser();
+  try {
+    const store = browser.visit();
+    await store.startDemoMode();
+    for (const title of ["Q2 Launch Checklist", "Async Design Review Portal"]) {
+      const readyMade = store.getSnapshot().workspaces.find((workspace) => workspace.title === title);
+      await store.openWorkspace(readyMade?.id ?? "");
+      const before = store.getSnapshot().files["src/App.tsx"];
+      expect(before).toContain(title);
+      await store.sendPrompt("Make the header blue", true);
+      expect(store.getSnapshot().messages.at(-1)?.content.text).toContain("I left your app as it is");
+      expect(store.getSnapshot().files["src/App.tsx"]).toBe(before);
+    }
+
+    await store.importProjectFiles("My shop", { "index.html": "<h1>My shop</h1>" });
+    await store.sendPrompt("Make the header blue", true);
+    expect(store.getSnapshot().messages.at(-1)?.content.text).toContain("I left your app as it is");
+    expect(store.getSnapshot().files).toEqual({ "index.html": "<h1>My shop</h1>" });
+  } finally {
+    browser.close();
+  }
+});
+
+test("the sandbox builds an app after planning it in the same project", async () => {
+  const browser = openBrowser();
+  try {
+    const store = browser.visit();
+    await store.startDemoMode();
+    store.setChatIntent("discuss");
+    await store.sendPrompt("Build me an invoice tracker with paid and unpaid tabs", true);
+    expect(store.getSnapshot().messages.at(-1)?.content.text).toContain("Plan for");
+    store.setChatIntent("build");
+    await store.sendPrompt("Build the invoice tracker from this plan", true);
+    expect(store.getSnapshot().files["src/App.tsx"]).toContain("Retainer");
+  } finally {
+    browser.close();
+  }
+});
