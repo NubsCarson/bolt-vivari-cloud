@@ -2498,7 +2498,7 @@ function notePaymentWhileFrozen(
   paymentKey: string,
   amountCents: number,
 ): string {
-  const note = `A frozen customer paid ${formatUsdCents(amountCents)} (${paymentKey}). The account stays frozen. Please decide on a refund in Stripe.`;
+  const note = `A frozen customer paid ${formatUsdCents(amountCents)} (${paymentKey}). The account stays frozen. If this is the disputed payment, the bank already took it back. If not, please decide on a refund in Stripe.`;
   recordOwnerNote(ctx, "payment_while_frozen", userId, note, { paymentKey, amountCents });
   return note;
 }

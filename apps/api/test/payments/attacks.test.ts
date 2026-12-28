@@ -210,6 +210,9 @@ describe("notices that are late, repeated or in the wrong order", () => {
       expect((await shop.stripe.send(first)).status).toBe(503);
       const told = await shop.stripe.sendAll([...dispute.notices, ...paid]);
       expect(told.map((item) => item.body.handled)).not.toContain(false);
+      expect(told.flatMap((item) => item.body.ownerNotes ?? [])).toEqual([
+        expect.stringContaining("If this is the disputed payment, the bank already took it back."),
+      ]);
       expect((await buyer.account()).summary).toMatchObject({
         disputeFrozen: true,
         paidEntitlementActive: false,
