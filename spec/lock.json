@@ -129,6 +129,82 @@
         "c4404bb2e91c"
       ]
     },
+    "spec/billingPlans.md": {
+      "@document": [
+        "50b3b3a341aa"
+      ],
+      "## Story: Keep one paid plan per customer": [
+        "202080cf3d7c"
+      ],
+      "Story: Keep one paid plan per customer / A customer has at most two plans on record and uses the better paid one": [
+        "a083c9d01db2",
+        "1fa63dccb7ab"
+      ],
+      "Story: Keep one paid plan per customer / A plan is sold only to a customer who has no running plan and is not frozen": [
+        "e3b0c44298fc",
+        "80d64dfa266b",
+        "3aca228af093"
+      ],
+      "Story: Keep one paid plan per customer / A second plan from outside the shop never lowers the better one": [
+        "e3b0c44298fc",
+        "8da69fad38fe",
+        "3aca228af093"
+      ],
+      "Story: Keep one paid plan per customer / Moving to Scale changes the running Pro plan and starts no second one": [
+        "e3b0c44298fc",
+        "59e5a97fc489",
+        "3aca228af093"
+      ],
+      "Story: Keep one paid plan per customer / A renewal keeps the plan in use while Stripe collects the payment": [
+        "b99b5cdc3f54",
+        "0c6c55b04483",
+        "3aca228af093"
+      ],
+      "Story: Keep one paid plan per customer / Ending or refunding one plan leaves the other plan alone": [
+        "e3b0c44298fc",
+        "7a5beca39147",
+        "3aca228af093"
+      ],
+      "Story: Keep one paid plan per customer / A dispute freezes the account, winning restores it and losing locks it": [
+        "e3b0c44298fc",
+        "d1edecd4a112",
+        "3aca228af093"
+      ],
+      "Story: Keep one paid plan per customer / A paid or renewing plan is always in use unless the account is frozen": [
+        "e3b0c44298fc",
+        "bc7fb1539a32",
+        "3aca228af093"
+      ],
+      "Story: Keep one paid plan per customer / Nothing is in use without a paid plan": [
+        "e3b0c44298fc",
+        "c98644c4b71d",
+        "3aca228af093"
+      ],
+      "Story: Keep one paid plan per customer / A locked account has no running plan": [
+        "e3b0c44298fc",
+        "c7ac4606990a",
+        "3aca228af093"
+      ],
+      "Story: Keep one paid plan per customer / The shop never sells a plan while another one is running": [
+        "e3b0c44298fc",
+        "69b418add471",
+        "3aca228af093"
+      ],
+      "Story: Keep one paid plan per customer / A notice about one plan never changes the other one": [
+        "e3b0c44298fc",
+        "0a9b2ec38b73",
+        "3aca228af093"
+      ],
+      "Story: Keep one paid plan per customer / The remaining plan takes over when the better one ends": [
+        "e3b0c44298fc",
+        "841e6317c182",
+        "3aca228af093"
+      ],
+      "Story: Keep one paid plan per customer / Extra credit works without a plan unless the account is frozen": [
+        "f54564004250",
+        "be34f576163a"
+      ]
+    },
     "spec/billingQuota.md": {
       "@document": [
         "53b21c4e6770"
@@ -184,6 +260,10 @@
         "e3b0c44298fc",
         "9501254acd97",
         "ba0a34850187"
+      ],
+      "Story: Meter credits safely without overspend / A payment gives its full amount as credit, and that credit costs less than the money that arrives": [
+        "821dedb84db6",
+        "d5cadd757897"
       ]
     },
     "spec/contextConsent.md": {
@@ -250,7 +330,7 @@
     },
     "spec/index.md": {
       "@document": [
-        "2f30cbaa1630"
+        "db29fd67be5f"
       ]
     },
     "spec/studioSession.md": {
