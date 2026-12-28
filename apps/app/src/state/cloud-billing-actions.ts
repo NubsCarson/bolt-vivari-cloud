@@ -84,7 +84,7 @@ function createBillingActions(api: PlatformApiClient, kernel: StoreKernel) {
       await refreshBilling();
       const name = TIER_DEFINITIONS[quote.toTier].displayName;
       const done =
-        quote.dueTodayCents > 0
+        quote.creditTodayCents > 0
           ? `Payment received. You are on ${name} now. Your new credit shows here in about a minute.`
           : quote.fromTier === quote.toTier
             ? `Done. You keep ${name}.`

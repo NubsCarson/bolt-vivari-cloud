@@ -44,9 +44,10 @@ The public hosted deployment operates on Cloudflare Workers + `BoltCloudStateDO`
 - **Free Lane**:
   - In-browser Vivari studio, ZIP export, and user-owned GitHub/Vercel/Supabase deploy.
   - Daily `$0` `openrouter/free` starter turns (bounded per-user and global daily caps), Puter.js client-side AI, or user-owned OpenRouter keys pinned exclusively to `openrouter/free`.
-- **Pro — `$20/mo`**: Included monthly hosted AI credit allowance across Fast and Frontier Code lanes, image attachments, and saved project quotas.
-- **Scale — `$60/mo`**: Higher monthly hosted AI credit allowance, Reasoning lane access, higher workspace quotas, and Scale BYOK eligibility (when `ALLOW_BYOK_INFERENCE=true`).
-- **Rollover Top-Up Packs — `$10` / `$25` / `$100`**: Prepaid rollover wallet credits (`STRIPE_PRICE_TOPUP_1000`, `STRIPE_PRICE_TOPUP_2500`, `STRIPE_PRICE_TOPUP_10000`) that do not expire at billing-cycle boundaries.
+- **Pro — `$20/mo`**: `$20.00` of hosted AI credit every month across Fast and Frontier Code lanes, image attachments, and saved project quotas.
+- **Scale — `$60/mo`**: `$60.00` of hosted AI credit every month, Reasoning lane access, higher workspace quotas, and Scale BYOK eligibility (when `ALLOW_BYOK_INFERENCE=true`).
+- **Rollover Top-Up Packs — `$10` / `$25` / `$100`**: Prepaid rollover wallet credits (`STRIPE_PRICE_TOPUP_1000`, `STRIPE_PRICE_TOPUP_2500`, `STRIPE_PRICE_TOPUP_10000`) that give their full price as credit, never expire, and keep working when a plan ends.
+- **One Plan per Customer**: Moving to Scale charges the rest of the month after showing the amount. Moving to Pro starts when the paid month ends. The rules are in [spec/billingPlans.md](../spec/billingPlans.md).
 - **Transparent Metering**: Atomic worst-case credit holds at admission, settled on actual provider cost plus the floor-cent markup (`MARKUP_PERCENT = 20%`), with optional per-user hard monthly spend caps.
 
 ### Hosted Cost-Safety Rails
@@ -55,7 +56,7 @@ Production deployments enforce layered controls before any upstream paid model r
 
 | Environment Variable | Production Default / Role |
 | --- | --- |
-| `ENFORCE_NET_INFLOW_POOL` | **Default `true`** (enforced automatically in production deploys unless explicitly `false`). Ensures aggregate platform-funded AI spend cannot exceed net settled Stripe cash inflow (accounting for Stripe fees, refunds, and dispute reversals). |
+| `ENFORCE_NET_INFLOW_POOL` | **Default `true`** (enforced automatically in production deploys unless explicitly `false`). Each customer's hosted AI cost cannot exceed what that customer paid, net of the highest Stripe fee. A refund or dispute of one customer never blocks another. |
 | `PROJECT_DAILY_SPEND_CAP_CENTS` | Hard project-wide daily ceiling (in USD cents) on hosted AI spend. Requests above the cap are rejected (`503 PROJECT_SPEND_CAP_REACHED`) before upstream dispatch. (Optional `PROJECT_TOTAL_SPEND_CAP_CENTS` caps cumulative lifetime spend.) |
 | `GLOBAL_AI_KILL_SWITCH` | Emergency circuit breaker (`true` / `false`, default `false`). Immediately halts all platform-funded hosted AI and starter turns across the deployment (`503`). |
 | `ALLOW_DEMO_MODE=false` | Enforced automatically for production deploys in `alchemy.run.ts` and `NODE_ENV=production`. Rejects `/api/auth/demo` (`403`) and revokes/clears any stale demo session cookies. |

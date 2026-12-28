@@ -103,10 +103,17 @@ pnpm cli setup-stripe --dry-run --env-file /path/to/candidate.env
 
 Only after Gates 1 and 2 pass cleanly:
 
-1. **Bootstrap Stripe catalog (if new Stripe account/mode):**
+1. **Create or update the Stripe products and prices.** This also corrects old product texts:
    ```bash
    pnpm cli setup-stripe
    ```
+   Then check these settings in the Stripe dashboard:
+   - **Webhook endpoint** `https://<APP_DOMAIN>/api/billing/webhooks/stripe` sends `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `invoice.paid`, `invoice.payment_failed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `charge.refunded`, `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.funds_withdrawn`, `charge.dispute.funds_reinstated` and `charge.dispute.closed`.
+   - **Customer portal**: updating the card and cancelling at the end of the month are on, switching plans is off (the app changes plans itself and shows the amount first).
+   - **Checkout**: limit customers to one subscription is on, adaptive pricing (local currencies) is off, because the app counts US dollars only.
+   - **Failed payments**: after the last retry the subscription is cancelled.
+   - **Existing customers**: nobody has two running subscriptions, and nobody with a lost dispute still has one.
+   Notes for the owner (a second plan, a payment that needs a refund, a stopped collection) are in the `ownerNotes` of the webhook answers in Stripe and in the `audit_events` table.
 2. **Verify live API credentials (OpenRouter, Stripe, Cloudflare):**
    ```bash
    pnpm cli doctor-cloud --strict --verify-live

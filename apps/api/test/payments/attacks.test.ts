@@ -154,6 +154,19 @@ describe("notices that are late, repeated or in the wrong order", () => {
     });
   });
 
+  test("a payment that arrives after the plan ended is told to the owner and opens nothing", async () => {
+    const ana = await shop.signIn("ana");
+    const paid = shop.stripe.payCheckout(await ana.openCheckout("subscription", "pro"));
+    const [plan] = await ana.plansBeingCharged();
+    await shop.stripe.sendAll([...shop.stripe.endSubscription(plan ?? ""), ...paid]);
+    expect((await ana.account()).summary).toMatchObject({ tier: "free", paidEntitlementActive: false });
+    const notes = shop.app.billingService.listAuditEvents({ eventType: "payment_after_end" });
+    expect(notes.map((item) => item.payload.amountCents)).toEqual([2000]);
+    await shop.stripe.sendAll(shop.stripe.refund(lastCharge().id, 2000));
+    await ana.buy("subscription", "scale");
+    expect((await ana.account()).summary).toMatchObject({ tier: "scale", monthlyRemaining: 6000 });
+  });
+
   test("the same notice sent ten times at once counts once", async () => {
     const ana = await shop.signIn("ana");
     await ana.buy("subscription", "pro");

@@ -2442,6 +2442,14 @@ function recordPlanPaymentInTx(ctx: MeteringContext, input: PlanPaymentInput): P
   }
   if (isNewPayment && subscription.disputeFrozen) {
     notes.push(notePaymentWhileFrozen(ctx, input.userId, input.paymentKey, input.amountCents));
+  } else if (isNewPayment && base.closed === "ended" && !isFullyRefunded(payment)) {
+    const note = `${formatUsdCents(input.amountCents)} was paid for ${input.subscriptionId}, but that plan has already ended. The customer got no credit for it. Please refund it in Stripe.`;
+    recordOwnerNote(ctx, "payment_after_end", input.userId, note, {
+      paymentKey: input.paymentKey,
+      subscriptionId: input.subscriptionId,
+      amountCents: input.amountCents,
+    });
+    notes.push(note);
   }
   const kept = selectSubscription(ctx.db, input.userId)?.stripeSubscriptionId;
   if (isNewPayment && kept && kept !== input.subscriptionId) {

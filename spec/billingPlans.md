@@ -9,7 +9,8 @@ Pro and Scale plans.
 > that I pay once, keep what I paid for, and lose only what was refunded.
 
 A plan is what Stripe charges every month. The tier comes from the price
-Stripe charges, never from an old label. A customer has one plan. A second one
+Stripe charges. An old label on the plan counts only when that price is not
+on the price list. A customer has one plan. A second one
 can only come from before this rule or from outside the shop. It is recorded
 for the owner, and the app never cancels or refunds it by itself.
 

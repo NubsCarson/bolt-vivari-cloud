@@ -187,10 +187,12 @@ export function PlanChangeCard({ snapshot, store }: PlanNoticeProps) {
   const day = formatBillingDay(quote.renewsAt);
   const renewal = `${formatUsd(quote.renewalCents)} a month`;
   const keepsPlan = quote.fromTier === quote.toTier;
-  const paysToday = quote.dueTodayCents > 0;
-  const lines = paysToday
+  const startsToday = quote.creditTodayCents > 0;
+  const lines = startsToday
     ? [
-        `You pay ${formatUsd(quote.dueTodayCents)} today for the rest of this month.`,
+        quote.dueTodayCents > 0
+          ? `You pay ${formatUsd(quote.dueTodayCents)} today for the rest of this month.`
+          : "You pay nothing today. Your balance at Stripe covers the rest of this month.",
         `You get ${formatUsd(quote.creditTodayCents)} more AI credit now.`,
         `From ${day} it renews at ${renewal}.`,
       ]
@@ -222,7 +224,7 @@ export function PlanChangeCard({ snapshot, store }: PlanNoticeProps) {
           data-quint="upgradePlan"
           onClick={() => void store.confirmPlanChange()}
         >
-          {paysToday
+          {quote.dueTodayCents > 0
             ? `Pay ${formatUsd(quote.dueTodayCents)} and move to ${target}`
             : keepsPlan
               ? `Keep ${target}`

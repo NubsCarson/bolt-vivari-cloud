@@ -324,12 +324,12 @@ async function loadLivePlan(
     subscriptions.retrieve(plan.subscriptionId, { expand: ["latest_invoice"] }),
   );
   const item = subscription.items.data[0];
-  const priceTier = resolveTierFromPriceId(item?.price.id, prices);
+  const priceTier = resolveTierFromPriceId(item?.price.id, prices) ?? plan.tier;
   if (!isRunningAtStripe(subscription.status)) {
     shop.syncSubscription(subscription, userId);
     return null;
   }
-  if (!item || !priceTier || subscription.items.data.length !== 1) {
+  if (!item || subscription.items.data.length !== 1) {
     throw new BillingError(
       "PLAN_CHANGE_REFUSED",
       "This plan cannot be changed here. Please write to nubs@nubs.site.",

@@ -813,7 +813,8 @@ export class PretendStripe {
     const invoiceId = /^\/v1\/invoices\/([^/]+)$/.exec(url.pathname)?.[1];
     if (method === "GET" && invoiceId) {
       const invoice = this.invoices.get(invoiceId);
-      const status = invoice ? this.invoiceLookupStatus : 404;
+      const knowsPayments = Boolean(request.headers["stripe-version"]);
+      const status = !invoice ? 404 : knowsPayments ? this.invoiceLookupStatus : 400;
       reply(
         status,
         invoice && status === 200

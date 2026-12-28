@@ -448,6 +448,7 @@ async function hydrateInvoiceEventIfUnexpanded(
         method: "GET",
         headers: {
           authorization: `Bearer ${options.stripeApiKey}`,
+          "stripe-version": Stripe.API_VERSION,
         },
       },
     );
