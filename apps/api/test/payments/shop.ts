@@ -6,7 +6,7 @@ import type {
   PlanChangeQuote,
   PlanChangeResponse,
 } from "@repo/contracts";
-import { createNodeSqliteDbStore } from "@repo/db";
+import { createNodeSqliteDbStore, type DbStore } from "@repo/db";
 import { createApiApp, type ApiApp } from "../../src/app.ts";
 import { buildForwardedWorkerEnv } from "../../src/worker-env.ts";
 import { installLoopbackGuard } from "./loopback-only.ts";
@@ -175,11 +175,13 @@ export interface Shop {
   close(): Promise<void>;
 }
 
-export async function openShop(overrides: Readonly<Record<string, string>> = {}): Promise<Shop> {
+export async function openShop(
+  overrides: Readonly<Record<string, string>> = {},
+  db: DbStore = createNodeSqliteDbStore(":memory:"),
+): Promise<Shop> {
   const guard = installLoopbackGuard();
   const google = await startGoogleEmulator();
   const models = await startOpenRouterEmulator();
-  const db = createNodeSqliteDbStore(":memory:");
   let app: ApiApp | null = null;
   const stripe = await PretendStripe.start({
     webhookSecret: LOCAL_WEBHOOK_SECRET,

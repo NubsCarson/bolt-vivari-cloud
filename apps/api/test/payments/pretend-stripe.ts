@@ -81,6 +81,13 @@ interface InvoiceRecord {
   chargeId: string | null;
 }
 
+export interface SavedStripe {
+  readonly checkouts: readonly CheckoutRecord[];
+  readonly subscriptions: readonly SubscriptionRecord[];
+  readonly invoices: readonly InvoiceRecord[];
+  readonly charges: readonly ChargeRecord[];
+}
+
 interface Fault {
   readonly path: RegExp;
   readonly status: number;
@@ -151,6 +158,7 @@ export class PretendStripe {
   shape: WireShape = "current";
   invoiceLookupStatus = 200;
   cardWorks = true;
+  slowMs = 0;
   origin = "";
   private readonly faults: Fault[] = [];
   private readonly answersByKey = new Map<string, Record<string, unknown>>();
@@ -201,6 +209,27 @@ export class PretendStripe {
       (item) =>
         customers.includes(item.customer) && item.status === "active" && !item.collectionPaused,
     );
+  }
+
+  restore(saved: SavedStripe): void {
+    this.sequence = 10_000;
+    for (const item of saved.checkouts) {
+      this.checkouts.set(item.id, item);
+    }
+    for (const item of saved.subscriptions) {
+      this.subscriptions.set(item.id, {
+        ...item,
+        collectionPaused: false,
+        pendingPrice: null,
+        latestInvoiceId: null,
+      });
+    }
+    for (const item of saved.invoices) {
+      this.invoices.set(item.id, { ...item, replacedPrice: null, balanceUsedCents: 0 });
+    }
+    for (const item of saved.charges) {
+      this.charges.set(item.id, item);
+    }
   }
 
   breakNext(path: RegExp, status: number, options: { times?: number; afterWork?: boolean } = {}): void {
@@ -740,19 +769,35 @@ export class PretendStripe {
       response.writeHead(status, { "content-type": "application/json" });
       response.end(JSON.stringify(answer));
     };
+    if (this.slowMs > 0) {
+      await new Promise((resolve) => {
+        setTimeout(resolve, this.slowMs);
+      });
+    }
     const fault = this.faults.find(
       (item) => item.times > 0 && item.path.test(`${method} ${url.pathname}`),
     );
     if (fault) {
       fault.times -= 1;
       if (fault.afterWork) {
-        this.answerPlanCall(method, url, new URLSearchParams(body));
+        await this.work(emulatorOrigin, method, url, body, request, () => undefined);
       }
       reply(fault.status, {
         error: { type: "api_error", message: "Pretend Stripe is having trouble" },
       });
       return;
     }
+    await this.work(emulatorOrigin, method, url, body, request, reply);
+  }
+
+  private async work(
+    emulatorOrigin: string,
+    method: string,
+    url: URL,
+    body: string,
+    request: IncomingMessage,
+    reply: (status: number, answer: Record<string, unknown>) => void,
+  ): Promise<void> {
     const idempotencyKey = String(request.headers["idempotency-key"] ?? "");
     const remembered = this.answersByKey.get(`${method} ${url.pathname} ${idempotencyKey}`);
     if (method === "POST" && idempotencyKey && remembered) {
@@ -771,13 +816,11 @@ export class PretendStripe {
     if (method === "GET" && invoiceId) {
       const invoice = this.invoices.get(invoiceId);
       const status = invoice ? this.invoiceLookupStatus : 404;
-      response.writeHead(status, { "content-type": "application/json" });
-      response.end(
-        JSON.stringify(
-          invoice && status === 200
-            ? this.invoiceObject(invoice, true)
-            : { error: { type: "invalid_request_error", message: "Pretend Stripe refused this" } },
-        ),
+      reply(
+        status,
+        invoice && status === 200
+          ? this.invoiceObject(invoice, true)
+          : { error: { type: "invalid_request_error", message: "Pretend Stripe refused this" } },
       );
       return;
     }

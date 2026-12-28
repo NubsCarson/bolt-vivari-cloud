@@ -1436,6 +1436,7 @@ export function createBillingService(
         503,
       );
     }
+    await stopPendingCollections("");
     return planShop.openCheckout(input);
   };
 
