@@ -255,6 +255,7 @@ export function listPlansToStop(db: DbStore, limit = 20): readonly PlanRecord[] 
     .query<PlanRow>(
       `SELECT * FROM billing_plans
        WHERE stop_event_id IS NOT NULL AND collection_stopped_at IS NULL
+         AND closed_reason IS NOT 'ended'
        ORDER BY rowid ASC LIMIT ?`,
       [limit],
     )

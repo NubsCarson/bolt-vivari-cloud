@@ -516,26 +516,24 @@ async function confirmPlanChange(
   }
   const { subscriptions } = requirePlanApi(shop.client);
   const prorationDate = Math.floor(input.quotedAt / 1000);
+  const change: Stripe.SubscriptionUpdateParams = {
+    items: [
+      { id: live.itemId, price: resolveStripePriceId("subscription", input.tier, prices) },
+    ],
+    expand: ["latest_invoice"],
+  };
+  const timing: Stripe.SubscriptionUpdateParams = isUpgrade
+    ? {
+        proration_behavior: "always_invoice",
+        proration_date: prorationDate,
+        payment_behavior: "pending_if_incomplete",
+      }
+    : { proration_behavior: "none" };
   const updated = await askStripe(
     () =>
       subscriptions.update(
         live.plan.subscriptionId,
-        {
-          items: [
-            {
-              id: live.itemId,
-              price: resolveStripePriceId("subscription", input.tier, prices),
-            },
-          ],
-          expand: ["latest_invoice"],
-          ...(isUpgrade
-            ? {
-                proration_behavior: "always_invoice",
-                proration_date: prorationDate,
-                payment_behavior: "pending_if_incomplete",
-              }
-            : { proration_behavior: "none" }),
-        },
+        { ...change, ...timing },
         {
           idempotencyKey: `vibecel-plan-${live.plan.subscriptionId}-${input.tier}-${String(prorationDate)}`,
         },

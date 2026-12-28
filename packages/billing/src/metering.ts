@@ -1,3 +1,4 @@
+// spec/billingQuota.md, "Story: Meter credits safely without overspend"
 import { randomUUID } from "node:crypto";
 import type {
   BillingMode,
