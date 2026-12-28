@@ -18,6 +18,7 @@ import {
   runSetupStripeWithOptions,
   STRIPE_DASHBOARD_API_KEYS_URL,
   updateEnvFileKeys,
+  VIBECEL_STRIPE_CATALOG,
 } from "../src/commands/setup-stripe.ts";
 
 const templateRoot = path.resolve(import.meta.dirname, "../../..");
@@ -1047,6 +1048,15 @@ describe("project CLI", () => {
     }
   });
 
+  // spec/billingQuota.md, "Story: Meter credits safely without overspend"
+  test("the product texts at Stripe promise the listed credit and nothing that is switched off", () => {
+    for (const item of VIBECEL_STRIPE_CATALOG) {
+      const dollars = `US$${(item.unitAmountCents / 100).toFixed(2)}`;
+      expect(item.productDescription).toContain(`${dollars} of`);
+      expect(item.productDescription).not.toMatch(/BYOK|own key|custom domain|team/i);
+    }
+  });
+
   test("setup-stripe supports --dry-run, missing-key guidance, idempotent create/reuse, and 0600 .env updates", async () => {
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "setup-stripe-test-"));
     const products: Array<{
@@ -1231,9 +1241,7 @@ describe("project CLI", () => {
           "reused", "updated", "reused", "reused", "reused",
         ]);
       }
-      expect(scaleProduct).toMatchObject({
-        description: expect.stringContaining("US$60.00 of AI credit every month"),
-      });
+      expect(scaleProduct?.description).toContain("US$60.00 of AI credit every month");
       expect(postPriceCount).toBe(5);
 
       const helperEnvPath = path.join(scratch, "helper.env");

@@ -31,6 +31,7 @@ import {
   createPlanShop,
   resolveTierFromPriceId,
   type ConfirmPlanChangeInput,
+  type PlanShop,
   type PlanShopClient,
 } from "./plan-shop.ts";
 import { getPlan, listPlansToStop, tierRank } from "./plans.ts";
@@ -1285,6 +1286,54 @@ async function verifyStripeEvent(
 
 const STRIPE_TIMEOUT_MS = 20_000;
 
+async function stopPendingCollections(
+  ctx: WebhookDispatchContext,
+  planShop: PlanShop | null,
+  eventId: string | null,
+): Promise<readonly string[]> {
+  if (!planShop) {
+    return [];
+  }
+  const notes: string[] = [];
+  let hasFailed = false;
+  for (const plan of listPlansToStop(ctx.db)) {
+    try {
+      await planShop.stopCollection(plan.subscriptionId);
+      notes.push(ctx.metering.recordCollectionStopped(plan.subscriptionId));
+    } catch {
+      hasFailed ||= plan.stopEventId === eventId;
+    }
+  }
+  if (hasFailed) {
+    throw new BillingError(
+      "STRIPE_UPSTREAM_ERROR",
+      "Stripe did not confirm that charging stopped. It is tried again when Stripe repeats this notice.",
+      503,
+    );
+  }
+  return notes;
+}
+
+async function matchPayment(
+  event: Stripe.Event,
+  ctx: WebhookDispatchContext,
+  planShop: PlanShop | null,
+): Promise<MatchedPayment | null> {
+  const trace = traceCharge(event, ctx);
+  if (!planShop || !trace?.userId || !trace.paymentIntentId || findKnownPaymentKey(ctx, trace)) {
+    return null;
+  }
+  try {
+    return await planShop.matchPayment(trace.paymentIntentId);
+  } catch {
+    throw new BillingError(
+      "STRIPE_UPSTREAM_ERROR",
+      "Stripe did not say what this payment was for. It is tried again when Stripe repeats this notice.",
+      503,
+    );
+  }
+}
+
 export function createBillingService(
   db: DbStore,
   config: StripeBillingConfig & CreditMeteringOptions = {},
@@ -1328,46 +1377,6 @@ export function createBillingService(
         },
       })
     : null;
-
-  const stopPendingCollections = async (eventId: string): Promise<readonly string[]> => {
-    if (!planShop || !stripeClient?.subscriptions) {
-      return [];
-    }
-    const notes: string[] = [];
-    let hasFailed = false;
-    for (const plan of listPlansToStop(db)) {
-      try {
-        await planShop.stopCollection(plan.subscriptionId);
-        notes.push(metering.recordCollectionStopped(plan.subscriptionId));
-      } catch {
-        hasFailed ||= plan.stopEventId === eventId;
-      }
-    }
-    if (hasFailed) {
-      throw new BillingError(
-        "STRIPE_UPSTREAM_ERROR",
-        "Stripe did not confirm that charging stopped. It is tried again when Stripe repeats this notice.",
-        503,
-      );
-    }
-    return notes;
-  };
-
-  const matchPayment = async (event: Stripe.Event): Promise<MatchedPayment | null> => {
-    const trace = traceCharge(event, dispatchCtx);
-    if (!planShop || !trace?.userId || !trace.paymentIntentId || findKnownPaymentKey(dispatchCtx, trace)) {
-      return null;
-    }
-    try {
-      return await planShop.matchPayment(trace.paymentIntentId);
-    } catch {
-      throw new BillingError(
-        "STRIPE_UPSTREAM_ERROR",
-        "Stripe did not say what this payment was for. It is tried again when Stripe repeats this notice.",
-        503,
-      );
-    }
-  };
 
   const createCheckoutSession = async (
     input: CreateCheckoutSessionInput,
@@ -1436,7 +1445,7 @@ export function createBillingService(
         503,
       );
     }
-    await stopPendingCollections("");
+    await stopPendingCollections(dispatchCtx, planShop, null);
     return planShop.openCheckout(input);
   };
 
@@ -1504,7 +1513,7 @@ export function createBillingService(
       [verifiedEvent.id],
     );
     if (alreadyProcessed) {
-      await stopPendingCollections(verifiedEvent.id);
+      await stopPendingCollections(dispatchCtx, planShop, verifiedEvent.id);
       return {
         received: true,
         duplicate: true,
@@ -1522,7 +1531,7 @@ export function createBillingService(
             fetchImpl: config.fetchImpl ?? fetch,
           })
         : verifiedEvent;
-    const matched = await matchPayment(event);
+    const matched = await matchPayment(event, dispatchCtx, planShop);
 
     const result = db.transaction((): StripeWebhookResult => {
       const existing = db.get<{ readonly event_id: string }>(
@@ -1558,7 +1567,8 @@ export function createBillingService(
         ownerNotes: outcome.ownerNotes,
       };
     });
-    const ownerNotes = [...(result.ownerNotes ?? []), ...(await stopPendingCollections(event.id))];
+    const stopNotes = await stopPendingCollections(dispatchCtx, planShop, event.id);
+    const ownerNotes = [...(result.ownerNotes ?? []), ...stopNotes];
     return { ...result, ownerNotes: ownerNotes.length > 0 ? ownerNotes : undefined };
   };
 

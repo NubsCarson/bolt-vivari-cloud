@@ -190,12 +190,12 @@ describe("two tabs, slow answers and broken connections", () => {
       const firstQuote = await buyer.askForChange("scale");
       vi.setSystemTime(Date.now() + wait);
       const secondQuote = wait > 0 ? await buyer.askForChange("scale") : firstQuote;
-      shop.stripe.slowMs = 30;
+      shop.stripe.extraRounds = 20;
       const answers = await Promise.all([
         buyer.confirmChange(firstQuote),
         buyer.confirmChange(secondQuote),
       ]);
-      shop.stripe.slowMs = 0;
+      shop.stripe.extraRounds = 0;
       await shop.stripe.sendAll(shop.stripe.takeNotices());
       expect(answers.map((item) => item.status).sort()).toEqual([200, 409]);
       expect(await buyer.centsTaken()).toBe(2000 + firstQuote.dueTodayCents);
@@ -206,11 +206,11 @@ describe("two tabs, slow answers and broken connections", () => {
 
   test("five clicks on a slow day open one page", async () => {
     const ana = await shop.signIn("ana");
-    shop.stripe.slowMs = 30;
+    shop.stripe.extraRounds = 20;
     const pages = await Promise.all(
       Array.from({ length: 5 }, () => ana.openCheckout("subscription", "pro")),
     );
-    shop.stripe.slowMs = 0;
+    shop.stripe.extraRounds = 0;
     expect(new Set(pages).size).toBe(1);
     expect(shop.stripe.checkouts.size).toBe(1);
   });
@@ -289,7 +289,6 @@ describe("months, money and mixed accounts", () => {
     await before.buy("subscription", "pro");
     const [plan] = await before.plansBeingCharged();
     vi.setSystemTime(START + 31 * DAY + HOUR);
-    const ana = await shop.signIn("ana");
     const renewal = shop.stripe.startRenewal(plan ?? "", 2000);
     await shop.stripe.sendAll([...renewal.notices, ...shop.stripe.collectRenewal(renewal.invoiceId)]);
     vi.setSystemTime(START + 50 * DAY);

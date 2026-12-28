@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   TIER_DEFINITIONS,
   TOP_UP_PACKS,
@@ -18,7 +18,11 @@ const DAY = 86_400_000;
 const RENEWS_AT = Date.UTC(2027, 1, 5);
 const envGlobal = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
 const previousAct = envGlobal.IS_REACT_ACT_ENVIRONMENT;
-let mounted: { readonly container: HTMLElement; readonly root: Root } | null = null;
+let mounted: {
+  readonly container: HTMLElement;
+  readonly root: Root;
+  readonly isBusy: () => boolean;
+} | null = null;
 let sentToApi: { readonly path: string; readonly body: unknown }[] = [];
 
 function billingFor(patch: Partial<CreditSummary>): BillingSummaryResponse {
@@ -128,7 +132,8 @@ async function showApp(path: string, billing: BillingSummaryResponse, plans: boo
   const answer = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = new URL(input instanceof Request ? input.url : String(input), "http://127.0.0.1");
     if (init?.method === "POST") {
-      sentToApi.push({ path: url.pathname, body: JSON.parse(String(init.body)) });
+      const body: unknown = typeof init.body === "string" ? JSON.parse(init.body) : null;
+      sentToApi.push({ path: url.pathname, body });
     }
     const body = answerFor(url.pathname, billing);
     return Promise.resolve(Response.json(body ?? { error: "Not part of this test" }, { status: body ? 200 : 404 }));
@@ -138,7 +143,7 @@ async function showApp(path: string, billing: BillingSummaryResponse, plans: boo
   });
   const container = document.body.appendChild(document.createElement("div"));
   const root = createRoot(container);
-  mounted = { container, root };
+  mounted = { container, root, isBusy: () => store.getSnapshot().busyBilling };
   await act(async () => {
     await store.hydrate();
     root.render(<PlatformApp store={store} />);
@@ -165,9 +170,7 @@ function findButton(label: string): HTMLButtonElement {
 async function press(label: string): Promise<string> {
   await act(async () => {
     findButton(label).click();
-    await new Promise((resolve) => {
-      setImmediate(resolve);
-    });
+    await vi.waitFor(() => expect(mounted?.isBusy()).toBe(false));
   });
   return mounted?.container.textContent ?? "";
 }
@@ -271,6 +274,7 @@ describe("what a paying customer reads on the real screens", () => {
     expect(text).toContain("You do not need to buy it again.");
     expect(findButton("Update your card").disabled).toBe(false);
     expect(findButton("Payment due").disabled).toBe(true);
+    expect(findButton("Move to Scale").disabled).toBe(true);
     expect(text).not.toContain("Get Pro");
   });
 

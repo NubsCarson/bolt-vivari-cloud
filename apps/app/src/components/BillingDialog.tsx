@@ -23,6 +23,7 @@ import {
   TabsList,
   TabsTrigger,
 } from "@repo/ui";
+import { formatUsd } from "../lib/format-usd.ts";
 import type { PlatformSnapshot, PlatformStore } from "../state/platform-store.ts";
 import {
   getFreeStarterStatus,
@@ -31,7 +32,7 @@ import {
   isRealFreeTierAccount,
 } from "../state/types.ts";
 import { ModelsByokPanel } from "./ModelsByokPanel.tsx";
-import { formatUsd, PlanChangeCard, PlanStateNotice } from "./PlanNotices.tsx";
+import { PlanChangeCard, PlanStateNotice } from "./PlanNotices.tsx";
 
 export interface BillingDialogProps {
   readonly snapshot: PlatformSnapshot;
@@ -429,17 +430,13 @@ function describePlanButton(state: {
   readonly renewalDay: string;
 }): { readonly label: string; readonly isActive: boolean } {
   if (state.isFrozen) return { label: "Not available", isActive: false };
+  if (state.isPaymentDue) {
+    return { label: state.isCurrent ? "Payment due" : `Move to ${state.name}`, isActive: false };
+  }
   if (state.isNext) return { label: `Starts on ${state.renewalDay}`, isActive: false };
   if (state.canTakeBack) return { label: `Keep ${state.name}`, isActive: true };
-  if (state.isCurrent) {
-    return { label: state.isPaymentDue ? "Payment due" : "Current plan", isActive: false };
-  }
-  if (state.hasPlan) {
-    return {
-      label: `Move to ${state.name}`,
-      isActive: !state.isPaymentDue && !state.isPlanEnding,
-    };
-  }
+  if (state.isCurrent) return { label: "Current plan", isActive: false };
+  if (state.hasPlan) return { label: `Move to ${state.name}`, isActive: !state.isPlanEnding };
   return { label: `Get ${state.name}`, isActive: true };
 }
 

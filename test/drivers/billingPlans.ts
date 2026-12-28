@@ -367,7 +367,11 @@ async function perform(account: Account, key: string, event: Event): Promise<boo
     case "winDispute":
     case "loseDispute":
       return moveDispute(account, event.type);
-    default: {
+    case "startRenewal":
+    case "payRenewal":
+    case "failRenewal":
+    case "endPlan":
+    case "refundPlan": {
       const plan = account.plans[event.which - 1];
       if (!plan || plan.status === "canceled" || plan.paused) {
         return false;

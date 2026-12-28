@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { VIBECEL_STRIPE_CATALOG } from "../../../../packages/cli/src/commands/setup-stripe.ts";
 import { PRICES } from "./pretend-stripe.ts";
 import { openShop, type Shop } from "./shop.ts";
 
@@ -509,10 +508,7 @@ describe("the price list is what the customer gets", () => {
     expect(project.status).toBeLessThan(300);
   });
 
-  test("30 Scale is not sold with own-key AI while that is switched off, and gives it when it is on", async () => {
-    for (const item of VIBECEL_STRIPE_CATALOG) {
-      expect(item.productDescription).not.toMatch(/BYOK|own key|custom domain|team/i);
-    }
+  test("30 Scale gives own-key AI when the owner switches it on", async () => {
     await shop.close();
     shop = await openShop({ ALLOW_BYOK_INFERENCE: "true" });
     const ben = await shop.signIn("ben");

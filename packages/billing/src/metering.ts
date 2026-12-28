@@ -3122,6 +3122,51 @@ function applySubscriptionChangeInTx(
   };
 }
 
+function findUserIdByStripeIdentifiers(
+  db: DbStore,
+  input: Parameters<CreditMeteringEngine["findUserIdByStripeIdentifiers"]>[0],
+): string | null {
+  const byPaymentRef = findUserIdByPaymentRef(db, [
+    input.paymentIntentId,
+    input.chargeId,
+    input.invoiceId,
+    input.checkoutSessionId,
+  ]);
+  if (byPaymentRef) {
+    return byPaymentRef;
+  }
+  if (input.disputeId || input.chargeId) {
+    const byDispute = findUserIdByDisputeOrCharge(db, {
+      disputeId: input.disputeId,
+      chargeId: input.chargeId,
+    });
+    if (byDispute) {
+      return byDispute;
+    }
+  }
+  if (input.stripeSubscriptionId) {
+    const bySub = db.get<{ readonly user_id: string }>(
+      `SELECT user_id FROM subscriptions WHERE stripe_subscription_id = ?
+       UNION ALL SELECT user_id FROM billing_plans WHERE subscription_id = ? LIMIT 1`,
+      [input.stripeSubscriptionId, input.stripeSubscriptionId],
+    );
+    if (bySub) {
+      return bySub.user_id;
+    }
+  }
+  if (input.stripeCustomerId) {
+    const byCustomer = db.get<{ readonly user_id: string }>(
+      `SELECT user_id FROM subscriptions WHERE stripe_customer_id = ?
+       UNION ALL SELECT user_id FROM billing_plans WHERE customer_id = ? LIMIT 1`,
+      [input.stripeCustomerId, input.stripeCustomerId],
+    );
+    if (byCustomer) {
+      return byCustomer.user_id;
+    }
+  }
+  return null;
+}
+
 export function createCreditMeteringEngine(
   db: DbStore,
   options: CreditMeteringOptions = {},
@@ -3326,45 +3371,7 @@ export function createCreditMeteringEngine(
       return listAuditEvents(db, auditOptions);
     },
     findUserIdByStripeIdentifiers(input) {
-      const byPaymentRef = findUserIdByPaymentRef(db, [
-        input.paymentIntentId,
-        input.chargeId,
-        input.invoiceId,
-        input.checkoutSessionId,
-      ]);
-      if (byPaymentRef) {
-        return byPaymentRef;
-      }
-      if (input.disputeId || input.chargeId) {
-        const byDispute = findUserIdByDisputeOrCharge(db, {
-          disputeId: input.disputeId,
-          chargeId: input.chargeId,
-        });
-        if (byDispute) {
-          return byDispute;
-        }
-      }
-      if (input.stripeSubscriptionId) {
-        const bySub = db.get<{ readonly user_id: string }>(
-          `SELECT user_id FROM subscriptions WHERE stripe_subscription_id = ?
-           UNION ALL SELECT user_id FROM billing_plans WHERE subscription_id = ? LIMIT 1`,
-          [input.stripeSubscriptionId, input.stripeSubscriptionId],
-        );
-        if (bySub) {
-          return bySub.user_id;
-        }
-      }
-      if (input.stripeCustomerId) {
-        const byCustomer = db.get<{ readonly user_id: string }>(
-          `SELECT user_id FROM subscriptions WHERE stripe_customer_id = ?
-           UNION ALL SELECT user_id FROM billing_plans WHERE customer_id = ? LIMIT 1`,
-          [input.stripeCustomerId, input.stripeCustomerId],
-        );
-        if (byCustomer) {
-          return byCustomer.user_id;
-        }
-      }
-      return null;
+      return findUserIdByStripeIdentifiers(db, input);
     },
     recordPaymentReference(input) {
       db.transaction(() => {

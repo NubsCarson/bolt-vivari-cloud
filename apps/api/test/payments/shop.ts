@@ -1,5 +1,3 @@
-import { startGoogleEmulator } from "../../../../emulators/google.ts";
-import { startOpenRouterEmulator } from "../../../../emulators/openrouter.ts";
 import type {
   BillingSummaryResponse,
   CheckoutResponse,
@@ -9,6 +7,7 @@ import type {
 import { createNodeSqliteDbStore, type DbStore } from "@repo/db";
 import { createApiApp, type ApiApp } from "../../src/app.ts";
 import { buildForwardedWorkerEnv } from "../../src/worker-env.ts";
+import { startEmulator } from "./emulators.ts";
 import { installLoopbackGuard } from "./loopback-only.ts";
 import { PretendStripe, PRICES, type PretendPrice } from "./pretend-stripe.ts";
 
@@ -180,8 +179,8 @@ export async function openShop(
   db: DbStore = createNodeSqliteDbStore(":memory:"),
 ): Promise<Shop> {
   const guard = installLoopbackGuard();
-  const google = await startGoogleEmulator();
-  const models = await startOpenRouterEmulator();
+  const google = await startEmulator("google");
+  const models = await startEmulator("openrouter");
   let app: ApiApp | null = null;
   const stripe = await PretendStripe.start({
     webhookSecret: LOCAL_WEBHOOK_SECRET,

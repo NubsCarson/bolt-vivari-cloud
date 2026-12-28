@@ -1,16 +1,13 @@
 import { formatBillingDay, hasPaidAi, TIER_DEFINITIONS, type SubscriptionTier } from "@repo/contracts";
 import { Alert, Button } from "@repo/ui";
+import { formatUsd } from "../lib/format-usd.ts";
 import type { PlatformSnapshot, PlatformStore } from "../state/platform-store.ts";
 
-export const SUPPORT_EMAIL = "nubs@nubs.site";
+const SUPPORT_EMAIL = "nubs@nubs.site";
 
 export interface PlanNoticeProps {
   readonly snapshot: PlatformSnapshot;
   readonly store: PlatformStore;
-}
-
-export function formatUsd(cents: number): string {
-  return `US$${(cents / 100).toFixed(2)}`;
 }
 
 function planName(tier: SubscriptionTier): string {

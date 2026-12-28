@@ -89,7 +89,7 @@ function createBillingActions(api: PlatformApiClient, kernel: StoreKernel) {
           : quote.fromTier === quote.toTier
             ? `Done. You keep ${name}.`
             : `Done. Your plan changes to ${name} on ${formatBillingDay(quote.renewsAt)}.`;
-      kernel.setState({ busyBilling: false, planChange: null, billingDone: done, announcement: done });
+      kernel.setState({ busyBilling: false, planChange: null, billingDone: done });
     } catch (err) {
       kernel.setState({
         busyBilling: false,

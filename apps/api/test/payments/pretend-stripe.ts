@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { startStripeEmulator } from "../../../../emulators/stripe.ts";
+import { startEmulator } from "./emulators.ts";
 
 export type WireShape = "current" | "older";
 
@@ -158,7 +158,7 @@ export class PretendStripe {
   shape: WireShape = "current";
   invoiceLookupStatus = 200;
   cardWorks = true;
-  slowMs = 0;
+  extraRounds = 0;
   origin = "";
   private readonly faults: Fault[] = [];
   private readonly answersByKey = new Map<string, Record<string, unknown>>();
@@ -173,7 +173,7 @@ export class PretendStripe {
 
   static async start(options: PretendStripeOptions): Promise<PretendStripe> {
     const pretend = new PretendStripe(options);
-    const emulator = await startStripeEmulator();
+    const emulator = await startEmulator("stripe");
     const server = createServer((request, response) => {
       pretend.answer(emulator.origin, request, response).catch((error: unknown) => {
         response.writeHead(500, { "content-type": "application/json" });
@@ -769,10 +769,8 @@ export class PretendStripe {
       response.writeHead(status, { "content-type": "application/json" });
       response.end(JSON.stringify(answer));
     };
-    if (this.slowMs > 0) {
-      await new Promise((resolve) => {
-        setTimeout(resolve, this.slowMs);
-      });
+    for (let round = 0; round < this.extraRounds; round += 1) {
+      await fetch(`${emulatorOrigin}/v1/customers`);
     }
     const fault = this.faults.find(
       (item) => item.times > 0 && item.path.test(`${method} ${url.pathname}`),
