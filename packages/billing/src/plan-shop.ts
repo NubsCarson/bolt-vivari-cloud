@@ -318,7 +318,9 @@ async function loadLivePlan(
   if (running.length > 1) {
     throw new BillingError(
       "PLAN_CHANGE_REFUSED",
-      "You are paying for two plans. Open Manage billing and cancel one of them first.",
+      running.some((item) => item.customerId !== plan.customerId)
+        ? "You are paying for two plans. Please write to nubs@nubs.site and we end the second one."
+        : "You are paying for two plans. Open Manage billing and cancel one of them first.",
       409,
     );
   }

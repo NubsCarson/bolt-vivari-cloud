@@ -284,7 +284,12 @@ describe("what a paying customer reads on the real screens", () => {
   });
 
   it("26b a first payment that was declined can be tried again", async () => {
-    const declined = billingFor({ status: "past_due", paidEntitlementActive: false, planNotStarted: true });
+    const unpaid = { tier: "free", paidEntitlementActive: false } as const;
+    const waiting = billingFor({ ...unpaid, status: "past_due", firstPayment: "waiting" });
+    const early = await showApp("/", waiting, true);
+    expect(early).toContain("We are waiting for your payment");
+    expect(early).not.toContain("not charged");
+    const declined = billingFor({ ...unpaid, status: "canceled", firstPayment: "failed" });
     const text = await showApp("/", declined, true);
     expect(text).toContain("Your payment did not go through");
     expect(text).toContain("You were not charged");

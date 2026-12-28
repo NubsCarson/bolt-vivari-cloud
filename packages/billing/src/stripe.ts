@@ -1543,7 +1543,7 @@ export function createBillingService(
       [verifiedEvent.id],
     );
     if (alreadyProcessed) {
-      await stopPendingCollections(dispatchCtx, planShop, verifiedEvent.id);
+      const ownerNotes = await stopPendingCollections(dispatchCtx, planShop, verifiedEvent.id);
       return {
         received: true,
         duplicate: true,
@@ -1551,6 +1551,7 @@ export function createBillingService(
         eventType: verifiedEvent.type,
         handled: false,
         userId: null,
+        ...(ownerNotes.length > 0 ? { ownerNotes } : {}),
       };
     }
 

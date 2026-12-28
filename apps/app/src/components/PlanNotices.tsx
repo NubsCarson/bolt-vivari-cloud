@@ -109,7 +109,16 @@ function describePlanState(snapshot: PlatformSnapshot): {
       actionLabel: "Write to us",
     };
   }
-  if (summary.planNotStarted) {
+  if (summary.firstPayment === "waiting") {
+    return {
+      variant: "info",
+      title: "We are waiting for your payment",
+      text: "Stripe confirms it in about a minute. Then your plan switches on by itself.",
+      action: null,
+      actionLabel: "",
+    };
+  }
+  if (summary.firstPayment === "failed") {
     return {
       variant: "warn",
       title: "Your payment did not go through",

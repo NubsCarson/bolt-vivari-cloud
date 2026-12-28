@@ -75,6 +75,7 @@ import { BillingError } from "./errors.ts";
 import {
   capAllowance,
   effectiveTier,
+  FIRST_PAYMENT_FAILED,
   ensurePlanSchema,
   getEarlierPayment,
   getPayment,
@@ -89,6 +90,7 @@ import {
   mapStripeSubscriptionStatus,
   pickCurrentPlan,
   planPaidThrough,
+  readFirstPayment,
   savePayment,
   savePlan,
   tierRank,
@@ -914,7 +916,7 @@ function describePlans(
   db: DbStore,
   subscription: SubscriptionRecord,
   now: number,
-): Pick<CreditSummary, "nextTier" | "planNotStarted" | "secondPlanTier" | "secondPlanNeedsHelp"> {
+): Pick<CreditSummary, "nextTier" | "firstPayment" | "secondPlanTier" | "secondPlanNeedsHelp"> {
   const plans = listPlans(db, subscription.userId);
   const current = plans.find((plan) => plan.subscriptionId === subscription.stripeSubscriptionId);
   const second = plans.find((plan) => plan !== current && isPlanRunning(plan));
@@ -922,7 +924,7 @@ function describePlans(
     second?.customerId && second.customerId !== subscription.stripeCustomerId,
   );
   return {
-    planNotStarted: current?.stripeStatus === "incomplete",
+    firstPayment: current ? readFirstPayment(current) : null,
     secondPlanNeedsHelp: isSeparateCustomer,
     nextTier: current && effectiveTier(current, now) !== current.tier ? current.tier : null,
     secondPlanTier: second?.tier ?? null,
@@ -2122,7 +2124,7 @@ function applyUnusedPlanPayments(
   let { allowance, used } = start;
   let creditPeriodStart = plan.creditPeriodStart;
   const unused = listPlanPayments(ctx.db, plan.subscriptionId).filter(
-    (payment) => !payment.applied && !isFullyRefunded(payment),
+    (payment) => payment.amountCents > 0 && !payment.applied && !isFullyRefunded(payment),
   );
   const newestMonthStart = unused
     .filter((payment) => !payment.isUpgrade)
@@ -2201,9 +2203,10 @@ function refreshPlanInTx(ctx: MeteringContext, userId: string): readonly string[
     now,
   );
   const current = savePlan(ctx.db, applied.plan);
-  const tier = effectiveTier(current, now);
-  const wasLowered = isSamePlan && tierRank(tier) < tierRank(subscription.tier);
-  const allowance = wasLowered ? capAllowance(applied.allowance, tier) : applied.allowance;
+  const paidTier = effectiveTier(current, now);
+  const tier = readFirstPayment(current) === null ? paidTier : "free";
+  const wasLowered = isSamePlan && tierRank(paidTier) < tierRank(subscription.tier);
+  const allowance = wasLowered ? capAllowance(applied.allowance, paidTier) : applied.allowance;
 
   ctx.db.run(
     `UPDATE subscriptions
@@ -2307,7 +2310,10 @@ function recordPlanNoticeInTx(ctx: MeteringContext, input: PlanNoticeInput): Pla
     userId: input.userId,
     customerId: input.customerId ?? existing?.customerId ?? null,
     tier: tier ?? "pro",
-    stripeStatus: input.stripeStatus,
+    stripeStatus:
+      input.stripeStatus === "incomplete" && existing?.stripeStatus === FIRST_PAYMENT_FAILED
+        ? FIRST_PAYMENT_FAILED
+        : input.stripeStatus,
     seatCount: input.seatCount,
     ...(hasEnded ? {} : { periodStart: input.periodStart, periodEnd: input.periodEnd }),
     cancelAtPeriodEnd: input.cancelAtPeriodEnd,
@@ -2420,7 +2426,7 @@ function recordPlanPaymentInTx(ctx: MeteringContext, input: PlanPaymentInput): P
     periodEnd: isNewPayment || !input.periodIsEstimate ? input.periodEnd : earlier.periodEnd,
     refundedCents: earlier?.refundedCents ?? 0,
     creditsTaken: earlier?.creditsTaken ?? 0,
-    applied: earlier?.applied ?? false,
+    applied: isNewPayment ? false : earlier.applied,
     createdAt: earlier?.createdAt ?? now,
   });
 
@@ -2519,7 +2525,7 @@ function recordPlanPaymentFailedInTx(
       ...newPlanRecord({ ...input, periodStart: now, periodEnd: now + BILLING_PERIOD_MS }),
       tier: input.labelTier ?? "pro",
     }),
-    stripeStatus: isFirstPayment ? "incomplete" : "past_due",
+    stripeStatus: isFirstPayment ? FIRST_PAYMENT_FAILED : "past_due",
   });
   return { handled: true, ownerNotes: refreshPlanInTx(ctx, input.userId) };
 }
@@ -2653,7 +2659,7 @@ function closeRefundedPlanInTx(
   }
   const keptCents = keptThisMonth.reduce((sum, item) => sum + item.amountCents - item.refundedCents, 0);
   const note = payment.isUpgrade
-    ? `The change to ${describePlan(plan)} was refunded, so the customer is back on the plan before it until the month ends. Stripe still renews it at the higher price.`
+    ? `The payment for moving to Scale (${plan.subscriptionId}) was refunded, so the customer is back on Pro until the month ends. The plan renews at ${formatUsdCents(getTierDefinition(plan.tier).priceMonthlyUsdCents)} a month.`
     : `One payment for ${describePlan(plan)} was refunded, but ${formatUsdCents(keptCents)} for the same month was kept, so the plan stays on. Refund that too if the plan should end.`;
   recordOwnerNote(ctx, "plan_partly_refunded", payment.userId, note, {
     subscriptionId: plan.subscriptionId,
@@ -3401,7 +3407,7 @@ export function createCreditMeteringEngine(
           return "";
         }
         savePlan(db, { ...plan, collectionStoppedAt: ctx.clock() });
-        const note = `Stripe will not charge ${describePlan(plan)} again. Collection is paused, nothing was cancelled. You can undo this in Stripe.`;
+        const note = `Stripe will not charge ${describePlan(plan)} again. Collection is paused and its unpaid invoices are no longer collected. Nothing was cancelled. To undo it in Stripe, resume the subscription and collect those invoices yourself.`;
         recordOwnerNote(ctx, "collection_stopped", plan.userId, note, { subscriptionId });
         return note;
       });

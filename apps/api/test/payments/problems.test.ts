@@ -135,6 +135,22 @@ describe("one customer, one plan", () => {
     });
   });
 
+  test("a second plan under another Stripe customer is ended by the owner, not on the billing page", async () => {
+    const ana = await shop.signIn("ana");
+    await ana.buy("subscription", "scale");
+    const { userId } = (await ana.account()).subscription;
+    const other = shop.stripe.sellOutsideTheShop("cus_from_an_old_race", userId, PRICES.pro);
+    await shop.stripe.sendAll(other.notices);
+    expect((await ana.account()).summary).toMatchObject({
+      tier: "scale",
+      secondPlanTier: "pro",
+      secondPlanNeedsHelp: true,
+    });
+    const answer = await ana.call("POST", "/api/billing/checkout", { kind: "subscription", tier: "pro" });
+    expect(answer).toMatchObject({ status: 409, body: { code: "PLAN_CHANGE_REFUSED" } });
+    expect(answer.body.error).toContain("write to nubs@nubs.site");
+  });
+
   test("04 paying for the same plan in two tabs takes the money once", async () => {
     const ana = await shop.signIn("ana");
     const firstTab = await ana.openCheckout("subscription", "pro");

@@ -96,7 +96,8 @@ interface PaymentRow extends Record<string, unknown> {
 }
 
 const DEAD_STRIPE_STATUSES: ReadonlySet<string> = new Set(["canceled", "incomplete_expired"]);
-const UNSTARTED_STRIPE_STATUSES: ReadonlySet<string> = new Set(["incomplete"]);
+export const FIRST_PAYMENT_FAILED = "first_payment_failed";
+const UNSTARTED_STRIPE_STATUSES: ReadonlySet<string> = new Set(["incomplete", FIRST_PAYMENT_FAILED]);
 
 export function ensurePlanSchema(db: DbStore): void {
   db.exec(`
@@ -480,7 +481,16 @@ export function mapStripeSubscriptionStatus(status: string): SubscriptionStatus 
   if (status === "active" || status === "trialing" || status === "canceled") {
     return status;
   }
-  return status === "incomplete_expired" ? "canceled" : "past_due";
+  return status === "incomplete_expired" || status === FIRST_PAYMENT_FAILED
+    ? "canceled"
+    : "past_due";
+}
+
+export function readFirstPayment(plan: PlanRecord): "waiting" | "failed" | null {
+  if (plan.stripeStatus === FIRST_PAYMENT_FAILED) {
+    return "failed";
+  }
+  return plan.stripeStatus === "incomplete" ? "waiting" : null;
 }
 
 export function isDeadAtStripe(stripeStatus: string): boolean {

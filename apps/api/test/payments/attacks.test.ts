@@ -182,6 +182,45 @@ describe("notices that are late, repeated or in the wrong order", () => {
     });
   });
 
+  test("a part refund and a plan notice before the payment still leave the paid part", async () => {
+    const ana = await shop.signIn("ana");
+    const paid = shop.stripe.payCheckout(await ana.openCheckout("subscription", "pro"));
+    const [plan] = await ana.plansBeingCharged();
+    await shop.stripe.sendAll([
+      ...shop.stripe.refund(lastCharge().id, 500),
+      shop.stripe.describeSubscription(plan ?? ""),
+      ...paid,
+    ]);
+    expect((await ana.account()).summary).toMatchObject({
+      tier: "pro",
+      monthlyRemaining: 1500,
+      paidEntitlementActive: true,
+    });
+  });
+
+  test("a first payment is waiting until Stripe says it failed, and a failed one can be tried again", async () => {
+    const ana = await shop.signIn("ana");
+    const page = await ana.openCheckout("subscription", "pro");
+    const [created, failed] = shop.stripe.declineCheckout(page);
+    if (!created || !failed) {
+      throw new Error("A declined card sends two notices");
+    }
+    await shop.stripe.send(created);
+    expect((await ana.account()).summary).toMatchObject({ tier: "free", firstPayment: "waiting" });
+    await shop.stripe.send(failed);
+    expect((await ana.account()).summary).toMatchObject({
+      tier: "free",
+      status: "canceled",
+      firstPayment: "failed",
+    });
+    await ana.buy("subscription", "pro");
+    expect((await ana.account()).summary).toMatchObject({
+      tier: "pro",
+      firstPayment: null,
+      paidEntitlementActive: true,
+    });
+  });
+
   test("a payment that arrives after the plan ended is told to the owner and opens nothing", async () => {
     const ana = await shop.signIn("ana");
     const paid = shop.stripe.payCheckout(await ana.openCheckout("subscription", "pro"));
