@@ -1,9 +1,10 @@
 // spec/billingPlans.md, "Story: Keep one paid plan per customer"
-import type {
-  CheckoutResponse,
-  PlanChangeQuote,
-  PlanChangeResponse,
-  TopUpPackId,
+import {
+  formatBillingDay,
+  type CheckoutResponse,
+  type PlanChangeQuote,
+  type PlanChangeResponse,
+  type TopUpPackId,
 } from "@repo/contracts";
 import type { DbStore } from "@repo/db";
 import Stripe from "stripe";
@@ -152,15 +153,6 @@ function resolveStripePriceId(
   return priceId;
 }
 
-function formatDay(ms: number): string {
-  return new Intl.DateTimeFormat("en-GB", {
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-    timeZone: "UTC",
-  }).format(ms);
-}
-
 async function askStripe<T>(call: () => Promise<T>, message = RETRY_LATER): Promise<T> {
   try {
     return await call();
@@ -174,7 +166,7 @@ async function askStripe<T>(call: () => Promise<T>, message = RETRY_LATER): Prom
 
 function refusePlan(plan: PlanRecord, target: PaidSubscriptionTier, now: number): BillingError {
   const name = getTierDefinition(effectiveTier(plan, now)).displayName;
-  const until = formatDay(plan.periodEnd);
+  const until = formatBillingDay(plan.periodEnd);
   if (plan.stripeStatus !== "active" && plan.stripeStatus !== "trialing") {
     return new BillingError(
       "PLAN_PAYMENT_DUE",

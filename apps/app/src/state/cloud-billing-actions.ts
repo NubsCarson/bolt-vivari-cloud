@@ -1,10 +1,12 @@
-import type {
-  ByokProvider,
-  DatabaseSummary,
-  SqlMigrationInput,
-  SubscriptionTier,
-  TopUpPackId,
-  VibeCloudBackendCapability,
+import {
+  formatBillingDay,
+  TIER_DEFINITIONS,
+  type ByokProvider,
+  type DatabaseSummary,
+  type SqlMigrationInput,
+  type SubscriptionTier,
+  type TopUpPackId,
+  type VibeCloudBackendCapability,
 } from "@repo/contracts";
 import type {
   CloudStatusResponse,
@@ -16,6 +18,11 @@ import {
   type GitHubDeployState,
   type StoreKernel,
 } from "./types.ts";
+
+function buildReturnUrl(bought: "plan" | "topup"): string {
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  return `${origin}/billing/return?bought=${bought}`;
+}
 
 function createBillingActions(api: PlatformApiClient, kernel: StoreKernel) {
   const refreshBilling = async (): Promise<void> => {
@@ -34,20 +41,23 @@ function createBillingActions(api: PlatformApiClient, kernel: StoreKernel) {
   };
 
   const checkoutSubscription = async (tier: Exclude<SubscriptionTier, "free">): Promise<void> => {
-    kernel.setState({ busyBilling: true, urgentAlert: null });
+    kernel.setState({ busyBilling: true, urgentAlert: null, planChange: null, billingDone: null });
     try {
-      const returnUrl =
-        typeof window !== "undefined" ? `${window.location.origin}/billing/return` : "/billing/return";
+      const returnUrl = buildReturnUrl("plan");
       const result = await api.createCheckout({ kind: "subscription", tier, returnUrl });
       if (result.mode === "stripe_redirect" && result.url) {
         window.location.assign(result.url);
+        return;
+      }
+      if (result.mode === "plan_change" && result.quote) {
+        kernel.setState({ busyBilling: false, planChange: result.quote });
         return;
       }
       await refreshBilling();
       kernel.setState({
         busyBilling: false,
         quotaBlocked: null,
-        announcement: `Upgraded to ${tier.toUpperCase()} plan.`,
+        announcement: `You are on the ${TIER_DEFINITIONS[tier].displayName} plan now.`,
       });
     } catch (err) {
       kernel.setState({
@@ -57,11 +67,43 @@ function createBillingActions(api: PlatformApiClient, kernel: StoreKernel) {
     }
   };
 
-  const checkoutTopUp = async (packId: TopUpPackId): Promise<void> => {
+  const confirmPlanChange = async (): Promise<void> => {
+    const quote = kernel.getState().planChange;
+    if (!quote || !api.changePlan) return;
     kernel.setState({ busyBilling: true, urgentAlert: null });
     try {
-      const returnUrl =
-        typeof window !== "undefined" ? `${window.location.origin}/billing/return` : "/billing/return";
+      const result = await api.changePlan({
+        tier: quote.toTier,
+        quotedAt: quote.quotedAt,
+        dueTodayCents: quote.dueTodayCents,
+      });
+      if (result.mode === "stripe_redirect" && result.url) {
+        window.location.assign(result.url);
+        return;
+      }
+      await refreshBilling();
+      const name = TIER_DEFINITIONS[quote.toTier].displayName;
+      const done =
+        quote.dueTodayCents > 0
+          ? `Payment received. You are on ${name} now. Your new credit shows here in about a minute.`
+          : quote.fromTier === quote.toTier
+            ? `Done. You keep ${name}.`
+            : `Done. Your plan changes to ${name} on ${formatBillingDay(quote.renewsAt)}.`;
+      kernel.setState({ busyBilling: false, planChange: null, billingDone: done, announcement: done });
+    } catch (err) {
+      kernel.setState({
+        busyBilling: false,
+        planChange: null,
+        urgentAlert: err instanceof Error ? err.message : "Your plan was not changed. Please try again.",
+      });
+      void refreshBilling();
+    }
+  };
+
+  const checkoutTopUp = async (packId: TopUpPackId): Promise<void> => {
+    kernel.setState({ busyBilling: true, urgentAlert: null, billingDone: null });
+    try {
+      const returnUrl = buildReturnUrl("topup");
       const result = await api.createCheckout({ kind: "topup", packId, returnUrl });
       if (result.mode === "stripe_redirect" && result.url) {
         window.location.assign(result.url);
@@ -71,7 +113,7 @@ function createBillingActions(api: PlatformApiClient, kernel: StoreKernel) {
       kernel.setState({
         busyBilling: false,
         quotaBlocked: null,
-        announcement: "Credit top-up added to rollover balance.",
+        announcement: "Your extra credit was added.",
       });
     } catch (err) {
       kernel.setState({
@@ -125,7 +167,21 @@ function createBillingActions(api: PlatformApiClient, kernel: StoreKernel) {
     }
   };
 
-  return { refreshBilling, checkoutSubscription, checkoutTopUp, openBillingPortal, setMonthlySpendCap };
+  return {
+    refreshBilling,
+    checkoutSubscription,
+    confirmPlanChange,
+    cancelPlanChange: () => kernel.setState({ planChange: null }),
+    dismissBillingReturn: () => {
+      if (typeof window !== "undefined" && window.location.pathname === "/billing/return") {
+        window.history.replaceState({}, "", "/");
+      }
+      kernel.setState({ billingReturn: null });
+    },
+    checkoutTopUp,
+    openBillingPortal,
+    setMonthlySpendCap,
+  };
 }
 
 function createVibeCloudBackendActions(api: PlatformApiClient, kernel: StoreKernel) {

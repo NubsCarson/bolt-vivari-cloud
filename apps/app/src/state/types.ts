@@ -24,6 +24,7 @@ import type {
   InjectViralGrowthRequest,
   ModelLane,
   OperatorExecutionMode,
+  PlanChangeQuote,
   PortfolioSummaryResponse,
   QuotaExceededPayload,
   SqlMigrationInput,
@@ -58,6 +59,11 @@ export type ThemePreference = "system" | "light" | "dark";
 export type LaneSelection = "auto" | "free_starter" | PuterPresetId | ModelLane;
 export type StudioTab = "preview" | "code" | "console" | "launch" | "eliza_ceo";
 export type PreviewViewport = "desktop" | "tablet" | "mobile";
+export interface BillingReturn {
+  readonly status: "success" | "canceled";
+  readonly bought: "plan" | "topup";
+}
+
 export type ModalKind = "billing" | "privacy" | "publish" | "env" | "command" | "import" | null;
 export type BillingModalTab = "plans" | "models";
 export type ImportModalTab = "github" | "folder" | "zip";
@@ -304,6 +310,9 @@ export interface PlatformSnapshot {
   readonly autoRepair: AutoRepairState;
   readonly billing: BillingSummaryResponse | null;
   readonly quotaBlocked: QuotaExceededPayload | null;
+  readonly planChange: PlanChangeQuote | null;
+  readonly billingReturn: BillingReturn | null;
+  readonly billingDone: string | null;
   readonly health: ApiHealthResponse | null;
   readonly puter: PuterAuthState;
   readonly starterNotice: StarterBlockReason;
@@ -415,6 +424,9 @@ export interface PlatformStore {
   readonly refreshBilling: () => Promise<void>;
   readonly checkoutSubscription: (tier: Exclude<SubscriptionTier, "free">) => Promise<void>;
   readonly checkoutTopUp: (packId: TopUpPackId) => Promise<void>;
+  readonly confirmPlanChange: () => Promise<void>;
+  readonly cancelPlanChange: () => void;
+  readonly dismissBillingReturn: () => void;
   readonly openBillingPortal: () => Promise<void>;
   readonly setMonthlySpendCap: (monthlyCapCents: number | null) => Promise<void>;
   readonly refreshCloud: () => Promise<void>;

@@ -96,6 +96,14 @@ function parseRouteFromLocation(): PlatformSnapshot["route"] {
   return match?.[1] ? { kind: "studio", workspaceId: decodeURIComponent(match[1]) } : { kind: "home" };
 }
 
+function parseBillingReturnFromLocation(): PlatformSnapshot["billingReturn"] {
+  if (typeof window === "undefined" || window.location.pathname !== "/billing/return") return null;
+  const params = new URLSearchParams(window.location.search);
+  const status = params.get("status");
+  if (status !== "success" && status !== "canceled") return null;
+  return { status, bought: params.get("bought") === "topup" ? "topup" : "plan" };
+}
+
 interface ViewTransitionLike {
   readonly ready?: Promise<void>;
   readonly updateCallbackDone?: Promise<void>;
@@ -186,6 +194,9 @@ function createInitialSnapshot(): PlatformSnapshot {
     autoRepair: DEFAULT_REPAIR,
     billing: null,
     quotaBlocked: null,
+    planChange: null,
+    billingReturn: parseBillingReturnFromLocation(),
+    billingDone: null,
     health: null,
     puter: DEFAULT_PUTER,
     starterNotice: null,
@@ -1035,7 +1046,11 @@ export function createPlatformStore(
       setState({ theme: pref, resolvedTheme });
     },
     openModal: (modal, initialTab) => {
-      setState(resolveOpenModalPatch(modal, initialTab, state.publishTab));
+      setState({
+        ...resolveOpenModalPatch(modal, initialTab, state.publishTab),
+        planChange: null,
+        billingDone: null,
+      });
       if (modal === "billing") { void cloudBillingActions.refreshBilling(); void cloudBillingActions.refreshByok(); }
       if (modal === "publish") { void cloudBillingActions.refreshCloud(); void cloudBillingActions.refreshVibeCloudBackendOverview(); }
     },

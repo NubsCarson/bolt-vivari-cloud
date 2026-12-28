@@ -247,6 +247,15 @@ export interface CreditSummary {
   readonly markupPercent?: number;
 }
 
+export function formatBillingDay(ms: number): string {
+  return new Intl.DateTimeFormat("en-GB", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(ms);
+}
+
 export function hasPaidAi(
   summary: Pick<CreditSummary, "paidAiActive" | "paidEntitlementActive"> | null | undefined,
 ): boolean {

@@ -6,6 +6,7 @@ import { ChatHome } from "./components/ChatHome.tsx";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { EnvVarsDialog } from "./components/EnvVarsDialog.tsx";
 import { ImportProjectDialog } from "./components/ImportProjectDialog.tsx";
+import { BillingReturnNotice } from "./components/PlanNotices.tsx";
 import { PrivacyDialog } from "./components/PrivacyDialog.tsx";
 import { PublishDialog } from "./components/PublishDialog.tsx";
 import { PuterAuthBridge } from "./components/PuterAuthBridge.tsx";
@@ -97,6 +98,8 @@ export function PlatformApp({ store }: PlatformAppProps) {
           </Alert>
         </div>
       )}
+
+      <BillingReturnNotice snapshot={snapshot} store={activeStore} />
 
       <div className={`flex min-h-0 flex-1 ${isStudio ? "overflow-hidden" : ""}`}>
         <WorkspaceSidebar snapshot={snapshot} store={activeStore} />

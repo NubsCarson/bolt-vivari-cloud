@@ -2336,6 +2336,9 @@ describe("@repo/billing", () => {
       ).toThrowError(expect.objectContaining({ code: "ACCOUNT_DISPUTE_FROZEN", statusCode: 402 }));
       const ownMoney = billing.reserveHold("usr_pool_a", "ws_a", "fast", { requiredCredits: 1820 });
       expect(ownMoney.ok).toBe(true);
+      if (ownMoney.ok) {
+        billing.settleHold(ownMoney.holdId, { exactCostMicroUsd: 15_160_000 });
+      }
       billing.applySubscriptionChange({
         userId: "usr_pool_a",
         tier: "pro",

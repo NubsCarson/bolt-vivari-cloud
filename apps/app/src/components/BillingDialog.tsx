@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Check, CreditCard, ExternalLink, KeyRound, Shield, Sparkles } from "lucide-react";
 import {
+  formatBillingDay,
   MARKUP_PERCENT,
   TIER_DEFINITIONS,
   TOP_UP_PACKS,
@@ -30,6 +31,7 @@ import {
   isRealFreeTierAccount,
 } from "../state/types.ts";
 import { ModelsByokPanel } from "./ModelsByokPanel.tsx";
+import { formatUsd, PlanChangeCard, PlanStateNotice } from "./PlanNotices.tsx";
 
 export interface BillingDialogProps {
   readonly snapshot: PlatformSnapshot;
@@ -41,13 +43,13 @@ const SPEND_CAP_PRESETS_CENTS: readonly (number | null)[] = [null, 2000, 5000, 1
 
 const PLAN_BULLETS: Readonly<Record<Exclude<SubscriptionTier, "free">, readonly string[]>> = {
   pro: [
-    "$20/mo in AI credits",
+    "US$20.00 of AI credit every month",
     "Smarter coding models & image uploads",
     "Up to 50 saved projects",
     "Download app as ZIP anytime",
   ],
   scale: [
-    "$60/mo in AI credits",
+    "US$60.00 of AI credit every month",
     "Top reasoning models & image uploads",
     "Up to 500 saved projects",
     "Download app as ZIP anytime",
@@ -277,15 +279,15 @@ function UsageReceiptsSection({
                       : line.bucket}
                 </td>
                 <td className="px-3 py-2 text-right font-mono text-muted-foreground tabular-nums">
-                  {line.entryType === "usage_debit" ? formatUsdCents(line.providerCents) : "—"}
+                  {line.entryType === "usage_debit" ? formatUsdCents(line.providerCents) : ""}
                 </td>
                 <td className="px-3 py-2 text-right font-mono text-muted-foreground tabular-nums">
-                  {line.entryType === "usage_debit" ? formatUsdCents(line.markupCents) : "—"}
+                  {line.entryType === "usage_debit" ? formatUsdCents(line.markupCents) : ""}
                 </td>
                 <td className="px-3 py-2 text-right font-mono font-medium text-foreground tabular-nums">
                   {line.entryType === "usage_debit"
                     ? formatUsdCents(line.totalCents)
-                    : `+${formatUsdCents(Math.abs(line.totalCents))}`}
+                    : `${line.totalCents < 0 ? "-" : "+"}${formatUsdCents(Math.abs(line.totalCents))}`}
                 </td>
               </tr>
             ))}
@@ -316,7 +318,7 @@ function BottomFreeCard({
         </h2>
         <p className="text-xs leading-relaxed text-muted-foreground">
           You get {dailyLimit} free builds a day. Connect a free Puter account for unlimited free
-          builds — no card needed.
+          builds. No card needed.
         </p>
       </div>
       <div className="shrink-0">
@@ -415,6 +417,32 @@ function AccountBalanceCard({
   );
 }
 
+function describePlanButton(state: {
+  readonly name: string;
+  readonly isCurrent: boolean;
+  readonly isNext: boolean;
+  readonly isFrozen: boolean;
+  readonly isPaymentDue: boolean;
+  readonly isPlanEnding: boolean;
+  readonly canTakeBack: boolean;
+  readonly hasPlan: boolean;
+  readonly renewalDay: string;
+}): { readonly label: string; readonly isActive: boolean } {
+  if (state.isFrozen) return { label: "Not available", isActive: false };
+  if (state.isNext) return { label: `Starts on ${state.renewalDay}`, isActive: false };
+  if (state.canTakeBack) return { label: `Keep ${state.name}`, isActive: true };
+  if (state.isCurrent) {
+    return { label: state.isPaymentDue ? "Payment due" : "Current plan", isActive: false };
+  }
+  if (state.hasPlan) {
+    return {
+      label: `Move to ${state.name}`,
+      isActive: !state.isPaymentDue && !state.isPlanEnding,
+    };
+  }
+  return { label: `Get ${state.name}`, isActive: true };
+}
+
 function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
   const billing = snapshot.billing;
   const summary = billing?.summary ?? snapshot.auth.billing;
@@ -460,8 +488,17 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
   const showBottomFreeCard =
     hybridFree && (!snapshot.auth.authenticated || requiresPaidUpgrade);
 
+  const isFrozen = summary?.disputeFrozen === true;
+  const isPaymentDue = currentTier !== "free" && summary?.status === "past_due";
+  const canAddCredit = snapshot.auth.isDemo || (currentTier !== "free" && !isFrozen);
+  const renewalDay = summary ? formatBillingDay(summary.resetAt) : "";
+
   return (
     <div className="flex flex-col gap-5">
+      {snapshot.urgentAlert && <Alert variant="destructive">{snapshot.urgentAlert}</Alert>}
+      {snapshot.billingDone && <Alert variant="ok">{snapshot.billingDone}</Alert>}
+      <PlanStateNotice snapshot={snapshot} store={store} />
+      <PlanChangeCard snapshot={snapshot} store={store} />
       {quotaBlocked && (
         <Alert variant="warn">
           <div className="flex flex-col gap-1">
@@ -478,7 +515,20 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
       <section className="grid gap-3 md:grid-cols-2">
         {PAID_TIERS.map((tierId) => {
           const def = TIER_DEFINITIONS[tierId];
-          const isCurrent = currentTier === tierId && (paidActive || snapshot.auth.isDemo);
+          const isCurrent =
+            currentTier === tierId && (paidActive || snapshot.auth.isDemo || isPaymentDue);
+          const isNext = summary?.nextTier === tierId;
+          const button = describePlanButton({
+            name: def.displayName,
+            isCurrent,
+            isNext,
+            isFrozen,
+            isPaymentDue,
+            isPlanEnding: summary?.cancelAtPeriodEnd === true && currentTier !== "free",
+            canTakeBack: isCurrent && Boolean(summary?.nextTier),
+            hasPlan: currentTier !== "free",
+            renewalDay,
+          });
           const isRecommended = tierId === "pro";
           const bullets = PLAN_BULLETS[tierId];
           return (
@@ -504,8 +554,13 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
                   ) : null}
                 </div>
                 <p className="font-mono text-2xl font-semibold tracking-tight tabular-nums">
-                  {formatWholeDollars(def.priceMonthlyUsdCents)}
-                  <span className="font-sans text-xs font-normal text-muted-foreground">/mo</span>
+                  US{formatWholeDollars(def.priceMonthlyUsdCents)}
+                  <span className="font-sans text-xs font-normal text-muted-foreground"> a month</span>
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {isCurrent && !isPaymentDue && !summary?.cancelAtPeriodEnd && !summary?.nextTier
+                    ? `Renews on ${renewalDay} for ${formatUsd(def.priceMonthlyUsdCents)}.`
+                    : "Renews every month until you cancel."}
                 </p>
                 <ul className="flex flex-col gap-2 text-xs text-muted-foreground">
                   {bullets.map((bullet) => (
@@ -520,22 +575,32 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
               <Button
                 variant={isCurrent ? "secondary" : "primary"}
                 size="sm"
-                disabled={isCurrent}
+                disabled={!button.isActive}
                 loading={snapshot.busyBilling}
+                data-story='spec/billingPlans.md, "Story: Keep one paid plan per customer"'
+                data-quint="buyPlan"
                 onClick={() => void store.checkoutSubscription(tierId)}
                 className="shadow-control"
               >
-                {isCurrent ? "Current plan" : `Get ${def.displayName}`}
+                {button.label}
               </Button>
             </Card>
           );
         })}
       </section>
 
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        All prices are in US dollars. AI use counts at the provider price plus {MARKUP_PERCENT}%. Monthly
+        credit that you do not use ends with the month. To cancel, open Manage billing. You keep the
+        plan until the end of the month you paid for.
+      </p>
+
       <section className="flex flex-col gap-2.5">
         <div className="flex items-baseline justify-between gap-2">
           <h2 className="text-sm font-semibold tracking-tight text-foreground">Extra credits</h2>
-          <span className="font-mono text-xs text-muted-foreground">Never expire</span>
+          <span className="text-xs text-muted-foreground">
+            {canAddCredit || isFrozen ? "Paid once. Never expire." : "Never expire. You need a plan to add them."}
+          </span>
         </div>
         <div className="grid gap-2.5 sm:grid-cols-3">
           {TOP_UP_PACKS.map((pack) => {
@@ -546,12 +611,13 @@ function PlansBillingPanel({ snapshot, store }: BillingDialogProps) {
                 className="flex-row items-center justify-between gap-3 rounded-xl bg-surface-chrome/90 px-4 py-3 shadow-panel"
               >
                 <span className="font-mono text-base font-semibold text-foreground tabular-nums">
-                  {amount}
+                  US{amount}
                 </span>
                 <Button
                   variant="outline"
                   size="sm"
-                  aria-label={`Add ${amount} in extra credits`}
+                  aria-label={`Add US${amount} in extra credits`}
+                  disabled={!canAddCredit}
                   loading={snapshot.busyBilling}
                   onClick={() => void store.checkoutTopUp(pack.id)}
                   className="h-8 bg-surface-elevated px-3 text-xs shadow-control"

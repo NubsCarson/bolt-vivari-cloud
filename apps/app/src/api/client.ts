@@ -32,6 +32,8 @@ import type {
   InjectStripePaywallRequest,
   InjectViralGrowthRequest,
   OperatorGoal,
+  PlanChangeRequest,
+  PlanChangeResponse,
   PortfolioAppMetrics,
   PortfolioSummaryResponse,
   ProvisionDatabaseOptions,
@@ -263,6 +265,7 @@ export interface PlatformApiClient {
   ): Promise<SyncWorkspaceMessagesResponse>;
   getBillingSummary(): Promise<BillingSummaryResponse>;
   createCheckout(input: CheckoutRequest): Promise<CheckoutResponse>;
+  changePlan?(input: PlanChangeRequest): Promise<PlanChangeResponse>;
   createBillingPortal(returnUrl: string): Promise<BillingPortalResponse>;
   updateSpendCap?(monthlyCapCents: number | null): Promise<BillingSummaryResponse>;
   getCloudStatus(): Promise<CloudStatusResponse>;
@@ -834,6 +837,11 @@ export function createPlatformApiClient(fetchFn: typeof fetch = fetch): Platform
     getBillingSummary: () => requestJson<BillingSummaryResponse>(fetchFn, "/api/billing/summary"),
     createCheckout: (input) =>
       requestJson<CheckoutResponse>(fetchFn, "/api/billing/checkout", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    changePlan: (input) =>
+      requestJson<PlanChangeResponse>(fetchFn, "/api/billing/plan", {
         method: "POST",
         body: JSON.stringify(input),
       }),
