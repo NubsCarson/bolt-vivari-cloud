@@ -88,7 +88,7 @@ export function installLoopbackGuard(): LoopbackGuard {
       block(url.host);
     }
     return realFetch(input, init);
-  }) as typeof fetch;
+  });
 
   shared.__loopbackGuard = {
     blocked,

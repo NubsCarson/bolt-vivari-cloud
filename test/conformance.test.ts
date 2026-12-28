@@ -72,19 +72,12 @@ describe("Root spec conformance drivers (model-based traversal)", () => {
     const follow = async (event: plansModel.Event, allowed: boolean): Promise<void> => {
       expect(await plansDriver.dispatch(key, event)).toBe(allowed ? "accepted" : "refused");
     };
-    const names = [
-      "buyPlan",
-      "findSecondPlan",
-      "upgradePlan",
-      "startRenewal",
-      "payRenewal",
-      "failRenewal",
-      "endPlan",
-      "refundPlan",
-      "openDispute",
-      "winDispute",
-      "loseDispute",
-    ] as const;
+    type Follow = (
+      event: plansModel.Event,
+      ctx: undefined,
+      info: { readonly allowed: boolean },
+    ) => Promise<void>;
+    const check: Follow = (event, _ctx, { allowed }) => follow(event, allowed);
     const report = await runModel(
       plansModel,
       {
@@ -92,13 +85,19 @@ describe("Root spec conformance drivers (model-based traversal)", () => {
           await plansDriver.reset();
           return undefined;
         },
-        events: Object.fromEntries(
-          names.map((name) => [
-            name,
-            (event: plansModel.Event, _ctx: undefined, { allowed }: { readonly allowed: boolean }) =>
-              follow(event, allowed),
-          ]),
-        ),
+        events: {
+          buyPlan: check,
+          findSecondPlan: check,
+          upgradePlan: check,
+          startRenewal: check,
+          payRenewal: check,
+          failRenewal: check,
+          endPlan: check,
+          refundPlan: check,
+          openDispute: check,
+          winDispute: check,
+          loseDispute: check,
+        },
         assertState: async (expected) => {
           expect(await plansDriver.observe(key)).toEqual(expected);
         },
@@ -137,7 +136,7 @@ describe("Root spec conformance drivers (model-based traversal)", () => {
 
     expect(report.paths).toBeGreaterThan(0);
     expect(report.coverage.transitions.uncovered).toEqual([]);
-    expect(report.coverage.transitions.accepted).toHaveLength(names.length);
+    expect(report.coverage.transitions.accepted).toHaveLength(11);
   }, 120_000);
 
   // spec/contextConsent.md, "Story: Protect personal email and calendar context with explicit consent"
