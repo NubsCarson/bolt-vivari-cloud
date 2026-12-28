@@ -65,6 +65,12 @@ const TopUpCheckoutSchema = z
 
 const CheckoutBodySchema = z.union([SubscriptionCheckoutSchema, TopUpCheckoutSchema]);
 
+const PlanChangeBodySchema = z.object({
+  tier: PaidTierSchema,
+  quotedAt: z.number().int().positive(),
+  dueTodayCents: z.number().int().min(0).max(1_000_000),
+});
+
 const PortalBodySchema = z
   .object({
     returnUrl: z.string().trim().min(1).max(2048).optional(),
@@ -289,6 +295,31 @@ export function createBillingRoutes(deps: BillingRouteDeps): BillingRoutesHandle
     }
   };
 
+  const handlePlanChange = async (
+    request: Request,
+    session: AuthenticatedSession,
+  ): Promise<Response> => {
+    const bodyResult = await parseOptionalJsonBody(request);
+    if (!bodyResult.ok) {
+      return jsonResponse({ error: "Invalid JSON payload", code: "INVALID_JSON" }, 400);
+    }
+    const parsed = PlanChangeBodySchema.safeParse(bodyResult.data);
+    if (!parsed.success) {
+      return jsonResponse(
+        { error: "Invalid plan change payload", code: "INVALID_CHECKOUT_TARGET" },
+        400,
+      );
+    }
+    try {
+      return jsonResponse(
+        await deps.billingService.confirmPlanChange({ userId: session.user.id, ...parsed.data }),
+        200,
+      );
+    } catch (error) {
+      return errorToResponse(error);
+    }
+  };
+
   const handlePortal = async (
     request: Request,
     session: AuthenticatedSession,
@@ -359,6 +390,7 @@ export function createBillingRoutes(deps: BillingRouteDeps): BillingRoutesHandle
       if (
         url.pathname !== "/api/billing/summary" &&
         url.pathname !== "/api/billing/checkout" &&
+        url.pathname !== "/api/billing/plan" &&
         url.pathname !== "/api/billing/portal" &&
         url.pathname !== "/api/billing/spend-cap"
       ) {
@@ -382,6 +414,13 @@ export function createBillingRoutes(deps: BillingRouteDeps): BillingRoutesHandle
           return methodNotAllowedResponse(["POST"]);
         }
         return handleCheckout(request, activeSession);
+      }
+
+      if (url.pathname === "/api/billing/plan") {
+        if (method !== "POST") {
+          return methodNotAllowedResponse(["POST"]);
+        }
+        return handlePlanChange(request, activeSession);
       }
 
       if (url.pathname === "/api/billing/spend-cap") {

@@ -137,3 +137,22 @@ pure val eval_witness_sometimesTopupSpentAfterMonthlyExhausted = (
   ("settleHold", 15, 15)
 )
 ```
+
+### A payment gives its full amount as credit, and that credit costs less than the money that arrives
+
+The price list says what a plan or a top-up gives, and that is what the
+customer gets. The owner carries the card fees. Credit is spent at the
+provider price plus 20 percent, so the full credit costs the owner five sixths
+of it. Each customer can spend only what that customer paid, net of the
+highest card fee. One customer's refund or dispute never stops another.
+
+```quint
+pure def aiCostOfCredit(credits: int): int = (credits * 100 + 119) / 120
+
+pure def highestCardFee(paid: int): int = (paid * 61 + 999) / 1000 + 30
+
+pure val paidValues = Set(0, 303, 1000, 2000, 2500, 6000, 10000)
+
+pure def lawFullCreditIsCovered(paid: int): bool =
+  paid >= 303 implies aiCostOfCredit(paid) <= paid - highestCardFee(paid)
+```

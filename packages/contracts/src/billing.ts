@@ -166,6 +166,7 @@ export interface CreditHoldRecord {
   readonly dispatchedAt?: number | null;
   readonly settledAt: number | null;
   readonly unresolvedExposureCents?: number;
+  readonly walletOnly?: boolean;
 }
 
 export interface CreditLedgerEntry {
@@ -230,6 +231,9 @@ export interface CreditSummary {
   readonly billingMode: BillingMode;
   readonly cancelAtPeriodEnd: boolean;
   readonly paidEntitlementActive?: boolean;
+  readonly paidAiActive?: boolean;
+  readonly nextTier?: SubscriptionTier | null;
+  readonly secondPlanTier?: SubscriptionTier | null;
   readonly disputeFrozen?: boolean;
   readonly freeStarter?: FreeStarterStatus;
   readonly includedUsageCents?: number;
@@ -241,6 +245,12 @@ export interface CreditSummary {
   readonly monthlySpendCapCents?: number | null;
   readonly capAlertLevel?: CapAlertLevel;
   readonly markupPercent?: number;
+}
+
+export function hasPaidAi(
+  summary: Pick<CreditSummary, "paidAiActive" | "paidEntitlementActive"> | null | undefined,
+): boolean {
+  return summary?.paidAiActive ?? summary?.paidEntitlementActive === true;
 }
 
 export interface BillingSummaryResponse {
@@ -266,8 +276,31 @@ export type CheckoutRequest =
       readonly returnUrl?: string;
     };
 
+export interface PlanChangeQuote {
+  readonly fromTier: SubscriptionTier;
+  readonly toTier: Exclude<SubscriptionTier, "free">;
+  readonly dueTodayCents: number;
+  readonly creditTodayCents: number;
+  readonly renewalCents: number;
+  readonly renewsAt: number;
+  readonly quotedAt: number;
+}
+
 export interface CheckoutResponse {
-  readonly mode: "stripe_redirect" | "demo_instant";
+  readonly mode: "stripe_redirect" | "demo_instant" | "plan_change";
+  readonly url?: string;
+  readonly summary?: CreditSummary;
+  readonly quote?: PlanChangeQuote;
+}
+
+export interface PlanChangeRequest {
+  readonly tier: Exclude<SubscriptionTier, "free">;
+  readonly quotedAt: number;
+  readonly dueTodayCents: number;
+}
+
+export interface PlanChangeResponse {
+  readonly mode: "plan_changed" | "stripe_redirect";
   readonly url?: string;
   readonly summary?: CreditSummary;
 }

@@ -127,6 +127,7 @@ const KNOWN_EXACT_API_PATHS = new Set([
   "/api/billing/webhooks/stripe",
   "/api/billing/summary",
   "/api/billing/checkout",
+  "/api/billing/plan",
   "/api/billing/portal",
   "/api/billing/spend-cap",
   "/api/cloud/status",

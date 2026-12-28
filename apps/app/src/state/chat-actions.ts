@@ -38,6 +38,7 @@ import {
   isFreeOpenRouterAccount,
   isHybridFreeModeAvailable,
   isRealFreeTierAccount,
+  usesExtraCredit,
   type PlatformSnapshot,
   type StarterBlockReason,
   type StoreKernel,
@@ -137,7 +138,7 @@ export function resolveTurnExecutionRoute(
     return { kind: "need_puter_auth", preset: state.selectedLane };
   }
 
-  if (state.auth.isDemo || !isRealFreeTierAccount(state)) {
+  if (state.auth.isDemo || !isRealFreeTierAccount(state) || usesExtraCredit(state)) {
     const lane: ModelLane | undefined =
       state.selectedLane === "auto" || state.selectedLane === "free_starter"
         ? forceStudio

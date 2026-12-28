@@ -28,6 +28,7 @@ import {
   LANE_RESERVATION_FLOOR_CREDITS,
   TIER_DEFINITIONS,
   TOP_UP_PACKS,
+  hasPaidAi,
   type AgentByokCredentials,
   type AgentMessage,
   type AgentRuntimeAdapter,
@@ -646,7 +647,7 @@ async function requirePaidEntitlementForChat(
       ),
     };
   }
-  if (summary.paidEntitlementActive !== true) {
+  if (!hasPaidAi(summary)) {
     return {
       ok: false,
       response: jsonResponse({ error: PAID_PLAN_REQUIRED_ERROR, code: "PAID_PLAN_REQUIRED" }, 402),
@@ -743,7 +744,7 @@ async function resolveInferenceAccess(
         ),
       };
     }
-    if (summary?.paidEntitlementActive !== true) {
+    if (tier === "free" || !hasPaidAi(summary)) {
       if (deps.freeOpenRouterByok && tier === "free") {
         const ownKey = await deps.getByokCredentials?.(session.user.id, "openrouter");
         if (ownKey?.provider === "openrouter" && ownKey.apiKey.trim()) {
@@ -778,7 +779,11 @@ async function resolveInferenceAccess(
       return { ok: true, byok: null, isPlatformFreeStarter: true };
     }
   }
-  if (deps.freeOpenRouterByok && !session.user.isDemo && tier === "free") {
+  const hasExtraCredit =
+    tier === "free" && !session.user.isDemo && deps.billing.getCreditSummary
+      ? hasPaidAi(await deps.billing.getCreditSummary(session.user.id, { isDemo: false }))
+      : false;
+  if (deps.freeOpenRouterByok && !session.user.isDemo && tier === "free" && !hasExtraCredit) {
     const key = await deps.getByokCredentials?.(session.user.id, "openrouter");
     if (key?.provider === "openrouter" && key.apiKey.trim()) {
       return { ok: true, byok: { ...key, freeOnly: true } };

@@ -1,11 +1,16 @@
 import { startGoogleEmulator } from "../../../../emulators/google.ts";
 import { startOpenRouterEmulator } from "../../../../emulators/openrouter.ts";
-import type { BillingSummaryResponse, CheckoutResponse } from "@repo/contracts";
+import type {
+  BillingSummaryResponse,
+  CheckoutResponse,
+  PlanChangeQuote,
+  PlanChangeResponse,
+} from "@repo/contracts";
 import { createNodeSqliteDbStore } from "@repo/db";
 import { createApiApp, type ApiApp } from "../../src/app.ts";
 import { buildForwardedWorkerEnv } from "../../src/worker-env.ts";
 import { installLoopbackGuard } from "./loopback-only.ts";
-import { PretendStripe, PRICES } from "./pretend-stripe.ts";
+import { PretendStripe, PRICES, type PretendPrice } from "./pretend-stripe.ts";
 
 const APP_ORIGIN = "http://127.0.0.1:4925";
 export const LOCAL_STRIPE_KEY = "sk_test_local_only";
@@ -95,6 +100,46 @@ export class Customer {
     const checkoutId = await this.openCheckout(kind, target);
     await this.stripe.sendAll(this.stripe.payCheckout(checkoutId));
     return checkoutId;
+  }
+
+  async askForChange(tier: "pro" | "scale"): Promise<PlanChangeQuote> {
+    const answer = await this.call<CheckoutResponse>("POST", "/api/billing/checkout", {
+      kind: "subscription",
+      tier,
+    });
+    if (answer.status !== 200 || !answer.body.quote) {
+      throw new Error(`No amount was shown: ${String(answer.status)} ${JSON.stringify(answer.body)}`);
+    }
+    return answer.body.quote;
+  }
+
+  confirmChange(quote: PlanChangeQuote): Promise<ApiAnswer<PlanChangeResponse & { code?: string }>> {
+    return this.call("POST", "/api/billing/plan", {
+      tier: quote.toTier,
+      quotedAt: quote.quotedAt,
+      dueTodayCents: quote.dueTodayCents,
+    });
+  }
+
+  async changePlan(tier: "pro" | "scale"): Promise<PlanChangeQuote> {
+    const quote = await this.askForChange(tier);
+    const answer = await this.confirmChange(quote);
+    if (answer.status !== 200) {
+      throw new Error(`The change was refused: ${JSON.stringify(answer.body)}`);
+    }
+    await this.stripe.sendAll(this.stripe.takeNotices());
+    return quote;
+  }
+
+  async receiveSecondPlan(price: PretendPrice): Promise<string> {
+    const account = await this.account();
+    const sold = this.stripe.sellOutsideTheShop(
+      account.subscription.stripeCustomerId ?? "",
+      account.subscription.userId,
+      price,
+    );
+    await this.stripe.sendAll(sold.notices);
+    return sold.subscriptionId;
   }
 
   usePaidAi(): Promise<ApiAnswer> {

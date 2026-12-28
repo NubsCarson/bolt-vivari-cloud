@@ -1049,7 +1049,13 @@ describe("project CLI", () => {
 
   test("setup-stripe supports --dry-run, missing-key guidance, idempotent create/reuse, and 0600 .env updates", async () => {
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "setup-stripe-test-"));
-    const products: Array<{ id: string; active: boolean; metadata: Record<string, string> }> = [];
+    const products: Array<{
+      id: string;
+      active: boolean;
+      name: string | null;
+      description: string | null;
+      metadata: Record<string, string>;
+    }> = [];
     const prices: Array<{
       id: string;
       active: boolean;
@@ -1087,10 +1093,18 @@ describe("project CLI", () => {
         const created = {
           id: `prod_mock_${String(postProductCount)}`,
           active: true,
+          name: form.get("name"),
+          description: form.get("description"),
           metadata: { vibecel_key: form.get("metadata[vibecel_key]") ?? "" },
         };
         products.push(created);
         res.end(JSON.stringify(created));
+        return;
+      }
+      const changed = products.find((item) => reqUrl.pathname === `/v1/products/${item.id}`);
+      if (req.method === "POST" && changed) {
+        Object.assign(changed, { name: form.get("name"), description: form.get("description") });
+        res.end(JSON.stringify(changed));
         return;
       }
       if (req.method === "POST" && reqUrl.pathname === "/v1/prices") {
@@ -1202,6 +1216,24 @@ describe("project CLI", () => {
         expect(secondRes.data.items.every((item) => item.priceAction === "reused")).toBe(true);
       }
       expect(postProductCount).toBe(5);
+      expect(postPriceCount).toBe(5);
+
+      const scaleProduct = products.find((item) => item.metadata.vibecel_key === "scale_monthly");
+      Object.assign(scaleProduct ?? {}, { description: "Old text with a promise that is not kept" });
+      const thirdRes = await runSetupStripeWithOptions(
+        { flags: { "dry-run": false, "env-file": envPath }, positionals: [] },
+        { rootDir: scratch, cwd: scratch, json: true, io: createRecorder().io },
+        { apiOrigin, envOverride: {} },
+      );
+      expect(thirdRes.ok).toBe(true);
+      if (thirdRes.ok) {
+        expect(thirdRes.data.items.map((item) => item.productAction)).toEqual([
+          "reused", "updated", "reused", "reused", "reused",
+        ]);
+      }
+      expect(scaleProduct).toMatchObject({
+        description: expect.stringContaining("US$60.00 of AI credit every month"),
+      });
       expect(postPriceCount).toBe(5);
 
       const helperEnvPath = path.join(scratch, "helper.env");

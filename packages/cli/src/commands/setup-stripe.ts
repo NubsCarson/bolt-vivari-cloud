@@ -29,7 +29,7 @@ export const VIBECEL_STRIPE_CATALOG: readonly StripeCatalogSpec[] = [
     aliasEnvKey: "STRIPE_PRICE_PRO",
     productName: "vibecel Pro",
     productDescription:
-      "$20/mo plan including $20.00 real AI & cloud usage (provider cost + 20% floor markup), auto-repair, and 1-click deploys",
+      "US$20.00 of AI credit every month, smarter coding models, image uploads and up to 50 saved projects. AI use counts at the provider price plus 20%. Renews every month until you cancel.",
     unitAmountCents: 2000,
     currency: "usd",
     recurringInterval: "month",
@@ -40,7 +40,7 @@ export const VIBECEL_STRIPE_CATALOG: readonly StripeCatalogSpec[] = [
     aliasEnvKey: "STRIPE_PRICE_SCALE",
     productName: "vibecel Scale",
     productDescription:
-      "$60/mo plan including $60.00 real AI & cloud usage, $0 BYOK inference, custom domains, reasoning lane, and team workspaces",
+      "US$60.00 of AI credit every month, top reasoning models, image uploads and up to 500 saved projects. AI use counts at the provider price plus 20%. Renews every month until you cancel.",
     unitAmountCents: 6000,
     currency: "usd",
     recurringInterval: "month",
@@ -50,7 +50,7 @@ export const VIBECEL_STRIPE_CATALOG: readonly StripeCatalogSpec[] = [
     envKey: "STRIPE_PRICE_TOPUP_1000",
     aliasEnvKey: null,
     productName: "vibecel $10 Wallet Top-Up",
-    productDescription: "$10.00 non-expiring prepaid AI & cloud usage wallet balance",
+    productDescription: "US$10.00 of extra AI credit. Paid once. It never expires.",
     unitAmountCents: 1000,
     currency: "usd",
     recurringInterval: null,
@@ -60,7 +60,7 @@ export const VIBECEL_STRIPE_CATALOG: readonly StripeCatalogSpec[] = [
     envKey: "STRIPE_PRICE_TOPUP_2500",
     aliasEnvKey: null,
     productName: "vibecel $25 Wallet Top-Up",
-    productDescription: "$25.00 non-expiring prepaid AI & cloud usage wallet balance",
+    productDescription: "US$25.00 of extra AI credit. Paid once. It never expires.",
     unitAmountCents: 2500,
     currency: "usd",
     recurringInterval: null,
@@ -70,7 +70,7 @@ export const VIBECEL_STRIPE_CATALOG: readonly StripeCatalogSpec[] = [
     envKey: "STRIPE_PRICE_TOPUP_10000",
     aliasEnvKey: null,
     productName: "vibecel $100 Wallet Top-Up",
-    productDescription: "$100.00 non-expiring prepaid AI & cloud usage wallet balance",
+    productDescription: "US$100.00 of extra AI credit. Paid once. It never expires.",
     unitAmountCents: 10000,
     currency: "usd",
     recurringInterval: null,
@@ -90,7 +90,7 @@ export interface SetupStripeItemResult {
   readonly recurringInterval: "month" | null;
   readonly productId: string | null;
   readonly priceId: string | null;
-  readonly productAction: "planned" | "reused" | "created";
+  readonly productAction: "planned" | "reused" | "updated" | "created";
   readonly priceAction: "planned" | "reused" | "created";
 }
 
@@ -111,6 +111,8 @@ export interface SetupStripeRuntimeOptions {
 interface StripeProductObject {
   readonly id: string;
   readonly active?: boolean;
+  readonly name?: string;
+  readonly description?: string | null;
   readonly metadata?: Readonly<Record<string, string | undefined>>;
 }
 
@@ -397,7 +399,21 @@ export async function runSetupStripeWithOptions(
 
     for (const spec of VIBECEL_STRIPE_CATALOG) {
       let product = productsByKey.get(spec.vibecelKey);
-      let productAction: "reused" | "created" = "reused";
+      let productAction: "reused" | "updated" | "created" = "reused";
+      if (
+        product &&
+        (product.name !== spec.productName || product.description !== spec.productDescription)
+      ) {
+        product = await stripeRequest<StripeProductObject>({
+          fetchImpl,
+          apiOrigin,
+          apiKey,
+          method: "POST",
+          pathname: `/v1/products/${encodeURIComponent(product.id)}`,
+          form: { name: spec.productName, description: spec.productDescription },
+        });
+        productAction = "updated";
+      }
       if (!product) {
         product = await stripeRequest<StripeProductObject>({
           fetchImpl,

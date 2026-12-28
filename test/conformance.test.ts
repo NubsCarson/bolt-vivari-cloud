@@ -1,9 +1,11 @@
-// spec/billingQuota.md, "Story: Meter credits safely without overspend"; spec/contextConsent.md, "Story: Protect personal email and calendar context with explicit consent"; spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+// spec/billingPlans.md, "Story: Keep one paid plan per customer"; spec/billingQuota.md, "Story: Meter credits safely without overspend"; spec/contextConsent.md, "Story: Protect personal email and calendar context with explicit consent"; spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
 import { runModel } from "vibestack/testing";
 import { describe, expect, test } from "vitest";
+import * as plansModel from "../gen/billingPlans.ts";
 import * as billingModel from "../gen/billingQuota.ts";
 import * as contextModel from "../gen/contextConsent.ts";
 import * as studioModel from "../gen/studioSession.ts";
+import { driver as plansDriver } from "./drivers/billingPlans.ts";
 import { driver as billingDriver } from "./drivers/billingQuota.ts";
 import { driver as contextDriver } from "./drivers/contextConsent.ts";
 import { driver as studioDriver } from "./drivers/studioSession.ts";
@@ -63,6 +65,80 @@ describe("Root spec conformance drivers (model-based traversal)", () => {
     expect(report.coverage.transitions.accepted).toHaveLength(4);
     expect(report.coverage.transitions.refused).toHaveLength(4);
   });
+
+  // spec/billingPlans.md, "Story: Keep one paid plan per customer"
+  test("billingPlans driver matches the billing service across sales, changes, renewals, refunds and disputes", async () => {
+    const key = "mbt_plans";
+    const follow = async (event: plansModel.Event, allowed: boolean): Promise<void> => {
+      expect(await plansDriver.dispatch(key, event)).toBe(allowed ? "accepted" : "refused");
+    };
+    const names = [
+      "buyPlan",
+      "findSecondPlan",
+      "upgradePlan",
+      "startRenewal",
+      "payRenewal",
+      "failRenewal",
+      "endPlan",
+      "refundPlan",
+      "openDispute",
+      "winDispute",
+      "loseDispute",
+    ] as const;
+    const report = await runModel(
+      plansModel,
+      {
+        setup: async () => {
+          await plansDriver.reset();
+          return undefined;
+        },
+        events: Object.fromEntries(
+          names.map((name) => [
+            name,
+            (event: plansModel.Event, _ctx: undefined, { allowed }: { readonly allowed: boolean }) =>
+              follow(event, allowed),
+          ]),
+        ),
+        assertState: async (expected) => {
+          expect(await plansDriver.observe(key)).toEqual(expected);
+        },
+      },
+      {
+        events: [
+          { type: "buyPlan", tier: 0 },
+          { type: "buyPlan", tier: 1 },
+          { type: "buyPlan", tier: 2 },
+          { type: "findSecondPlan", tier: 1 },
+          { type: "findSecondPlan", tier: 2 },
+          { type: "upgradePlan" },
+          { type: "startRenewal", which: 1 },
+          { type: "startRenewal", which: 2 },
+          { type: "payRenewal", which: 1 },
+          { type: "payRenewal", which: 2 },
+          { type: "failRenewal", which: 1 },
+          { type: "failRenewal", which: 2 },
+          { type: "endPlan", which: 1 },
+          { type: "endPlan", which: 2 },
+          { type: "refundPlan", which: 1 },
+          { type: "refundPlan", which: 2 },
+          { type: "openDispute" },
+          { type: "winDispute" },
+          { type: "loseDispute" },
+        ],
+        strategy: "transitions",
+        maxDepth: 8,
+        maxStates: 400,
+        predicates: {
+          remainingPlanTakesOver: plansModel.sometimesRemainingPlanTakesOver,
+        },
+        assertCoverage: true,
+      },
+    );
+
+    expect(report.paths).toBeGreaterThan(0);
+    expect(report.coverage.transitions.uncovered).toEqual([]);
+    expect(report.coverage.transitions.accepted).toHaveLength(names.length);
+  }, 120_000);
 
   // spec/contextConsent.md, "Story: Protect personal email and calendar context with explicit consent"
   test("contextConsent driver matches Auth + Context routes across least-privilege sign-in, opt-in sync, dismiss, and revoke", async () => {

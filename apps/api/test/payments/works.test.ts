@@ -102,7 +102,7 @@ describe("payments that work, as a signed-in customer", () => {
     await shop.stripe.sendAll([...topup, ...topup]);
     const last = (await ana.account()).summary;
     expect(last.monthlyRemaining).toBe(first.monthlyRemaining);
-    expect(last.walletBalanceCents).toBe(916);
+    expect(last.walletBalanceCents).toBe(1000);
     expect(last.paidEntitlementActive).toBe(true);
   });
 
@@ -161,7 +161,7 @@ describe("payments that work, as a signed-in customer", () => {
     const failed = await ana.openCheckout("topup", "pack_2500");
     await shop.stripe.sendAll(shop.stripe.leaveCheckoutPending(failed));
     await shop.stripe.sendAll(shop.stripe.failPendingCheckout(failed));
-    expect((await ana.account()).summary.walletBalanceCents).toBeLessThan(2500);
+    expect((await ana.account()).summary.walletBalanceCents).toBe(2500);
   });
 
   test.each(SHAPES)("a paid renewal refills the month and keeps extra credit (%s notices)", async (shape) => {
@@ -178,7 +178,7 @@ describe("payments that work, as a signed-in customer", () => {
     vi.setSystemTime(START + 31 * DAY + HOUR);
     await shop.stripe.sendAll(shop.stripe.collectRenewal(renewal.invoiceId));
     const { summary } = await ana.account();
-    expect(summary).toMatchObject({ paidEntitlementActive: true, monthlyUsed: 0, walletBalanceCents: 916 });
+    expect(summary).toMatchObject({ paidEntitlementActive: true, monthlyUsed: 0, walletBalanceCents: 1000 });
     expect(await ana.centsTaken()).toBe(5000);
   });
 
@@ -255,7 +255,7 @@ describe("payments that work, as a signed-in customer", () => {
     await ana.buy("topup", "pack_1000");
     const charge = [...shop.stripe.charges.values()].at(-1)?.id ?? "";
     await shop.stripe.sendAll(shop.stripe.refund(charge, 400));
-    expect((await ana.account()).summary.walletBalanceCents).toBe(516);
+    expect((await ana.account()).summary.walletBalanceCents).toBe(600);
     await shop.stripe.sendAll(shop.stripe.refund(charge, 600));
     const { summary } = await ana.account();
     expect(summary.walletBalanceCents).toBe(0);

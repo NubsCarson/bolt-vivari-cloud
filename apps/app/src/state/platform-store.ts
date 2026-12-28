@@ -432,7 +432,7 @@ function consumePendingPrompt(): PendingPromptRecord | null {
 function hasActivePaidEntitlement(state: PlatformSnapshot): boolean {
   const summary = state.billing?.summary ?? state.auth.billing;
   if (!summary) return true;
-  return summary.paidEntitlementActive !== false;
+  return summary.paidAiActive ?? summary.paidEntitlementActive !== false;
 }
 
 async function startGoogleAuthFlow(

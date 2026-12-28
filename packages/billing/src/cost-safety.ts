@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DbStore } from "@repo/db";
-import { DAY_MS } from "./catalog.ts";
+import { DAY_MS, MARKUP_PERCENT } from "./catalog.ts";
 import {
   STRIPE_DISPUTE_FEE_CENTS,
   type StripeFundingBasis,
@@ -112,6 +112,12 @@ export function ensureCostSafetySchema(db: DbStore): void {
   );
   ensureColumnExists(
     db,
+    "credit_holds",
+    "wallet_only",
+    `ALTER TABLE credit_holds ADD COLUMN wallet_only INTEGER NOT NULL DEFAULT 0`,
+  );
+  ensureColumnExists(
+    db,
     "subscriptions",
     "dispute_frozen",
     `ALTER TABLE subscriptions ADD COLUMN dispute_frozen INTEGER NOT NULL DEFAULT 0`,
@@ -182,6 +188,12 @@ export function ensureCostSafetySchema(db: DbStore): void {
       created_at INTEGER NOT NULL
     )
   `);
+  ensureColumnExists(
+    db,
+    "billing_payment_refs",
+    "payment_key",
+    `ALTER TABLE billing_payment_refs ADD COLUMN payment_key TEXT`,
+  );
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_billing_payment_refs_user
     ON billing_payment_refs (user_id, created_at DESC)
@@ -455,7 +467,11 @@ export function computeProjectSpendSummary(
     cumulativePlatformSpendCents + activeReservedCents + unresolvedExposureCents;
   const effectiveDailyExposureCents =
     dailyPlatformSpendCents + activeReservedCents + dailyUnresolvedExposureCents;
-  const remainingNetPoolCents = netConfirmedInflowCents - effectiveCumulativeExposureCents;
+  const openingSpendCents = readOpeningSpendCents(db);
+  const remainingNetPoolCents =
+    netConfirmedInflowCents -
+    openingSpendCents -
+    providerShareCents(effectiveCumulativeExposureCents - openingSpendCents);
 
   return {
     netConfirmedInflowCents,
@@ -474,11 +490,89 @@ export function computeProjectSpendSummary(
   };
 }
 
+export function providerShareCents(pricedCents: number): number {
+  return Math.ceil((Math.max(0, pricedCents) * 100) / (100 + MARKUP_PERCENT));
+}
+
+function readOpeningSpendCents(db: DbStore): number {
+  const row = db.get<{ readonly total: number | null }>(
+    `SELECT COALESCE(SUM(ABS(amount_cents)), 0) AS total
+     FROM project_spend_ledger WHERE entry_type = 'opening_provider_spend'`,
+  );
+  return Number(row?.total ?? 0);
+}
+
+interface CustomerFunding {
+  readonly receivedCents: number;
+  readonly returnedCents: number;
+  readonly exposureCents: number;
+}
+
+function readFundingByCustomer(db: DbStore, now: number): ReadonlyMap<string | null, CustomerFunding> {
+  const rows = db.query<{
+    readonly user_id: string | null;
+    readonly received: number | null;
+    readonly returned: number | null;
+    readonly priced: number | null;
+  }>(
+    `SELECT user_id, SUM(received) AS received, SUM(returned) AS returned, SUM(priced) AS priced
+     FROM (
+       SELECT user_id,
+              CASE WHEN entry_type = 'net_inflow' THEN amount_cents ELSE 0 END AS received,
+              CASE WHEN entry_type IN ('refund_clawback', 'dispute_debit', 'dispute_reinstated')
+                   THEN amount_cents ELSE 0 END AS returned,
+              CASE WHEN entry_type = 'platform_usage' THEN ABS(amount_cents) ELSE 0 END AS priced
+       FROM project_spend_ledger
+       UNION ALL
+       SELECT h.user_id, 0, 0,
+              CASE WHEN h.settled_at IS NULL AND (h.expires_at > ? OR h.dispatched_at IS NOT NULL)
+                   THEN h.reserved_credits ELSE 0 END + h.unresolved_exposure_cents
+       FROM credit_holds h
+       LEFT JOIN users u ON u.id = h.user_id
+       WHERE COALESCE(u.is_demo, 0) = 0
+     )
+     GROUP BY user_id`,
+    [now],
+  );
+  return new Map(
+    rows.map((row) => [
+      row.user_id,
+      {
+        receivedCents: Number(row.received ?? 0),
+        returnedCents: Number(row.returned ?? 0),
+        exposureCents: providerShareCents(Number(row.priced ?? 0)),
+      },
+    ]),
+  );
+}
+
+function ownRoomCents(entry: CustomerFunding | undefined): number {
+  return entry
+    ? entry.receivedCents + entry.returnedCents - Math.min(entry.exposureCents, entry.receivedCents)
+    : 0;
+}
+
+export function readCustomerOwnRoomCents(db: DbStore, userId: string, now: number): number {
+  return ownRoomCents(readFundingByCustomer(db, now).get(userId));
+}
+
+export function readCustomerSpendRoomCents(db: DbStore, userId: string, now: number): number {
+  const funding = readFundingByCustomer(db, now);
+  let sharedCents = (funding.get(null)?.receivedCents ?? 0) - readOpeningSpendCents(db);
+  for (const [customer, entry] of funding) {
+    if (customer !== null) {
+      sharedCents -= Math.max(0, entry.exposureCents - entry.receivedCents);
+    }
+  }
+  return ownRoomCents(funding.get(userId)) + Math.max(0, sharedCents);
+}
+
 export function assertProjectSpendAllowance(
   db: DbStore,
   now: number,
   requiredCredits: number,
   defaultLimits: ProjectSpendLimits,
+  userId: string,
 ): ProjectSpendSummary {
   const summary = computeProjectSpendSummary(db, now, defaultLimits);
   if (summary.globalAiKillSwitch) {
@@ -508,7 +602,10 @@ export function assertProjectSpendAllowance(
       503,
     );
   }
-  if (summary.enforceNetInflowPool && summary.remainingNetPoolCents < requiredCredits) {
+  if (
+    summary.enforceNetInflowPool &&
+    readCustomerSpendRoomCents(db, userId, now) < providerShareCents(requiredCredits)
+  ) {
     throw new BillingError(
       "PROJECT_SPEND_CAP_REACHED",
       "Platform confirmed funding pool is temporarily exhausted.",
@@ -567,6 +664,14 @@ export function hasActiveFreezingDispute(db: DbStore, userId: string): boolean {
     [userId],
   );
   return Number(remaining?.count ?? 0) > 0;
+}
+
+export function hasLostDispute(db: DbStore, userId: string): boolean {
+  return (
+    db.get(`SELECT dispute_id FROM billing_disputes WHERE user_id = ? AND status = 'lost' LIMIT 1`, [
+      userId,
+    ]) !== undefined
+  );
 }
 
 export function recordDisputeOpenOrLost(
@@ -730,6 +835,7 @@ export function recordBillingPaymentRef(
     readonly refType: BillingPaymentRefType;
     readonly userId: string;
     readonly customerId?: string | null;
+    readonly paymentKey?: string | null;
     readonly createdAt: number;
   },
 ): void {
@@ -738,13 +844,49 @@ export function recordBillingPaymentRef(
     return;
   }
   db.run(
-    `INSERT INTO billing_payment_refs (ref_id, ref_type, user_id, customer_id, created_at)
-     VALUES (?, ?, ?, ?, ?)
+    `INSERT INTO billing_payment_refs (ref_id, ref_type, user_id, customer_id, created_at, payment_key)
+     VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT(ref_id) DO UPDATE SET
        user_id = excluded.user_id,
-       customer_id = COALESCE(excluded.customer_id, billing_payment_refs.customer_id)`,
-    [trimmed, input.refType, input.userId, input.customerId ?? null, input.createdAt],
+       customer_id = COALESCE(excluded.customer_id, billing_payment_refs.customer_id),
+       payment_key = COALESCE(excluded.payment_key, billing_payment_refs.payment_key)`,
+    [
+      trimmed,
+      input.refType,
+      input.userId,
+      input.customerId ?? null,
+      input.createdAt,
+      input.paymentKey ?? null,
+    ],
   );
+}
+
+export function findPaymentKeyByRef(
+  db: DbStore,
+  refIds: readonly (string | null | undefined)[],
+): string | null {
+  for (const refId of refIds) {
+    const row = refId
+      ? db.get<{ readonly payment_key: string | null }>(
+          `SELECT payment_key FROM billing_payment_refs WHERE ref_id = ?`,
+          [refId],
+        )
+      : undefined;
+    if (row?.payment_key) {
+      return row.payment_key;
+    }
+  }
+  return null;
+}
+
+export function listKnownCustomerIds(db: DbStore, userId: string): readonly string[] {
+  return db
+    .query<{ readonly customer_id: string }>(
+      `SELECT DISTINCT customer_id FROM billing_payment_refs
+       WHERE user_id = ? AND customer_id IS NOT NULL`,
+      [userId],
+    )
+    .map((row) => row.customer_id);
 }
 
 export function findUserIdByPaymentRef(

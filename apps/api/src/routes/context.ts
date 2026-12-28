@@ -14,6 +14,7 @@ import { computeHangUpTokens, isBillingError } from "@repo/billing";
 import {
   GOOGLE_CONTEXT_SCOPES,
   LANE_RESERVATION_FLOOR_CREDITS,
+  hasPaidAi,
   type AgentRuntimeAdapter,
   type BuildSuggestion,
   type BuildSuggestionDraft,
@@ -396,7 +397,7 @@ async function executeContextSync(
           402,
         );
       }
-      if (summary.paidEntitlementActive !== true) {
+      if (!hasPaidAi(summary)) {
         return jsonResponse(
           { error: PAID_PLAN_REQUIRED_ERROR, code: "PAID_PLAN_REQUIRED" },
           402,

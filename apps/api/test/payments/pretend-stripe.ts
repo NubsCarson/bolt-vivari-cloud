@@ -46,7 +46,7 @@ interface CheckoutRecord {
   readonly price: PretendPrice;
   readonly successUrl: string;
   readonly cancelUrl: string;
-  status: "open" | "complete";
+  status: "open" | "complete" | "expired";
   subscriptionId: string | null;
   invoiceId: string | null;
   chargeId: string | null;
@@ -61,6 +61,9 @@ interface SubscriptionRecord {
   periodStart: number;
   periodEnd: number;
   cancelAtPeriodEnd: boolean;
+  collectionPaused: boolean;
+  pendingPrice: PretendPrice | null;
+  latestInvoiceId: string | null;
 }
 
 interface InvoiceRecord {
@@ -70,10 +73,19 @@ interface InvoiceRecord {
   readonly cents: number;
   readonly reason: string;
   readonly price: PretendPrice;
+  readonly replacedPrice: PretendPrice | null;
   readonly periodStart: number;
   readonly periodEnd: number;
-  status: "draft" | "open" | "paid";
+  balanceUsedCents: number;
+  status: "draft" | "open" | "paid" | "void";
   chargeId: string | null;
+}
+
+interface Fault {
+  readonly path: RegExp;
+  readonly status: number;
+  readonly afterWork: boolean;
+  times: number;
 }
 
 interface ChargeRecord {
@@ -138,7 +150,11 @@ export class PretendStripe {
   readonly disputes = new Map<string, DisputeRecord>();
   shape: WireShape = "current";
   invoiceLookupStatus = 200;
+  cardWorks = true;
   origin = "";
+  private readonly faults: Fault[] = [];
+  private readonly answersByKey = new Map<string, Record<string, unknown>>();
+  private waitingNotices: StripeNotice[] = [];
   private sequence = 0;
   private readonly options: PretendStripeOptions;
   private closeAll: () => Promise<void> = () => Promise.resolve();
@@ -182,8 +198,66 @@ export class PretendStripe {
 
   runningPlansOf(customers: readonly string[]): readonly SubscriptionRecord[] {
     return [...this.subscriptions.values()].filter(
-      (item) => customers.includes(item.customer) && item.status === "active",
+      (item) =>
+        customers.includes(item.customer) && item.status === "active" && !item.collectionPaused,
     );
+  }
+
+  breakNext(path: RegExp, status: number, options: { times?: number; afterWork?: boolean } = {}): void {
+    this.faults.push({
+      path,
+      status,
+      afterWork: options.afterWork ?? false,
+      times: options.times ?? 1,
+    });
+  }
+
+  repair(): void {
+    this.faults.splice(0);
+  }
+
+  takeNotices(): readonly StripeNotice[] {
+    const notices = this.waitingNotices;
+    this.waitingNotices = [];
+    return notices;
+  }
+
+  sellOutsideTheShop(
+    customer: string,
+    userId: string,
+    price: PretendPrice,
+  ): { readonly subscriptionId: string; readonly notices: readonly StripeNotice[] } {
+    const id = this.nextId("cs_old");
+    const tier = price.id === PRICES.scale.id ? "scale" : "pro";
+    this.checkouts.set(id, {
+      id,
+      mode: "subscription",
+      customer,
+      clientReferenceId: userId,
+      metadata: { userId, kind: "subscription", targetId: tier },
+      subscriptionMetadata: { userId, tier },
+      price,
+      successUrl: "",
+      cancelUrl: "",
+      status: "open",
+      subscriptionId: null,
+      invoiceId: null,
+      chargeId: null,
+    });
+    const notices = this.payCheckout(id);
+    return { subscriptionId: this.checkouts.get(id)?.subscriptionId ?? "", notices };
+  }
+
+  payOpenChange(subscriptionId: string): readonly StripeNotice[] {
+    const subscription = mustFind(this.subscriptions, subscriptionId);
+    const invoice = mustFind(this.invoices, subscription.latestInvoiceId ?? "");
+    subscription.price = subscription.pendingPrice ?? subscription.price;
+    subscription.pendingPrice = null;
+    this.collect(invoice);
+    return [
+      this.notice("customer.subscription.updated", this.subscriptionObject(subscription)),
+      this.notice("invoice.paid", this.invoiceObject(invoice)),
+    ];
   }
 
   async send(
@@ -210,8 +284,8 @@ export class PretendStripe {
 
   payCheckout(checkoutId: string): readonly StripeNotice[] {
     const checkout = mustFind(this.checkouts, checkoutId);
-    if (checkout.status === "complete") {
-      throw new Error("This checkout page was already paid");
+    if (checkout.status !== "open") {
+      throw new Error(`This checkout page is ${checkout.status}`);
     }
     checkout.status = "complete";
     if (checkout.mode !== "subscription") {
@@ -270,7 +344,10 @@ export class PretendStripe {
     ];
   }
 
-  startRenewal(subscriptionId: string): {
+  startRenewal(
+    subscriptionId: string,
+    balanceUsedCents = 0,
+  ): {
     readonly notices: readonly StripeNotice[];
     readonly invoiceId: string;
   } {
@@ -278,6 +355,7 @@ export class PretendStripe {
     subscription.periodStart = subscription.periodEnd;
     subscription.periodEnd = addOneMonth(subscription.periodStart);
     const invoice = this.createInvoice(subscription, subscription.price.cents, "subscription_cycle");
+    invoice.balanceUsedCents = balanceUsedCents;
     return {
       invoiceId: invoice.id,
       notices: [
@@ -316,6 +394,7 @@ export class PretendStripe {
   switchPlan(subscriptionId: string, price: PretendPrice): readonly StripeNotice[] {
     const subscription = mustFind(this.subscriptions, subscriptionId);
     const difference = price.cents - subscription.price.cents;
+    const replaced = subscription.price;
     subscription.price = price;
     const updated = this.notice(
       "customer.subscription.updated",
@@ -324,9 +403,15 @@ export class PretendStripe {
     if (difference <= 0) {
       return [updated];
     }
-    const invoice = this.createInvoice(subscription, difference, "subscription_update");
+    const invoice = this.createInvoice(subscription, difference, "subscription_update", replaced);
     this.collect(invoice);
     return [updated, this.notice("invoice.paid", this.invoiceObject(invoice))];
+  }
+
+  prorate(subscription: SubscriptionRecord, price: PretendPrice, atSeconds: number): number {
+    const left = subscription.periodEnd - atSeconds * 1000;
+    const share = left / (subscription.periodEnd - subscription.periodStart);
+    return Math.round(price.cents * share) - Math.round(subscription.price.cents * share);
   }
 
   cancelAtPeriodEnd(subscriptionId: string): readonly StripeNotice[] {
@@ -410,7 +495,8 @@ export class PretendStripe {
 
   private collect(invoice: InvoiceRecord): void {
     invoice.status = "paid";
-    invoice.chargeId = this.takeMoney(invoice.customer, invoice.cents, invoice.id).id;
+    const cents = invoice.cents - invoice.balanceUsedCents;
+    invoice.chargeId = cents > 0 ? this.takeMoney(invoice.customer, cents, invoice.id).id : null;
   }
 
   private createSubscription(checkout: CheckoutRecord, status: string): SubscriptionRecord {
@@ -424,6 +510,9 @@ export class PretendStripe {
       periodStart: now,
       periodEnd: addOneMonth(now),
       cancelAtPeriodEnd: false,
+      collectionPaused: false,
+      pendingPrice: null,
+      latestInvoiceId: null,
     };
     this.subscriptions.set(subscription.id, subscription);
     checkout.subscriptionId = subscription.id;
@@ -434,6 +523,8 @@ export class PretendStripe {
     subscription: SubscriptionRecord,
     cents: number,
     reason: string,
+    replacedPrice: PretendPrice | null = null,
+    price: PretendPrice = subscription.price,
   ): InvoiceRecord {
     const invoice: InvoiceRecord = {
       id: this.nextId("in"),
@@ -441,13 +532,16 @@ export class PretendStripe {
       customer: subscription.customer,
       cents,
       reason,
-      price: subscription.price,
+      price,
+      replacedPrice,
+      balanceUsedCents: 0,
       periodStart: reason === "subscription_update" ? Date.now() : subscription.periodStart,
       periodEnd: subscription.periodEnd,
       status: "draft",
       chargeId: null,
     };
     this.invoices.set(invoice.id, invoice);
+    subscription.latestInvoiceId = invoice.id;
     return invoice;
   }
 
@@ -487,6 +581,8 @@ export class PretendStripe {
       customer: subscription.customer,
       status: subscription.status,
       cancel_at_period_end: subscription.cancelAtPeriodEnd,
+      pause_collection: subscription.collectionPaused ? { behavior: "void", resumes_at: null } : null,
+      pending_update: subscription.pendingPrice ? { expires_at: seconds(Date.now()) + 82_800 } : null,
       metadata: subscription.metadata,
       ...(current ? {} : period),
       items: {
@@ -522,8 +618,11 @@ export class PretendStripe {
       currency: "usd",
       customer: invoice.customer,
       billing_reason: invoice.reason,
-      amount_due: invoice.cents,
-      amount_paid: paid ? invoice.cents : 0,
+      hosted_invoice_url: `${this.origin}/i/${invoice.id}`,
+      starting_balance: -invoice.balanceUsedCents,
+      ending_balance: paid ? 0 : null,
+      amount_due: invoice.cents - invoice.balanceUsedCents,
+      amount_paid: paid ? invoice.cents - invoice.balanceUsedCents : 0,
       amount_remaining: paid ? 0 : invoice.cents,
       total: invoice.cents,
       metadata: {},
@@ -552,7 +651,7 @@ export class PretendStripe {
                   id: `inpay_${invoice.id}`,
                   object: "invoice_payment",
                   status: "paid",
-                  amount_paid: invoice.cents,
+                  amount_paid: invoice.cents - invoice.balanceUsedCents,
                   currency: "usd",
                   payment: { type: "payment_intent", payment_intent: charge.paymentIntentId },
                 },
@@ -562,19 +661,37 @@ export class PretendStripe {
         : {}),
       lines: {
         object: "list",
-        data: [
-          {
-            id: `il_${invoice.id}`,
-            object: "line_item",
-            amount: invoice.cents,
-            currency: "usd",
-            period: { start: seconds(invoice.periodStart), end: seconds(invoice.periodEnd) },
-            ...(current
-              ? { pricing: { type: "price_details", price_details: { price: invoice.price.id } } }
-              : { price: { id: invoice.price.id, object: "price" } }),
-          },
-        ],
+        data: invoice.replacedPrice
+          ? [
+              this.lineObject(invoice, invoice.replacedPrice, -invoice.replacedPrice.cents),
+              this.lineObject(invoice, invoice.price, invoice.cents + invoice.replacedPrice.cents),
+            ]
+          : [this.lineObject(invoice, invoice.price, invoice.cents)],
       },
+    };
+  }
+
+  private lineObject(
+    invoice: InvoiceRecord,
+    price: PretendPrice,
+    cents: number,
+  ): Record<string, unknown> {
+    const proration = invoice.replacedPrice !== null;
+    return {
+      id: `il_${invoice.id}_${price.id}`,
+      object: "line_item",
+      amount: cents,
+      currency: "usd",
+      period: { start: seconds(invoice.periodStart), end: seconds(invoice.periodEnd) },
+      ...(this.shape === "current"
+        ? {
+            parent: {
+              type: "subscription_item_details",
+              subscription_item_details: { proration, subscription: invoice.subscriptionId },
+            },
+            pricing: { type: "price_details", price_details: { price: price.id } },
+          }
+        : { proration, price: { id: price.id, object: "price" } }),
     };
   }
 
@@ -618,6 +735,38 @@ export class PretendStripe {
   ): Promise<void> {
     const url = new URL(request.url ?? "/", this.origin);
     const method = request.method ?? "GET";
+    const body = method === "GET" ? "" : await readBody(request);
+    const reply = (status: number, answer: Record<string, unknown>): void => {
+      response.writeHead(status, { "content-type": "application/json" });
+      response.end(JSON.stringify(answer));
+    };
+    const fault = this.faults.find(
+      (item) => item.times > 0 && item.path.test(`${method} ${url.pathname}`),
+    );
+    if (fault) {
+      fault.times -= 1;
+      if (fault.afterWork) {
+        this.answerPlanCall(method, url, new URLSearchParams(body));
+      }
+      reply(fault.status, {
+        error: { type: "api_error", message: "Pretend Stripe is having trouble" },
+      });
+      return;
+    }
+    const idempotencyKey = String(request.headers["idempotency-key"] ?? "");
+    const remembered = this.answersByKey.get(`${method} ${url.pathname} ${idempotencyKey}`);
+    if (method === "POST" && idempotencyKey && remembered) {
+      reply(200, remembered);
+      return;
+    }
+    const planAnswer = this.answerPlanCall(method, url, new URLSearchParams(body));
+    if (planAnswer) {
+      if (method === "POST" && idempotencyKey && planAnswer.status === 200) {
+        this.answersByKey.set(`${method} ${url.pathname} ${idempotencyKey}`, planAnswer.body);
+      }
+      reply(planAnswer.status, planAnswer.body);
+      return;
+    }
     const invoiceId = /^\/v1\/invoices\/([^/]+)$/.exec(url.pathname)?.[1];
     if (method === "GET" && invoiceId) {
       const invoice = this.invoices.get(invoiceId);
@@ -632,7 +781,6 @@ export class PretendStripe {
       );
       return;
     }
-    const body = method === "GET" ? "" : await readBody(request);
     const forwarded = await fetch(`${emulatorOrigin}${url.pathname}${url.search}`, {
       method,
       headers: { "content-type": request.headers["content-type"] ?? "application/json" },
@@ -646,16 +794,158 @@ export class PretendStripe {
     if (forwarded.ok && method === "POST" && url.pathname === "/v1/billing_portal/sessions") {
       answer.url = `${this.origin}/p/session/${String(answer.customer)}`;
     }
-    response.writeHead(forwarded.status, { "content-type": "application/json" });
-    response.end(JSON.stringify(answer));
+    if (forwarded.ok && method === "POST" && idempotencyKey) {
+      this.answersByKey.set(`${method} ${url.pathname} ${idempotencyKey}`, answer);
+    }
+    reply(forwarded.status, answer);
+  }
+
+  private answerPlanCall(
+    method: string,
+    url: URL,
+    form: URLSearchParams,
+  ): { readonly status: number; readonly body: Record<string, unknown> } | null {
+    const list = (data: readonly Record<string, unknown>[]) => ({
+      status: 200,
+      body: { object: "list", data, has_more: false, url: url.pathname },
+    });
+    const customer = url.searchParams.get("customer");
+    if (method === "GET" && url.pathname === "/v1/subscriptions") {
+      return list(
+        [...this.subscriptions.values()]
+          .filter((item) => item.customer === customer)
+          .map((item) => this.subscriptionObject(item)),
+      );
+    }
+    if (method === "GET" && url.pathname === "/v1/checkout/sessions") {
+      const paymentIntent = url.searchParams.get("payment_intent");
+      const status = url.searchParams.get("status");
+      return list(
+        [...this.checkouts.values()]
+          .filter((item) =>
+            paymentIntent
+              ? this.charges.get(item.chargeId ?? "")?.paymentIntentId === paymentIntent
+              : item.customer === customer && (status === null || item.status === status),
+          )
+          .map((item) => ({
+            ...this.checkoutObject(item, item.status === "complete" ? "paid" : "unpaid"),
+            url: item.status === "open" ? `${this.origin}/c/pay/${item.id}` : null,
+          })),
+      );
+    }
+    if (method === "GET" && url.pathname === "/v1/invoice_payments") {
+      const wanted = url.searchParams.get("payment[payment_intent]");
+      const charge = [...this.charges.values()].find((item) => item.paymentIntentId === wanted);
+      return list(
+        charge?.invoiceId
+          ? [{ id: `inpay_${charge.invoiceId}`, object: "invoice_payment", invoice: charge.invoiceId }]
+          : [],
+      );
+    }
+    const expiring = /^\/v1\/checkout\/sessions\/([^/]+)\/expire$/.exec(url.pathname)?.[1];
+    if (method === "POST" && expiring) {
+      const checkout = mustFind(this.checkouts, expiring);
+      if (checkout.status !== "open") {
+        return {
+          status: 400,
+          body: { error: { type: "invalid_request_error", message: "This page is not open" } },
+        };
+      }
+      checkout.status = "expired";
+      return { status: 200, body: this.checkoutObject(checkout, "unpaid") };
+    }
+    if (method === "POST" && url.pathname === "/v1/invoices/create_preview") {
+      const subscription = mustFind(this.subscriptions, form.get("subscription") ?? "");
+      const price = this.findPrice(form.get("subscription_details[items][0][price]"));
+      const cents = this.prorate(
+        subscription,
+        price,
+        Number(form.get("subscription_details[proration_date]")),
+      );
+      return {
+        status: 200,
+        body: { object: "invoice", currency: "usd", amount_due: cents, total: cents, total_taxes: [] },
+      };
+    }
+    const subscriptionId = /^\/v1\/subscriptions\/([^/]+)$/.exec(url.pathname)?.[1];
+    if (!subscriptionId) {
+      return null;
+    }
+    const subscription = this.subscriptions.get(subscriptionId);
+    if (!subscription) {
+      return {
+        status: 404,
+        body: { error: { type: "invalid_request_error", code: "resource_missing", message: "No such plan" } },
+      };
+    }
+    if (method === "POST") {
+      if (subscription.status === "canceled") {
+        return {
+          status: 400,
+          body: { error: { type: "invalid_request_error", message: "This plan has ended" } },
+        };
+      }
+      this.changeSubscription(subscription, form);
+    }
+    const invoice = this.invoices.get(subscription.latestInvoiceId ?? "");
+    return {
+      status: 200,
+      body: {
+        ...this.subscriptionObject(subscription),
+        latest_invoice: invoice ? this.invoiceObject(invoice) : null,
+      },
+    };
+  }
+
+  private findPrice(id: string | null): PretendPrice {
+    const price = Object.values(PRICES).find((item) => item.id === id);
+    if (!price) {
+      throw new Error(`Pretend Stripe has no price ${String(id)}`);
+    }
+    return price;
+  }
+
+  private changeSubscription(subscription: SubscriptionRecord, form: URLSearchParams): void {
+    if (form.get("pause_collection[behavior]")) {
+      subscription.collectionPaused = true;
+      this.waitingNotices.push(
+        this.notice("customer.subscription.updated", this.subscriptionObject(subscription)),
+      );
+      return;
+    }
+    const price = this.findPrice(form.get("items[0][price]"));
+    if (price.id === subscription.price.id) {
+      return;
+    }
+    if (form.get("proration_behavior") !== "always_invoice") {
+      subscription.price = price;
+      this.waitingNotices.push(
+        this.notice("customer.subscription.updated", this.subscriptionObject(subscription)),
+      );
+      return;
+    }
+    const cents = this.prorate(subscription, price, Number(form.get("proration_date")));
+    const replaced = subscription.price;
+    const invoice = this.createInvoice(subscription, cents, "subscription_update", replaced, price);
+    if (!this.cardWorks) {
+      invoice.status = "open";
+      subscription.pendingPrice = price;
+      this.waitingNotices.push(
+        this.notice("invoice.payment_failed", this.invoiceObject(invoice)),
+        this.notice("customer.subscription.updated", this.subscriptionObject(subscription)),
+      );
+      return;
+    }
+    subscription.price = price;
+    this.collect(invoice);
+    this.waitingNotices.push(
+      this.notice("customer.subscription.updated", this.subscriptionObject(subscription)),
+      this.notice("invoice.paid", this.invoiceObject(invoice)),
+    );
   }
 
   private rememberCheckout(id: string, form: URLSearchParams): void {
-    const priceId = form.get("line_items[0][price]");
-    const price = Object.values(PRICES).find((item) => item.id === priceId);
-    if (!price) {
-      throw new Error(`Pretend Stripe has no price ${String(priceId)}`);
-    }
+    const price = this.findPrice(form.get("line_items[0][price]"));
     this.checkouts.set(id, {
       id,
       mode: form.get("mode") ?? "",

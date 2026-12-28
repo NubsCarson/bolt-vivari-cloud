@@ -11,7 +11,12 @@ export type BillingErrorCode =
   | "NO_STRIPE_CUSTOMER"
   | "INVALID_WEBHOOK_SIGNATURE"
   | "INVALID_WEBHOOK_PAYLOAD"
-  | "INVALID_RETURN_URL";
+  | "INVALID_RETURN_URL"
+  | "SALES_PAUSED"
+  | "PLAN_ALREADY_ACTIVE"
+  | "PLAN_PAYMENT_DUE"
+  | "PLAN_CHANGE_REFUSED"
+  | "PLAN_QUOTE_CHANGED";
 
 export class BillingError extends Error {
   readonly code: BillingErrorCode;

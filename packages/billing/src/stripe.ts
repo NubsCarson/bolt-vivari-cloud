@@ -2,8 +2,7 @@ import { randomUUID } from "node:crypto";
 import type {
   BillingPortalResponse,
   CheckoutResponse,
-  SubscriptionStatus,
-  SubscriptionTier,
+  PlanChangeResponse,
   TopUpPackId,
 } from "@repo/contracts";
 import type { DbStore } from "@repo/db";
@@ -16,6 +15,7 @@ import {
   isTopUpPackId,
   type PaidSubscriptionTier,
 } from "./catalog.ts";
+import { findPaymentKeyByRef, type BillingPaymentRefType } from "./cost-safety.ts";
 import {
   computeNetFundedGrantCents,
   type StripeFundingBasis,
@@ -25,7 +25,15 @@ import {
   createCreditMeteringEngine,
   type CreditMeteringEngine,
   type CreditMeteringOptions,
+  type PlanChangeOutcome,
 } from "./metering.ts";
+import {
+  createPlanShop,
+  resolveTierFromPriceId,
+  type ConfirmPlanChangeInput,
+  type PlanShopClient,
+} from "./plan-shop.ts";
+import { getPlan, listPlansToStop, tierRank } from "./plans.ts";
 
 export interface StripePriceMap {
   readonly proMonthly?: string;
@@ -36,22 +44,7 @@ export interface StripePriceMap {
   readonly topup5000?: string;
 }
 
-export interface StripeClientLike {
-  readonly customers: {
-    create(params: Stripe.CustomerCreateParams): Promise<{ readonly id: string }>;
-  };
-  readonly checkout: {
-    readonly sessions: {
-      create(
-        params: Stripe.Checkout.SessionCreateParams,
-      ): Promise<{ readonly id: string; readonly url: string | null }>;
-    };
-  };
-  readonly billingPortal: {
-    readonly sessions: {
-      create(params: Stripe.BillingPortal.SessionCreateParams): Promise<{ readonly url: string }>;
-    };
-  };
+export interface StripeClientLike extends PlanShopClient {
   readonly webhooks: {
     constructEventAsync?(
       payload: string | Buffer,
@@ -106,11 +99,13 @@ export interface StripeWebhookResult {
   readonly eventType: string;
   readonly handled: boolean;
   readonly userId: string | null;
+  readonly ownerNotes?: readonly string[];
 }
 
 export interface BillingService extends CreditMeteringEngine {
   isStripeLiveConfigured(): boolean;
   createCheckoutSession(input: CreateCheckoutSessionInput): Promise<CheckoutResponse>;
+  confirmPlanChange(input: ConfirmPlanChangeInput): Promise<PlanChangeResponse>;
   createBillingPortalSession(
     input: CreateBillingPortalSessionInput,
   ): Promise<BillingPortalResponse>;
@@ -118,9 +113,22 @@ export interface BillingService extends CreditMeteringEngine {
 }
 
 interface WebhookDispatchContext {
+  readonly db: DbStore;
   readonly metering: CreditMeteringEngine;
   readonly prices: StripePriceMap;
   readonly clock: () => number;
+}
+
+interface WebhookOutcome {
+  readonly handled: boolean;
+  readonly userId: string | null;
+  readonly ownerNotes?: readonly string[];
+}
+
+export interface MatchedPayment {
+  readonly paymentKey: string;
+  readonly kind: "plan" | "topup";
+  readonly subscriptionId: string | null;
 }
 
 function readEnvValue(
@@ -451,14 +459,11 @@ async function hydrateInvoiceEventIfUnexpanded(
   }
 
   if (!response.ok) {
-    if (response.status >= 500 || response.status === 429 || response.status === 408) {
-      throw new BillingError(
-        "STRIPE_UPSTREAM_ERROR",
-        `Stripe invoice retrieval failed with HTTP ${String(response.status)}.`,
-        503,
-      );
-    }
-    return event;
+    throw new BillingError(
+      "STRIPE_UPSTREAM_ERROR",
+      `Stripe invoice retrieval failed with HTTP ${String(response.status)}.`,
+      503,
+    );
   }
 
   let parsed: unknown;
@@ -512,6 +517,7 @@ function recordStripePaymentRefs(
   ctx: WebhookDispatchContext,
   userId: string,
   customerId: string | null,
+  paymentKey: string | null,
   refs: {
     readonly checkoutSessionId?: string | null;
     readonly subscriptionId?: string | null;
@@ -520,101 +526,66 @@ function recordStripePaymentRefs(
     readonly chargeIds?: readonly (string | null | undefined)[];
   },
 ): void {
-  if (refs.checkoutSessionId) {
-    ctx.metering.recordPaymentReference({
-      refId: refs.checkoutSessionId,
-      refType: "checkout_session",
-      userId,
-      customerId,
-    });
-  }
-  if (refs.subscriptionId) {
-    ctx.metering.recordPaymentReference({
-      refId: refs.subscriptionId,
-      refType: "subscription",
-      userId,
-      customerId,
-    });
-  }
-  if (refs.invoiceId) {
-    ctx.metering.recordPaymentReference({
-      refId: refs.invoiceId,
-      refType: "invoice",
-      userId,
-      customerId,
-    });
-  }
-  for (const piId of refs.paymentIntentIds ?? []) {
-    if (piId) {
-      ctx.metering.recordPaymentReference({
-        refId: piId,
-        refType: "payment_intent",
-        userId,
-        customerId,
-      });
+  const record = (
+    refType: BillingPaymentRefType,
+    refId: string | null | undefined,
+    key: string | null,
+  ): void => {
+    if (refId) {
+      ctx.metering.recordPaymentReference({ refId, refType, userId, customerId, paymentKey: key });
     }
+  };
+  record("checkout_session", refs.checkoutSessionId, paymentKey);
+  record("subscription", refs.subscriptionId, null);
+  record("invoice", refs.invoiceId, paymentKey);
+  for (const paymentIntentId of refs.paymentIntentIds ?? []) {
+    record("payment_intent", paymentIntentId, paymentKey);
   }
   for (const chargeId of refs.chargeIds ?? []) {
-    if (chargeId) {
-      ctx.metering.recordPaymentReference({
-        refId: chargeId,
-        refType: "charge",
-        userId,
-        customerId,
-      });
-    }
+    record("charge", chargeId, paymentKey);
   }
 }
 
-interface ResolvedStripeNetFunding {
-  readonly netGrantCents: number;
-  readonly grossPaidCents: number;
-  readonly taxCents: number;
-  readonly exTaxPaidCents: number;
+interface ResolvedStripeFunding {
+  readonly creditCents: number;
+  readonly netInflowCents: number;
   readonly fundingBasis: StripeFundingBasis;
-  readonly reconciledBalanceTxNetCents: number | null;
+  readonly metadata: Readonly<Record<string, number | null>>;
 }
 
-function resolveStripeNetFunding(input: {
+function resolveStripeFunding(input: {
   readonly grossPaidCents: number;
   readonly taxCents: number;
+  readonly balanceUsedCents?: number;
   readonly catalogCeilingCents: number;
   readonly isSubscription: boolean;
   readonly reconciledBalanceTxNetCents: number | null;
-}): ResolvedStripeNetFunding | null {
-  const exTaxPaidCents = Math.max(0, input.grossPaidCents - input.taxCents);
-  if (exTaxPaidCents <= 0) {
+}): ResolvedStripeFunding | null {
+  const exTaxCashCents = Math.max(0, input.grossPaidCents - input.taxCents);
+  const paidValueCents = Math.max(
+    0,
+    input.grossPaidCents + (input.balanceUsedCents ?? 0) - input.taxCents,
+  );
+  const creditCents = Math.min(input.catalogCeilingCents, paidValueCents);
+  if (creditCents <= 0) {
     return null;
   }
-  const clampedExTaxCents = Math.min(input.catalogCeilingCents, exTaxPaidCents);
-  if (input.reconciledBalanceTxNetCents !== null) {
-    const netExTax = Math.max(0, input.reconciledBalanceTxNetCents - input.taxCents);
-    const netGrantCents = Math.min(clampedExTaxCents, netExTax);
-    if (netGrantCents <= 0) {
-      return null;
-    }
-    return {
-      netGrantCents,
+  const fundedCents = Math.min(creditCents, exTaxCashCents);
+  const reconciled = input.reconciledBalanceTxNetCents;
+  return {
+    creditCents,
+    netInflowCents:
+      reconciled !== null
+        ? Math.min(fundedCents, Math.max(0, reconciled - input.taxCents))
+        : computeNetFundedGrantCents(fundedCents, { isSubscription: input.isSubscription }),
+    fundingBasis: reconciled !== null ? "reconciled_balance_tx" : "conservative_fee_estimate",
+    metadata: {
       grossPaidCents: input.grossPaidCents,
       taxCents: input.taxCents,
-      exTaxPaidCents: clampedExTaxCents,
-      fundingBasis: "reconciled_balance_tx",
-      reconciledBalanceTxNetCents: input.reconciledBalanceTxNetCents,
-    };
-  }
-  const netGrantCents = computeNetFundedGrantCents(clampedExTaxCents, {
-    isSubscription: input.isSubscription,
-  });
-  if (netGrantCents <= 0) {
-    return null;
-  }
-  return {
-    netGrantCents,
-    grossPaidCents: input.grossPaidCents,
-    taxCents: input.taxCents,
-    exTaxPaidCents: clampedExTaxCents,
-    fundingBasis: "conservative_fee_estimate",
-    reconciledBalanceTxNetCents: null,
+      exTaxPaidCents: creditCents,
+      balanceUsedCents: input.balanceUsedCents ?? 0,
+      reconciledBalanceTxNetCents: reconciled,
+    },
   };
 }
 
@@ -655,66 +626,14 @@ function extractStripeId(value: unknown): string | null {
   return null;
 }
 
-function resolveTierFromPriceId(
-  priceId: string | null | undefined,
-  prices: StripePriceMap,
+function readEventTime(event: Stripe.Event, now: number): number {
+  return typeof event.created === "number" && event.created > 0 ? event.created * 1000 : now;
+}
+
+function readLabelTier(
+  metadata: Readonly<Record<string, string | undefined>>,
 ): PaidSubscriptionTier | null {
-  if (!priceId) {
-    return null;
-  }
-  if (prices.proMonthly && priceId === prices.proMonthly) {
-    return "pro";
-  }
-  if (prices.scaleMonthly && priceId === prices.scaleMonthly) {
-    return "scale";
-  }
-  return null;
-}
-
-function mapStripeSubscriptionStatus(status: string): SubscriptionStatus {
-  if (status === "active" || status === "trialing" || status === "past_due" || status === "canceled") {
-    return status;
-  }
-  if (status === "incomplete_expired") {
-    return "canceled";
-  }
-  return "past_due";
-}
-
-function resolveStripePriceId(
-  kind: "subscription" | "topup",
-  targetId: PaidSubscriptionTier | TopUpPackId,
-  prices: StripePriceMap,
-): string {
-  if (kind === "subscription") {
-    const priceId = targetId === "pro" ? prices.proMonthly : prices.scaleMonthly;
-    if (!priceId) {
-      const envKey = getTierDefinition(targetId as PaidSubscriptionTier).stripePriceEnvKey ?? "";
-      throw new BillingError(
-        "STRIPE_PRICE_NOT_CONFIGURED",
-        `Missing Stripe price configuration (${envKey}) for ${targetId}.`,
-        500,
-      );
-    }
-    return priceId;
-  }
-  const priceId =
-    targetId === "pack_1000"
-      ? prices.topup1000
-      : targetId === "pack_2500"
-        ? prices.topup2500
-        : targetId === "pack_10000"
-          ? prices.topup10000
-          : prices.topup5000;
-  if (!priceId) {
-    const envKey = getTopUpPack(targetId as TopUpPackId).stripePriceEnvKey;
-    throw new BillingError(
-      "STRIPE_PRICE_NOT_CONFIGURED",
-      `Missing Stripe price configuration (${envKey}) for ${targetId}.`,
-      500,
-    );
-  }
-  return priceId;
+  return isPaidSubscriptionTier(metadata.tier) ? metadata.tier : null;
 }
 
 function buildDemoPortalUrl(returnUrl: string): string {
@@ -752,7 +671,7 @@ function extractSubscriptionPeriodMs(
 function handleCheckoutCompletedEvent(
   event: Stripe.Event,
   ctx: WebhookDispatchContext,
-): { readonly handled: boolean; readonly userId: string | null } {
+): WebhookOutcome {
   const session = event.data.object as Stripe.Checkout.Session;
   const rawSession = session as unknown as Record<string, unknown>;
   const metadata = session.metadata ?? {};
@@ -781,7 +700,12 @@ function handleCheckoutCompletedEvent(
     return { handled: false, userId: null };
   }
 
-  recordStripePaymentRefs(ctx, userId, stripeCustomerId, {
+  const paymentKey = stripeSubscriptionId
+    ? `stripe:sub_initial:${stripeSubscriptionId}`
+    : typeof session.id === "string" && session.id.length > 0
+      ? `stripe:checkout:${session.id}`
+      : `stripe:event:${event.id}`;
+  recordStripePaymentRefs(ctx, userId, stripeCustomerId, paymentKey, {
     checkoutSessionId: typeof session.id === "string" ? session.id : null,
     subscriptionId: stripeSubscriptionId,
     invoiceId,
@@ -791,6 +715,8 @@ function handleCheckoutCompletedEvent(
 
   const kind = metadata.kind ?? (session.mode === "subscription" ? "subscription" : "topup");
   const targetId = metadata.targetId ?? metadata.packId ?? metadata.tier;
+  const sessionObjectId =
+    typeof session.id === "string" && session.id.length > 0 ? session.id : event.id;
 
   if (kind === "topup" && isTopUpPackId(targetId)) {
     if (session.payment_status !== "paid" || !isSupportedStripeCurrency(session.currency)) {
@@ -801,10 +727,10 @@ function handleCheckoutCompletedEvent(
         ? Math.floor(session.amount_total)
         : 0;
     const pack = getTopUpPack(targetId);
-    const funding = resolveStripeNetFunding({
+    const funding = resolveStripeFunding({
       grossPaidCents,
       taxCents: extractCheckoutTaxCents(session),
-      catalogCeilingCents: pack.priceUsdCents,
+      catalogCeilingCents: pack.credits,
       isSubscription: false,
       reconciledBalanceTxNetCents: extractReconciledBalanceTxNetUsdCents(session),
     });
@@ -814,31 +740,21 @@ function handleCheckoutCompletedEvent(
     if (stripeCustomerId) {
       ctx.metering.linkStripeCustomer(userId, stripeCustomerId);
     }
-    const sessionObjectId =
-      typeof session.id === "string" && session.id.length > 0 ? session.id : event.id;
-    const idempotencyKey =
-      typeof session.id === "string" && session.id.length > 0
-        ? `stripe:checkout:${session.id}`
-        : `stripe:event:${event.id}`;
     ctx.metering.grantTopUpCredits({
       userId,
-      credits: funding.netGrantCents,
-      costMicroUsd: funding.exTaxPaidCents * 10_000,
-      netInflowCents: funding.netGrantCents,
+      credits: funding.creditCents,
+      amountCents: grossPaidCents,
+      costMicroUsd: funding.creditCents * 10_000,
+      netInflowCents: funding.netInflowCents,
       stripeObjectId: sessionObjectId,
       fundingBasis: funding.fundingBasis,
-      fundingMetadata: {
-        grossPaidCents: funding.grossPaidCents,
-        taxCents: funding.taxCents,
-        exTaxPaidCents: funding.exTaxPaidCents,
-        reconciledBalanceTxNetCents: funding.reconciledBalanceTxNetCents,
-      },
-      idempotencyKey,
+      fundingMetadata: funding.metadata,
+      idempotencyKey: paymentKey,
     });
     return { handled: true, userId };
   }
 
-  if (kind === "subscription" && isPaidSubscriptionTier(targetId)) {
+  if (kind === "subscription" && isPaidSubscriptionTier(targetId) && stripeSubscriptionId) {
     if (session.payment_status !== "paid" || !isSupportedStripeCurrency(session.currency)) {
       return { handled: false, userId };
     }
@@ -846,11 +762,10 @@ function handleCheckoutCompletedEvent(
       typeof session.amount_total === "number" && Number.isFinite(session.amount_total)
         ? Math.floor(session.amount_total)
         : 0;
-    const tierDef = getTierDefinition(targetId);
-    const funding = resolveStripeNetFunding({
+    const funding = resolveStripeFunding({
       grossPaidCents,
       taxCents: extractCheckoutTaxCents(session),
-      catalogCeilingCents: tierDef.priceMonthlyUsdCents,
+      catalogCeilingCents: getTierDefinition(targetId).monthlyCredits,
       isSubscription: true,
       reconciledBalanceTxNetCents: extractReconciledBalanceTxNetUsdCents(session),
     });
@@ -858,51 +773,101 @@ function handleCheckoutCompletedEvent(
       return { handled: false, userId };
     }
     const now = ctx.clock();
-    const sessionObjectId =
-      typeof session.id === "string" && session.id.length > 0 ? session.id : event.id;
-    ctx.metering.applySubscriptionChange({
+    return {
+      ...ctx.metering.recordPlanPayment({
+        userId,
+        paymentKey,
+        subscriptionId: stripeSubscriptionId,
+        customerId: stripeCustomerId,
+        tier: targetId,
+        amountCents: grossPaidCents,
+        credits: funding.creditCents,
+        netInflowCents: funding.netInflowCents,
+        isUpgrade: false,
+        periodStart: now,
+        periodEnd: now + BILLING_PERIOD_MS,
+        periodIsEstimate: true,
+        stripeObjectId: stripeSubscriptionId,
+        fundingBasis: funding.fundingBasis,
+        fundingMetadata: funding.metadata,
+        eventId: event.id,
+      }),
       userId,
-      tier: targetId,
-      status: "active",
-      stripeCustomerId,
-      stripeSubscriptionId,
-      periodStart: now,
-      periodEnd: now + BILLING_PERIOD_MS,
-      cancelAtPeriodEnd: false,
-      grantMonthlyCredits: true,
-      monthlyAllowanceOverride: funding.netGrantCents,
-      netInflowCents: funding.netGrantCents,
-      stripeObjectId: stripeSubscriptionId ?? sessionObjectId,
-      fundingBasis: funding.fundingBasis,
-      fundingMetadata: {
-        grossPaidCents: funding.grossPaidCents,
-        taxCents: funding.taxCents,
-        exTaxPaidCents: funding.exTaxPaidCents,
-        reconciledBalanceTxNetCents: funding.reconciledBalanceTxNetCents,
-      },
-      idempotencyKey: stripeSubscriptionId
-        ? `stripe:sub_initial:${stripeSubscriptionId}`
-        : typeof session.id === "string" && session.id.length > 0
-          ? `stripe:checkout:${session.id}`
-          : `stripe:event:${event.id}`,
-    });
-    return { handled: true, userId };
+    };
   }
 
   return { handled: false, userId };
 }
 
-function handleInvoicePaidEvent(
-  event: Stripe.Event,
-  ctx: WebhookDispatchContext,
-): { readonly handled: boolean; readonly userId: string | null } {
+interface PlanLine {
+  readonly tier: PaidSubscriptionTier | null;
+  readonly amountCents: number | null;
+  readonly isProration: boolean;
+  readonly periodStart: number | null;
+  readonly periodEnd: number | null;
+}
+
+function readPlanLines(invoice: Stripe.Invoice, prices: StripePriceMap): readonly PlanLine[] {
+  return (invoice.lines?.data ?? []).map((line) => {
+    const raw = line as unknown as Record<string, unknown>;
+    const parent = (raw.parent ?? null) as Record<string, { readonly proration?: unknown } | null> | null;
+    const priceId = extractStripeId(line.pricing?.price_details?.price ?? raw.price);
+    return {
+      tier: resolveTierFromPriceId(priceId, prices),
+      amountCents: typeof line.amount === "number" ? line.amount : null,
+      isProration:
+        raw.proration === true ||
+        parent?.subscription_item_details?.proration === true ||
+        parent?.invoice_item_details?.proration === true,
+      periodStart: typeof line.period?.start === "number" ? line.period.start * 1000 : null,
+      periodEnd: typeof line.period?.end === "number" ? line.period.end * 1000 : null,
+    };
+  });
+}
+
+function pickPaidPlanLine(lines: readonly PlanLine[]): PlanLine | undefined {
+  const paid = lines.filter((line) => line.amountCents === null || line.amountCents > 0);
+  return (paid.length > 0 ? [...paid] : [...lines]).sort(
+    (left, right) =>
+      Number(left.isProration) - Number(right.isProration) ||
+      tierRank(right.tier ?? "") - tierRank(left.tier ?? ""),
+  )[0];
+}
+
+function readBalanceUsedCents(invoice: Stripe.Invoice): number {
+  const { starting_balance: before, ending_balance: after } = invoice;
+  return typeof before === "number" && typeof after === "number" && before < 0
+    ? Math.max(0, Math.min(after, 0) - before)
+    : 0;
+}
+
+function readInvoicePaymentKey(
+  invoice: Stripe.Invoice,
+  subscriptionId: string | null,
+): string | null {
+  if (invoice.billing_reason === "subscription_create" && subscriptionId) {
+    return `stripe:sub_initial:${subscriptionId}`;
+  }
+  return invoice.id ? `stripe:invoice:${invoice.id}` : null;
+}
+
+function readInvoiceSubscription(invoice: Stripe.Invoice): {
+  readonly subscriptionId: string | null;
+  readonly metadata: Readonly<Record<string, string | undefined>>;
+} {
+  const raw = invoice as unknown as Record<string, unknown>;
+  const details = invoice.parent?.subscription_details ?? null;
+  return {
+    subscriptionId: extractStripeId(details?.subscription) ?? extractStripeId(raw.subscription),
+    metadata: details?.metadata ?? invoice.metadata ?? {},
+  };
+}
+
+function handleInvoicePaidEvent(event: Stripe.Event, ctx: WebhookDispatchContext): WebhookOutcome {
   const invoice = event.data.object as Stripe.Invoice;
   const rawRecord = invoice as unknown as Record<string, unknown>;
-  const stripeCustomerId = extractStripeId(invoice.customer);
-  const parentSubDetails = invoice.parent?.subscription_details ?? null;
-  const stripeSubscriptionId =
-    extractStripeId(parentSubDetails?.subscription) ?? extractStripeId(rawRecord.subscription);
-  const metadata = parentSubDetails?.metadata ?? invoice.metadata ?? {};
+  const customerId = extractStripeId(invoice.customer);
+  const { subscriptionId, metadata } = readInvoiceSubscription(invoice);
   const paymentProofs = extractInvoicePaymentProofs(invoice);
   const userId =
     metadata.userId ??
@@ -910,27 +875,30 @@ function handleInvoicePaidEvent(
       paymentIntentId: paymentProofs.paymentIntentIds[0] ?? null,
       chargeId: paymentProofs.chargeIds[0] ?? null,
       invoiceId: invoice.id ?? null,
-      stripeCustomerId,
-      stripeSubscriptionId,
+      stripeCustomerId: customerId,
+      stripeSubscriptionId: subscriptionId,
     });
 
   if (!userId) {
     return { handled: false, userId: null };
   }
 
-  const invoicePaid = invoice.status === "paid" || rawRecord.paid === true;
+  const balanceUsedCents = readBalanceUsedCents(invoice);
+  const paymentKey = readInvoicePaymentKey(invoice, subscriptionId);
   if (
-    !invoicePaid ||
+    !(invoice.status === "paid" || rawRecord.paid === true) ||
     rawRecord.paid_out_of_band === true ||
-    !paymentProofs.hasCashBackedProof ||
-    !isSupportedStripeCurrency(invoice.currency)
+    !(paymentProofs.hasCashBackedProof || balanceUsedCents > 0) ||
+    !isSupportedStripeCurrency(invoice.currency) ||
+    !subscriptionId ||
+    !paymentKey
   ) {
     return { handled: false, userId };
   }
 
-  recordStripePaymentRefs(ctx, userId, stripeCustomerId, {
+  recordStripePaymentRefs(ctx, userId, customerId, paymentKey, {
     invoiceId: invoice.id ?? null,
-    subscriptionId: stripeSubscriptionId,
+    subscriptionId,
     paymentIntentIds: paymentProofs.paymentIntentIds,
     chargeIds: paymentProofs.chargeIds,
   });
@@ -938,31 +906,30 @@ function handleInvoicePaidEvent(
     typeof invoice.amount_paid === "number" && Number.isFinite(invoice.amount_paid)
       ? Math.floor(invoice.amount_paid)
       : 0;
+  const cashPaidCents = paymentProofs.hasCashBackedProof ? invoiceAmountPaidCents : 0;
   const grossPaidCents =
     paymentProofs.confirmedAmountPaidCents !== null
-      ? Math.min(invoiceAmountPaidCents, paymentProofs.confirmedAmountPaidCents)
-      : invoiceAmountPaidCents;
+      ? Math.min(cashPaidCents, paymentProofs.confirmedAmountPaidCents)
+      : cashPaidCents;
 
-  const existingSub = ctx.metering.getSubscription(userId);
-  const firstLine = invoice.lines?.data?.[0];
-  const linePriceId = extractStripeId(
-    (firstLine?.pricing as { readonly price_details?: { readonly price?: unknown } } | undefined)
-      ?.price_details?.price ?? (firstLine as unknown as { readonly price?: unknown } | undefined)?.price,
-  );
-  const resolvedTier: PaidSubscriptionTier | null =
-    (isPaidSubscriptionTier(metadata.tier) ? metadata.tier : null) ??
-    resolveTierFromPriceId(linePriceId, ctx.prices) ??
-    (existingSub && isPaidSubscriptionTier(existingSub.tier) ? existingSub.tier : null);
-
-  if (!resolvedTier) {
+  const lines = readPlanLines(invoice, ctx.prices);
+  const paidLine = pickPaidPlanLine(lines);
+  const knownPlan = ctx.metering
+    .listRunningPlans(userId)
+    .find((plan) => plan.subscriptionId === subscriptionId);
+  const tier = paidLine?.tier ?? knownPlan?.tier ?? readLabelTier(metadata);
+  if (!tier) {
     return { handled: false, userId };
   }
 
-  const tierDef = getTierDefinition(resolvedTier);
-  const funding = resolveStripeNetFunding({
+  const prorationCents = lines
+    .filter((line) => line.isProration)
+    .reduce((sum, line) => sum + (line.amountCents ?? 0), 0);
+  const funding = resolveStripeFunding({
     grossPaidCents,
     taxCents: extractInvoiceTaxCents(invoice),
-    catalogCeilingCents: tierDef.priceMonthlyUsdCents,
+    balanceUsedCents,
+    catalogCeilingCents: getTierDefinition(tier).monthlyCredits + Math.max(0, prorationCents),
     isSubscription: true,
     reconciledBalanceTxNetCents: extractReconciledBalanceTxNetUsdCents(invoice),
   });
@@ -971,261 +938,240 @@ function handleInvoicePaidEvent(
   }
 
   const now = ctx.clock();
-  const linePeriodStart = firstLine?.period?.start ?? invoice.period_start;
-  const linePeriodEnd = firstLine?.period?.end ?? invoice.period_end;
   const periodStart =
-    typeof linePeriodStart === "number" && linePeriodStart > 0 ? linePeriodStart * 1000 : now;
-  const periodEnd =
-    typeof linePeriodEnd === "number" && linePeriodEnd > linePeriodStart
-      ? linePeriodEnd * 1000
-      : periodStart + BILLING_PERIOD_MS;
-
-  const idempotencyKey =
-    invoice.billing_reason === "subscription_create" && stripeSubscriptionId
-      ? `stripe:sub_initial:${stripeSubscriptionId}`
-      : `stripe:invoice:${invoice.id}`;
-
-  ctx.metering.applySubscriptionChange({
+    paidLine?.periodStart ?? (invoice.period_start > 0 ? invoice.period_start * 1000 : now);
+  const statedEnd =
+    paidLine?.periodEnd ?? (invoice.period_end > 0 ? invoice.period_end * 1000 : periodStart);
+  return {
+    ...ctx.metering.recordPlanPayment({
+      userId,
+      paymentKey,
+      subscriptionId,
+      customerId,
+      tier,
+      amountCents: grossPaidCents + balanceUsedCents,
+      credits: funding.creditCents,
+      netInflowCents: funding.netInflowCents,
+      isUpgrade: invoice.billing_reason === "subscription_update" && paidLine?.isProration === true,
+      periodStart,
+      periodEnd: statedEnd > periodStart ? statedEnd : periodStart + BILLING_PERIOD_MS,
+      periodIsEstimate: false,
+      stripeObjectId: invoice.id ?? event.id,
+      fundingBasis: funding.fundingBasis,
+      fundingMetadata: funding.metadata,
+      eventId: event.id,
+    }),
     userId,
-    tier: resolvedTier,
-    status: "active",
-    stripeCustomerId,
-    stripeSubscriptionId,
-    periodStart,
-    periodEnd,
-    grantMonthlyCredits: true,
-    monthlyAllowanceOverride: funding.netGrantCents,
-    netInflowCents: funding.netGrantCents,
-    stripeObjectId: invoice.id ?? event.id,
-    fundingBasis: funding.fundingBasis,
-    fundingMetadata: {
-      grossPaidCents: funding.grossPaidCents,
-      taxCents: funding.taxCents,
-      exTaxPaidCents: funding.exTaxPaidCents,
-      reconciledBalanceTxNetCents: funding.reconciledBalanceTxNetCents,
-    },
-    idempotencyKey,
-  });
-  return { handled: true, userId };
+  };
 }
 
 function handleInvoicePaymentFailedEvent(
   event: Stripe.Event,
   ctx: WebhookDispatchContext,
-): { readonly handled: boolean; readonly userId: string | null } {
+): WebhookOutcome {
   const invoice = event.data.object as Stripe.Invoice;
-  const rawRecord = invoice as unknown as Record<string, unknown>;
-  const stripeCustomerId = extractStripeId(invoice.customer);
-  const parentSubDetails = invoice.parent?.subscription_details ?? null;
-  const stripeSubscriptionId =
-    extractStripeId(parentSubDetails?.subscription) ?? extractStripeId(rawRecord.subscription);
-  const metadata = parentSubDetails?.metadata ?? invoice.metadata ?? {};
+  const customerId = extractStripeId(invoice.customer);
+  const { subscriptionId, metadata } = readInvoiceSubscription(invoice);
   const userId =
     metadata.userId ??
-    ctx.metering.findUserIdByStripeIdentifiers({ stripeCustomerId, stripeSubscriptionId });
-
-  if (!userId) {
-    return { handled: false, userId: null };
+    ctx.metering.findUserIdByStripeIdentifiers({
+      stripeCustomerId: customerId,
+      stripeSubscriptionId: subscriptionId,
+    });
+  if (!userId || !subscriptionId) {
+    return { handled: false, userId: userId ?? null };
   }
-
-  const existingSub = ctx.metering.getSubscription(userId);
-  ctx.metering.applySubscriptionChange({
+  return {
+    ...ctx.metering.recordPlanPaymentFailed({
+      userId,
+      subscriptionId,
+      customerId,
+      invoicePaymentKey: readInvoicePaymentKey(invoice, subscriptionId),
+      reason: invoice.billing_reason ?? null,
+      labelTier: readLabelTier(metadata),
+      eventId: event.id,
+    }),
     userId,
-    tier: existingSub?.tier ?? "free",
-    status: "past_due",
-    stripeCustomerId: stripeCustomerId ?? existingSub?.stripeCustomerId ?? null,
-    stripeSubscriptionId: stripeSubscriptionId ?? existingSub?.stripeSubscriptionId ?? null,
-    seatCount: existingSub?.seatCount ?? 1,
-    periodStart: existingSub?.periodStart,
-    periodEnd: existingSub?.periodEnd,
-    cancelAtPeriodEnd: existingSub?.cancelAtPeriodEnd ?? false,
-    grantMonthlyCredits: false,
-    idempotencyKey: `stripe:invoice_failed:${invoice.id ?? event.id}`,
-  });
-  return { handled: true, userId };
+  };
 }
 
-function handleSubscriptionUpdatedEvent(
-  event: Stripe.Event,
-  ctx: WebhookDispatchContext,
-): { readonly handled: boolean; readonly userId: string | null } {
+function handleSubscriptionEvent(event: Stripe.Event, ctx: WebhookDispatchContext): WebhookOutcome {
   const subscription = event.data.object as Stripe.Subscription;
-  const stripeCustomerId = extractStripeId(subscription.customer);
-  const stripeSubscriptionId = subscription.id;
+  const customerId = extractStripeId(subscription.customer);
   const metadata = subscription.metadata ?? {};
   const userId =
     metadata.userId ??
-    ctx.metering.findUserIdByStripeIdentifiers({ stripeCustomerId, stripeSubscriptionId });
-
+    ctx.metering.findUserIdByStripeIdentifiers({
+      stripeCustomerId: customerId,
+      stripeSubscriptionId: subscription.id,
+    });
   if (!userId) {
     return { handled: false, userId: null };
   }
-
-  const existingSub = ctx.metering.getSubscription(userId);
-  const firstItem = subscription.items?.data?.[0];
-  const priceId = extractStripeId(firstItem?.price);
-  const tier: SubscriptionTier =
-    (isPaidSubscriptionTier(metadata.tier) ? metadata.tier : null) ??
-    resolveTierFromPriceId(priceId, ctx.prices) ??
-    existingSub?.tier ??
-    "free";
-  const status = mapStripeSubscriptionStatus(subscription.status);
-  const { periodStart, periodEnd } = extractSubscriptionPeriodMs(subscription, ctx.clock());
-
-  ctx.metering.applySubscriptionChange({
+  const outcome = applySubscriptionSnapshot(subscription, ctx, {
     userId,
-    tier,
-    status,
-    stripeCustomerId,
-    stripeSubscriptionId,
-    seatCount: firstItem?.quantity ?? existingSub?.seatCount ?? 1,
-    periodStart,
-    periodEnd,
-    cancelAtPeriodEnd: subscription.cancel_at_period_end,
-    grantMonthlyCredits: false,
-    idempotencyKey: `stripe:sub_updated:${event.id}`,
+    eventId: event.id,
+    occurredAt: readEventTime(event, ctx.clock()),
+    hasEnded: event.type === "customer.subscription.deleted",
   });
-  return { handled: true, userId };
+  return { ...outcome, userId };
 }
 
-function handleSubscriptionDeletedEvent(
-  event: Stripe.Event,
-  ctx: WebhookDispatchContext,
-): { readonly handled: boolean; readonly userId: string | null } {
-  const subscription = event.data.object as Stripe.Subscription;
-  const stripeCustomerId = extractStripeId(subscription.customer);
-  const stripeSubscriptionId = subscription.id;
-  const metadata = subscription.metadata ?? {};
-  const userId =
-    metadata.userId ??
-    ctx.metering.findUserIdByStripeIdentifiers({ stripeCustomerId, stripeSubscriptionId });
-
-  if (!userId) {
-    return { handled: false, userId: null };
-  }
-
-  const now = ctx.clock();
-  ctx.metering.applySubscriptionChange({
-    userId,
-    tier: "free",
-    status: "canceled",
-    stripeCustomerId,
-    stripeSubscriptionId: null,
-    seatCount: 1,
-    periodStart: now,
-    periodEnd: now + BILLING_PERIOD_MS,
-    cancelAtPeriodEnd: false,
-    grantMonthlyCredits: false,
-    idempotencyKey: `stripe:sub_deleted:${event.id}`,
+function applySubscriptionSnapshot(
+  subscription: Stripe.Subscription,
+  ctx: Pick<WebhookDispatchContext, "metering" | "prices" | "clock">,
+  notice: {
+    readonly userId: string;
+    readonly eventId: string;
+    readonly occurredAt: number;
+    readonly hasEnded: boolean;
+  },
+): PlanChangeOutcome {
+  const item = subscription.items?.data?.[0];
+  return ctx.metering.recordPlanNotice({
+    userId: notice.userId,
+    subscriptionId: subscription.id,
+    customerId: extractStripeId(subscription.customer),
+    tier: resolveTierFromPriceId(extractStripeId(item?.price), ctx.prices),
+    labelTier: readLabelTier(subscription.metadata ?? {}),
+    stripeStatus: notice.hasEnded ? "canceled" : subscription.status,
+    seatCount: item?.quantity ?? 1,
+    ...extractSubscriptionPeriodMs(subscription, ctx.clock()),
+    cancelAtPeriodEnd: subscription.cancel_at_period_end === true,
+    occurredAt: notice.occurredAt,
+    eventId: notice.eventId,
   });
-  return { handled: true, userId };
+}
+
+function readChargeKind(charge: {
+  readonly metadata?: Readonly<Record<string, string | undefined>> | null;
+  readonly invoice?: unknown;
+}): "plan" | "topup" | null {
+  if (charge.metadata?.kind === "subscription") {
+    return "plan";
+  }
+  if (charge.metadata?.kind === "topup") {
+    return "topup";
+  }
+  return extractStripeId(charge.invoice) ? "plan" : null;
+}
+
+interface ChargeTrace {
+  readonly userId: string | null;
+  readonly customerId: string | null;
+  readonly chargeId: string | null;
+  readonly paymentIntentId: string | null;
+  readonly invoiceId: string | null;
+  readonly kind: "plan" | "topup" | null;
+}
+
+function traceCharge(event: Stripe.Event, ctx: WebhookDispatchContext): ChargeTrace | null {
+  if (event.type === "charge.refunded") {
+    const charge = event.data.object;
+    const raw = charge as unknown as Record<string, unknown>;
+    return withKnownUser(ctx, charge.metadata?.userId, {
+      customerId: extractStripeId(charge.customer),
+      chargeId: charge.id || null,
+      paymentIntentId: extractStripeId(charge.payment_intent),
+      invoiceId: extractStripeId(raw.invoice),
+      kind: readChargeKind({ metadata: charge.metadata, invoice: raw.invoice }),
+    });
+  }
+  if (!event.type.startsWith("charge.dispute.")) {
+    return null;
+  }
+  const dispute = event.data.object as Stripe.Dispute;
+  const raw = dispute as unknown as Record<string, unknown>;
+  const charge =
+    dispute.charge && typeof dispute.charge === "object"
+      ? (dispute.charge as unknown as Record<string, unknown>)
+      : null;
+  const chargeMetadata = (charge?.metadata ?? {}) as Record<string, string | undefined>;
+  return withKnownUser(ctx, dispute.metadata?.userId ?? chargeMetadata.userId, {
+    customerId: extractStripeId(raw.customer) ?? extractStripeId(charge?.customer),
+    chargeId: extractStripeId(dispute.charge),
+    paymentIntentId:
+      extractStripeId(dispute.payment_intent) ?? extractStripeId(charge?.payment_intent),
+    invoiceId: extractStripeId(charge?.invoice),
+    kind: readChargeKind({ metadata: chargeMetadata, invoice: charge?.invoice }),
+    disputeId: dispute.id,
+  });
+}
+
+function withKnownUser(
+  ctx: WebhookDispatchContext,
+  labelledUserId: string | undefined,
+  trace: Omit<ChargeTrace, "userId"> & { readonly disputeId?: string },
+): ChargeTrace {
+  const { disputeId, ...rest } = trace;
+  return {
+    ...rest,
+    userId:
+      labelledUserId ??
+      ctx.metering.findUserIdByStripeIdentifiers({
+        paymentIntentId: trace.paymentIntentId,
+        chargeId: trace.chargeId,
+        invoiceId: trace.invoiceId,
+        disputeId: disputeId ?? null,
+        stripeCustomerId: trace.customerId,
+      }),
+  };
+}
+
+function findKnownPaymentKey(ctx: WebhookDispatchContext, trace: ChargeTrace): string | null {
+  return findPaymentKeyByRef(ctx.db, [trace.paymentIntentId, trace.chargeId, trace.invoiceId]);
 }
 
 function handleChargeRefundedEvent(
   event: Stripe.Event,
   ctx: WebhookDispatchContext,
-): { readonly handled: boolean; readonly userId: string | null } {
+  matched: MatchedPayment | null,
+): WebhookOutcome {
   const charge = event.data.object as Stripe.Charge;
-  const rawCharge = charge as unknown as Record<string, unknown>;
-  const metadata = charge.metadata ?? {};
-  const stripeCustomerId = extractStripeId(charge.customer);
-  const stripeSubscriptionId = extractStripeId(metadata.stripeSubscriptionId);
-  const paymentIntentId = extractStripeId(charge.payment_intent);
-  const invoiceId = extractStripeId(rawCharge.invoice);
-  const chargeId =
-    typeof charge.id === "string" && charge.id.length > 0 ? charge.id : event.id;
-  const userId =
-    metadata.userId ??
-    ctx.metering.findUserIdByStripeIdentifiers({
-      paymentIntentId,
-      chargeId,
-      invoiceId,
-      stripeCustomerId,
-      stripeSubscriptionId,
-    });
-  if (!userId) {
+  const trace = traceCharge(event, ctx);
+  if (!trace?.userId) {
     return { handled: false, userId: null };
   }
-
-  recordStripePaymentRefs(ctx, userId, stripeCustomerId, {
-    invoiceId,
-    subscriptionId: stripeSubscriptionId,
-    paymentIntentIds: [paymentIntentId],
+  const paymentKey = matched?.paymentKey ?? findKnownPaymentKey(ctx, trace);
+  const chargeId = trace.chargeId ?? event.id;
+  recordStripePaymentRefs(ctx, trace.userId, trace.customerId, paymentKey, {
+    invoiceId: trace.invoiceId,
+    paymentIntentIds: [trace.paymentIntentId],
     chargeIds: [chargeId],
   });
-
-  const isSubscription =
-    metadata.kind === "subscription"
-      ? true
-      : metadata.kind === "topup"
-        ? false
-        : Boolean(invoiceId);
-  const chargeAmountCents =
-    typeof charge.amount === "number" && Number.isFinite(charge.amount)
-      ? Math.max(0, Math.floor(charge.amount))
-      : 0;
-  const cumulativeRefundedCents =
-    typeof charge.amount_refunded === "number" && Number.isFinite(charge.amount_refunded)
-      ? Math.max(0, Math.floor(charge.amount_refunded))
-      : 0;
-  const isFullRefund =
-    charge.refunded === true || (chargeAmountCents > 0 && cumulativeRefundedCents >= chargeAmountCents);
-
-  ctx.metering.applyRefundClawback({
-    userId,
+  const chargeAmountCents = Math.max(0, Math.floor(Number(charge.amount) || 0));
+  const cumulativeRefundedCents = Math.max(0, Math.floor(Number(charge.amount_refunded) || 0));
+  const result = ctx.metering.applyRefundClawback({
+    userId: trace.userId,
     chargeId,
     cumulativeRefundedCents,
     chargeAmountCents,
-    isSubscription,
-    isFullRefund,
+    paymentKey,
+    subscriptionId: matched?.subscriptionId ?? null,
+    kind: matched?.kind ?? trace.kind,
+    isFullRefund:
+      charge.refunded === true ||
+      (chargeAmountCents > 0 && cumulativeRefundedCents >= chargeAmountCents),
+    eventId: event.id,
   });
-  return { handled: true, userId };
+  return { handled: true, userId: trace.userId, ownerNotes: result.ownerNotes };
 }
 
 function handleDisputeEvent(
   event: Stripe.Event,
   ctx: WebhookDispatchContext,
-): { readonly handled: boolean; readonly userId: string | null } {
+  matched: MatchedPayment | null,
+): WebhookOutcome {
   const dispute = event.data.object as Stripe.Dispute;
-  const rawDispute = dispute as unknown as Record<string, unknown>;
-  const metadata = dispute.metadata ?? {};
-  const disputeId =
-    typeof dispute.id === "string" && dispute.id.length > 0 ? dispute.id : event.id;
-  const chargeId = extractStripeId(dispute.charge);
-  const paymentIntentId = extractStripeId(dispute.payment_intent);
-  const expandedCharge =
-    dispute.charge && typeof dispute.charge === "object"
-      ? (dispute.charge as unknown as Record<string, unknown>)
-      : null;
-  const expandedChargeMeta = (expandedCharge?.metadata ?? {}) as Record<
-    string,
-    string | undefined
-  >;
-  const expandedChargePiId = extractStripeId(expandedCharge?.payment_intent);
-  const stripeCustomerId =
-    extractStripeId(rawDispute.customer) ?? extractStripeId(expandedCharge?.customer);
-  const userId =
-    metadata.userId ??
-    expandedChargeMeta.userId ??
-    ctx.metering.findUserIdByStripeIdentifiers({
-      paymentIntentId: paymentIntentId ?? expandedChargePiId,
-      chargeId,
-      disputeId,
-      stripeCustomerId,
-    });
-  if (!userId) {
+  const trace = traceCharge(event, ctx);
+  if (!trace?.userId) {
     return { handled: false, userId: null };
   }
-
-  recordStripePaymentRefs(ctx, userId, stripeCustomerId, {
-    paymentIntentIds: [paymentIntentId, expandedChargePiId],
-    chargeIds: [chargeId],
+  const paymentKey = matched?.paymentKey ?? findKnownPaymentKey(ctx, trace);
+  recordStripePaymentRefs(ctx, trace.userId, trace.customerId, paymentKey, {
+    paymentIntentIds: [trace.paymentIntentId],
+    chargeIds: [trace.chargeId],
   });
-
-  const amountCents =
-    typeof dispute.amount === "number" && Number.isFinite(dispute.amount)
-      ? Math.max(0, Math.floor(dispute.amount))
-      : 0;
   let action: "open" | "reinstated" | "won" | "lost" = "open";
   if (event.type === "charge.dispute.funds_reinstated") {
     action = "reinstated";
@@ -1236,22 +1182,26 @@ function handleDisputeEvent(
       action = "lost";
     }
   }
-
   ctx.metering.applyDisputeEvent({
-    userId,
-    disputeId,
-    chargeId,
-    amountCents,
+    userId: trace.userId,
+    disputeId: dispute.id || event.id,
+    chargeId: trace.chargeId,
+    amountCents: Math.max(0, Math.floor(Number(dispute.amount) || 0)),
     action,
     statusLabel: typeof dispute.status === "string" ? dispute.status : undefined,
+    paymentKey,
+    subscriptionId: matched?.subscriptionId ?? null,
+    kind: matched?.kind ?? trace.kind,
+    eventId: event.id,
   });
-  return { handled: true, userId };
+  return { handled: true, userId: trace.userId };
 }
 
 function dispatchStripeWebhookEvent(
   event: Stripe.Event,
   ctx: WebhookDispatchContext,
-): { readonly handled: boolean; readonly userId: string | null } {
+  matched: MatchedPayment | null,
+): WebhookOutcome {
   if (
     event.type === "checkout.session.completed" ||
     event.type === "checkout.session.async_payment_succeeded"
@@ -1266,15 +1216,13 @@ function dispatchStripeWebhookEvent(
   }
   if (
     event.type === "customer.subscription.created" ||
-    event.type === "customer.subscription.updated"
+    event.type === "customer.subscription.updated" ||
+    event.type === "customer.subscription.deleted"
   ) {
-    return handleSubscriptionUpdatedEvent(event, ctx);
-  }
-  if (event.type === "customer.subscription.deleted") {
-    return handleSubscriptionDeletedEvent(event, ctx);
+    return handleSubscriptionEvent(event, ctx);
   }
   if (event.type === "charge.refunded") {
-    return handleChargeRefundedEvent(event, ctx);
+    return handleChargeRefundedEvent(event, ctx, matched);
   }
   if (
     event.type === "charge.dispute.created" ||
@@ -1283,7 +1231,7 @@ function dispatchStripeWebhookEvent(
     event.type === "charge.dispute.funds_reinstated" ||
     event.type === "charge.dispute.closed"
   ) {
-    return handleDisputeEvent(event, ctx);
+    return handleDisputeEvent(event, ctx, matched);
   }
   return { handled: false, userId: null };
 }
@@ -1335,6 +1283,8 @@ async function verifyStripeEvent(
   }
 }
 
+const STRIPE_TIMEOUT_MS = 20_000;
+
 export function createBillingService(
   db: DbStore,
   config: StripeBillingConfig & CreditMeteringOptions = {},
@@ -1343,7 +1293,10 @@ export function createBillingService(
   const prices: StripePriceMap = config.prices ?? {};
   const trimmedApiKey = config.stripeApiKey?.trim() ?? "";
   const stripeClient: StripeClientLike | null =
-    config.stripeClient ?? (trimmedApiKey.length > 0 ? new Stripe(trimmedApiKey) : null);
+    config.stripeClient ??
+    (trimmedApiKey.length > 0
+      ? new Stripe(trimmedApiKey, { timeout: STRIPE_TIMEOUT_MS, maxNetworkRetries: 1 })
+      : null);
   const liveConfigured = stripeClient !== null;
 
   const metering = createCreditMeteringEngine(db, {
@@ -1357,7 +1310,64 @@ export function createBillingService(
     enforceNetInflowPool: config.enforceNetInflowPool,
   });
 
-  const dispatchCtx: WebhookDispatchContext = { metering, prices, clock };
+  const dispatchCtx: WebhookDispatchContext = { db, metering, prices, clock };
+  const planShop = stripeClient
+    ? createPlanShop({
+        db,
+        client: stripeClient,
+        metering,
+        prices,
+        clock,
+        syncSubscription: (subscription, userId) => {
+          applySubscriptionSnapshot(subscription, dispatchCtx, {
+            userId,
+            eventId: `sync:${subscription.id}`,
+            occurredAt: getPlan(db, subscription.id)?.lastEventAt ?? 0,
+            hasEnded: false,
+          });
+        },
+      })
+    : null;
+
+  const stopPendingCollections = async (eventId: string): Promise<readonly string[]> => {
+    if (!planShop || !stripeClient?.subscriptions) {
+      return [];
+    }
+    const notes: string[] = [];
+    let hasFailed = false;
+    for (const plan of listPlansToStop(db)) {
+      try {
+        await planShop.stopCollection(plan.subscriptionId);
+        notes.push(metering.recordCollectionStopped(plan.subscriptionId));
+      } catch {
+        hasFailed ||= plan.stopEventId === eventId;
+      }
+    }
+    if (hasFailed) {
+      throw new BillingError(
+        "STRIPE_UPSTREAM_ERROR",
+        "Stripe did not confirm that charging stopped. It is tried again when Stripe repeats this notice.",
+        503,
+      );
+    }
+    return notes;
+  };
+
+  const matchPayment = async (event: Stripe.Event): Promise<MatchedPayment | null> => {
+    const trace = traceCharge(event, dispatchCtx);
+    if (!planShop || !trace?.userId || !trace.paymentIntentId || findKnownPaymentKey(dispatchCtx, trace)) {
+      return null;
+    }
+    try {
+      return await planShop.matchPayment(trace.paymentIntentId);
+    } catch {
+      throw new BillingError(
+        "STRIPE_UPSTREAM_ERROR",
+        "Stripe did not say what this payment was for. It is tried again when Stripe repeats this notice.",
+        503,
+      );
+    }
+  };
 
   const createCheckoutSession = async (
     input: CreateCheckoutSessionInput,
@@ -1378,7 +1388,11 @@ export function createBillingService(
     }
 
     const { subscription } = metering.ensureAccount(input.userId);
-    if (input.kind === "topup" && !getTierDefinition(subscription.tier).allowTopUps) {
+    if (
+      input.kind === "topup" &&
+      !subscription.disputeFrozen &&
+      !getTierDefinition(subscription.tier).allowTopUps
+    ) {
       throw new BillingError(
         "TOPUP_REQUIRES_PAID_PLAN",
         "Credit top-up packs require an active Pro or Scale subscription.",
@@ -1415,57 +1429,25 @@ export function createBillingService(
       };
     }
 
-    if (!stripeClient) {
+    if (!planShop) {
       throw new BillingError(
         "STRIPE_NOT_CONFIGURED",
         "Live Stripe billing is not configured on this server.",
         503,
       );
     }
+    return planShop.openCheckout(input);
+  };
 
-    const priceId = resolveStripePriceId(input.kind, input.targetId, prices);
-    let stripeCustomerId = subscription.stripeCustomerId;
-    if (!stripeCustomerId) {
-      const customer = await stripeClient.customers.create({
-        email: input.email,
-        metadata: { userId: input.userId },
-      });
-      stripeCustomerId = customer.id;
-      metering.linkStripeCustomer(input.userId, stripeCustomerId);
+  const confirmPlanChange = async (input: ConfirmPlanChangeInput): Promise<PlanChangeResponse> => {
+    if (!planShop) {
+      throw new BillingError(
+        "STRIPE_NOT_CONFIGURED",
+        "Live Stripe billing is not configured on this server.",
+        503,
+      );
     }
-
-    const sessionParams: Stripe.Checkout.SessionCreateParams = {
-      mode: input.kind === "subscription" ? "subscription" : "payment",
-      customer: stripeCustomerId,
-      client_reference_id: input.userId,
-      line_items: [{ price: priceId, quantity: 1 }],
-      success_url: input.successUrl,
-      cancel_url: input.cancelUrl,
-      metadata: {
-        userId: input.userId,
-        kind: input.kind,
-        targetId: input.targetId,
-      },
-      ...(input.kind === "subscription"
-        ? {
-            subscription_data: {
-              metadata: {
-                userId: input.userId,
-                tier: input.targetId,
-              },
-            },
-          }
-        : {}),
-    };
-
-    const session = await stripeClient.checkout.sessions.create(sessionParams);
-    if (!session.url) {
-      throw new BillingError("STRIPE_NOT_CONFIGURED", "Stripe did not return a checkout URL.", 502);
-    }
-    return {
-      mode: "stripe_redirect",
-      url: session.url,
-    };
+    return planShop.confirmPlanChange(input);
   };
 
   const createBillingPortalSession = async (
@@ -1521,6 +1503,7 @@ export function createBillingService(
       [verifiedEvent.id],
     );
     if (alreadyProcessed) {
+      await stopPendingCollections(verifiedEvent.id);
       return {
         received: true,
         duplicate: true,
@@ -1538,8 +1521,9 @@ export function createBillingService(
             fetchImpl: config.fetchImpl ?? fetch,
           })
         : verifiedEvent;
+    const matched = await matchPayment(event);
 
-    return db.transaction(() => {
+    const result = db.transaction((): StripeWebhookResult => {
       const existing = db.get<{ readonly event_id: string }>(
         `SELECT event_id FROM stripe_events WHERE event_id = ?`,
         [event.id],
@@ -1561,7 +1545,7 @@ export function createBillingService(
         clock(),
       ]);
 
-      const outcome = dispatchStripeWebhookEvent(event, dispatchCtx);
+      const outcome = dispatchStripeWebhookEvent(event, dispatchCtx, matched);
 
       return {
         received: true,
@@ -1570,14 +1554,18 @@ export function createBillingService(
         eventType: event.type,
         handled: outcome.handled,
         userId: outcome.userId,
+        ownerNotes: outcome.ownerNotes,
       };
     });
+    const ownerNotes = [...(result.ownerNotes ?? []), ...(await stopPendingCollections(event.id))];
+    return { ...result, ownerNotes: ownerNotes.length > 0 ? ownerNotes : undefined };
   };
 
   return {
     ...metering,
     isStripeLiveConfigured: () => liveConfigured,
     createCheckoutSession,
+    confirmPlanChange,
     createBillingPortalSession,
     handleStripeWebhook,
   };

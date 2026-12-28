@@ -179,6 +179,18 @@ export function isRealFreeTierAccount(
   return tier === "free";
 }
 
+export function usesExtraCredit(
+  snapshot: Pick<PlatformSnapshot, "auth" | "billing" | "selectedLane">,
+): boolean {
+  const summary = snapshot.billing?.summary ?? snapshot.auth.billing;
+  return (
+    isRealFreeTierAccount(snapshot) &&
+    summary?.paidAiActive === true &&
+    snapshot.selectedLane !== "free_starter" &&
+    !isPuterPresetId(snapshot.selectedLane)
+  );
+}
+
 export function isFreePlatformStarterEnabled(
   snapshot: Pick<PlatformSnapshot, "auth" | "billing" | "health">,
 ): boolean {
@@ -210,7 +222,7 @@ export function isHybridFreeModeAvailable(
 export function resolveActiveFreeWorkspaceMode(
   snapshot: Pick<PlatformSnapshot, "auth" | "billing" | "health" | "puter" | "byok" | "selectedLane">,
 ): FreeWorkspaceMode | undefined {
-  if (!isRealFreeTierAccount(snapshot)) return undefined;
+  if (!isRealFreeTierAccount(snapshot) || usesExtraCredit(snapshot)) return undefined;
   if (isPuterPresetId(snapshot.selectedLane)) return "puter";
   if (snapshot.selectedLane === "free_starter") return "starter";
   if (snapshot.puter.signedIn && snapshot.byok.preferredProvider !== "openrouter") {
@@ -224,7 +236,7 @@ export function resolveActiveFreeWorkspaceMode(
 export function isUsingFreeStarterLane(
   snapshot: Pick<PlatformSnapshot, "auth" | "billing" | "health" | "puter" | "byok" | "selectedLane">,
 ): boolean {
-  if (!isRealFreeTierAccount(snapshot)) return false;
+  if (!isRealFreeTierAccount(snapshot) || usesExtraCredit(snapshot)) return false;
   if (snapshot.selectedLane === "free_starter") return true;
   if (isPuterPresetId(snapshot.selectedLane)) return false;
   if (snapshot.puter.signedIn && snapshot.byok.preferredProvider !== "openrouter") return false;
@@ -235,10 +247,10 @@ export function isUsingFreeStarterLane(
 export function shouldShowFreeAiContinueCard(
   snapshot: Pick<
     PlatformSnapshot,
-    "auth" | "billing" | "health" | "puter" | "byok" | "starterNotice"
+    "auth" | "billing" | "health" | "puter" | "byok" | "starterNotice" | "selectedLane"
   >,
 ): boolean {
-  if (!isRealFreeTierAccount(snapshot)) return false;
+  if (!isRealFreeTierAccount(snapshot) || usesExtraCredit(snapshot)) return false;
   if (snapshot.puter.signedIn || hasOpenRouterKey(snapshot)) return false;
   if (snapshot.starterNotice !== null) return true;
   if (!isHybridFreeModeAvailable(snapshot)) return false;

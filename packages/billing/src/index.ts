@@ -64,6 +64,8 @@ export {
   type OpenRouterWirePriceCeiling,
   type StripeFundingBasis,
 } from "./eliza-metering-contract.ts";
+export { RENEWAL_GRACE_MS, type PlanRecord } from "./plans.ts";
+export { type ConfirmPlanChangeInput, type PlanShopClient } from "./plan-shop.ts";
 export {
   createCreditMeteringEngine,
   hasConfirmedPaidEntitlement,

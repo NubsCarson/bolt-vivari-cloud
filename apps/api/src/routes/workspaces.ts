@@ -1,5 +1,6 @@
 import {
   TIER_DEFINITIONS,
+  hasPaidAi,
   type ChatFileAction,
   type ChatShellAction,
   type CreateCheckpointResponse,
@@ -315,7 +316,7 @@ async function requirePaidEntitlementForWorkspaceWrite(
       402,
     );
   }
-  if (summary?.paidEntitlementActive === true) {
+  if (hasPaidAi(summary)) {
     return null;
   }
   if (canWriteFreeWorkspace?.(session.user.id)) {
