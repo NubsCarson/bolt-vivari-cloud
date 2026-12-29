@@ -852,6 +852,33 @@ function resolveOpenModalPatch(
   return { openModal: modal, billingTab, importTab, publishTab };
 }
 
+function showPickedElement(
+  controller: VivariStudioController,
+  setState: (patch: Partial<PlatformSnapshot>) => void,
+): (() => void) | null {
+  return controller.onElementSelected?.((element) => {
+    setState({
+      selectedElement: element,
+      inspectorEnabled: false,
+      announcement: `Selected <${element.tagName}> element.`,
+    });
+  }) ?? null;
+}
+
+async function bootOrSayWhy(
+  controller: VivariStudioController,
+  drop: () => void,
+  setState: (patch: Partial<PlatformSnapshot>) => void,
+): Promise<void> {
+  try {
+    await controller.boot();
+  } catch (cause) {
+    drop();
+    setState({ runtimeStatus: "error" });
+    throw new Error("The live preview could not start. Reload the page to try again.", { cause });
+  }
+}
+
 export function createPlatformStore(
   api: PlatformApiClient = createPlatformApiClient(),
   options?: {
@@ -889,6 +916,17 @@ export function createPlatformStore(
       },
     );
 
+  const dropStudioController = () => {
+    detachIframeFromController?.();
+    detachIframeFromController = null;
+    studioElementUnsubscribe?.();
+    studioElementUnsubscribe = null;
+    studioUnsubscribe?.();
+    studioUnsubscribe = null;
+    studioController?.dispose();
+    studioController = null;
+  };
+
   const ensureStudioController = async (): Promise<VivariStudioController> => {
     if (studioController) return studioController;
     setState({ runtimeStatus: "booting" });
@@ -897,16 +935,9 @@ export function createPlatformStore(
       : (await loadVivariStudioModule()).createVivariStudioController();
     studioController = next;
     studioUnsubscribe = next.subscribe(() => syncFromController(next));
-    studioElementUnsubscribe =
-      next.onElementSelected?.((element) => {
-        setState({
-          selectedElement: element,
-          inspectorEnabled: false,
-          announcement: `Selected <${element.tagName}> element.`,
-        });
-      }) ?? null;
+    studioElementUnsubscribe = showPickedElement(next, setState);
     if (attachedIframe) detachIframeFromController = next.attachVisiblePreviewIframe(attachedIframe);
-    await next.boot();
+    await bootOrSayWhy(next, dropStudioController, setState);
     next.syncPreviewTheme(state.resolvedTheme);
     syncFromController(next);
     return next;
@@ -1017,14 +1048,7 @@ export function createPlatformStore(
     logout: async () => {
       setState({ busyAuth: true });
       await api.logout().catch(() => undefined);
-      detachIframeFromController?.();
-      detachIframeFromController = null;
-      studioElementUnsubscribe?.();
-      studioElementUnsubscribe = null;
-      studioUnsubscribe?.();
-      studioUnsubscribe = null;
-      studioController?.dispose();
-      studioController = null;
+      dropStudioController();
       clearedTerminalCount = 0;
       pushBrowserPath("/");
       setState({

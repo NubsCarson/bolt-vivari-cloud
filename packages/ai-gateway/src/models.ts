@@ -872,7 +872,15 @@ const BUILD_ACTION_PATTERN =
   /\b(build|create|generate|scaffold|make|code|develop|design|implement|ship|launch|add|update|fix|refactor|prototype)\b/i;
 
 const BUILD_TARGET_PATTERN =
-  /\b(app|application|dashboard|tracker|portal|cockpit|tool|website|site|page|form|planner|checklist|hub|kanban|crm|calendar|invoice|widget|ui|component|editor|timer|board|calculator|game|clone|studio)\b/i;
+  /\b(app|application|dashboard|tracker|portal|cockpit|tool|website|site|page|form|planner|checklist|hub|kanban|crm|calendar|invoice|widget|ui|component|editor|timer|board|calculator|game|clone|studio|store|shop|blog|quiz|portfolio|generator|converter|gallery|todo|to-do)\b/i;
+
+const WANTED_APP_PATTERN = new RegExp(
+  String.raw`\b(?:want|need)\s+an?\s+(?:[\w-]+\s+){0,2}${BUILD_TARGET_PATTERN.source}`,
+  "i",
+);
+
+const REMARK_PATTERN =
+  /\?\s*$|^\s*(?:what|which|who|when|where|why|how|do|does|did|is|are|can|could|should|would|will)\b|\b(?:i|you|your|this|that|is|are|was|were|not|cannot|\w+n['’]t)\b/i;
 
 const CASUAL_QUESTION_PATTERN =
   /^\s*(hi|hello|hey|thanks|thank you|what can you|how does|explain|help me understand|tell me about|why is)\b/i;
@@ -912,7 +920,7 @@ export function detectBuildIntent(
   const hasAction = BUILD_ACTION_PATTERN.test(prompt);
   const hasTarget = BUILD_TARGET_PATTERN.test(prompt);
 
-  if ((hasAction && hasTarget) || (hasAction && prompt.length > 60)) {
+  if ((hasAction && hasTarget) || (hasAction && prompt.length > 60) || WANTED_APP_PATTERN.test(prompt)) {
     return {
       mode: "build_app",
       reason: "User requested building or modifying an interactive application.",
@@ -928,7 +936,7 @@ export function detectBuildIntent(
     };
   }
 
-  if (hasTarget && prompt.length > 35) {
+  if (hasTarget && (prompt.length > 35 || !REMARK_PATTERN.test(prompt))) {
     return {
       mode: "build_app",
       reason: "Prompt describes an application concept suitable for Studio.",

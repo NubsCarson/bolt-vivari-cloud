@@ -92,6 +92,34 @@ describe("@repo/ai-gateway", () => {
     ).toBe("build_app");
   });
 
+  test("a short app idea builds an app, a short question or remark stays a chat", () => {
+    const modeOf = (content: string) => detectBuildIntent([{ role: "user", content }]).mode;
+    for (const idea of [
+      "A tip calculator",
+      "todo app",
+      "Landing page for my bakery",
+      "a snake game",
+      "Online shop for candles",
+      "I need a simple booking calendar",
+      "I want a quiz",
+    ]) {
+      expect([idea, modeOf(idea)]).toEqual([idea, "build_app"]);
+    }
+    for (const talk of [
+      "Hi",
+      "What does the Pro plan cost?",
+      "Which calendar is best?",
+      "I love this app",
+      "my page is broken",
+      "The website doesn't load",
+      "I need a refund for the app",
+      "thanks for the page",
+      "tell me a joke",
+    ]) {
+      expect([talk, modeOf(talk)]).toEqual([talk, "chat"]);
+    }
+  });
+
   test("parses structured XML actions cleanly across arbitrary chunk boundaries", () => {
     const parser = createStructuredActionParser();
     const raw = [

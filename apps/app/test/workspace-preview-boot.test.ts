@@ -262,4 +262,29 @@ describe("Saved workspace preview auto-boot", () => {
       "https://preview.vibecel.dev/preview/5173/",
     );
   });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("says so in plain words when the preview engine cannot start, and starts a fresh one next time", async () => {
+    const workspace = makeWorkspace("ws-engine", "Saved app");
+    let started = 0;
+    const store = createPlatformStore(makeSavedWorkspaceApi(workspace, { "package.json": "{}" }), {
+      autoHydrate: false,
+      controllerFactory: () => {
+        started += 1;
+        const controller = createTestStudioController();
+        return started === 1
+          ? { ...controller, boot: () => Promise.reject(new Error("kernel worker boot failed: module load error")) }
+          : controller;
+      },
+    });
+
+    await store.openWorkspace(workspace.id).catch(() => undefined);
+    expect(store.getSnapshot().runtimeStatus).toBe("error");
+    expect(store.getSnapshot().urgentAlert ?? "").not.toContain("kernel worker");
+
+    await store.openWorkspace(workspace.id);
+    expect(started).toBe(2);
+    expect(store.getSnapshot().runtimeStatus).toBe("ready");
+    expect(store.getSnapshot().files["package.json"]).toBe("{}");
+  });
 });

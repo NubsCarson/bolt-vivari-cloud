@@ -518,6 +518,18 @@ function StudioPreviewStage({
               isDragging ? "pointer-events-none select-none" : ""
             }`}
           />
+        ) : snapshot.runtimeStatus === "error" ? (
+          <div className="flex flex-col items-center justify-center gap-3 p-8 text-center">
+            <div className="flex flex-col gap-1">
+              <p className="text-sm font-medium text-foreground">The live preview could not start</p>
+              <p className="max-w-xs text-xs text-muted-foreground">
+                Reload the page. If it happens again, update your browser.
+              </p>
+            </div>
+            <Button type="button" variant="outline" size="sm" onClick={() => window.location.reload()}>
+              Reload page
+            </Button>
+          </div>
         ) : (
           <div className="flex flex-col items-center justify-center gap-3 p-8 text-center">
             <Spinner size="md" aria-hidden />
