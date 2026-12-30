@@ -29,7 +29,7 @@ import {
   streamPuterStudioTurn,
 } from "../lib/puter-ai.ts";
 import { buildLocalFileTree, type VivariStudioController } from "../vivari/bridge.ts";
-import { clearOpenProject, startAppPreview } from "./parity-actions.ts";
+import { beginProjectWork, clearOpenProject, startAppPreview } from "./parity-actions.ts";
 import { formatRecentTerminalTail } from "./studio-errors.ts";
 import {
   DEFAULT_REPAIR,
@@ -352,9 +352,11 @@ async function consumeChatEvents(
   let creditsCharged = 0;
   let receivedSnapshotEvent = false;
   let install: InstallResult | null = null;
+  let studioOpened = kernel.getState().route.kind === "studio";
   const lockedSet = new Set(lockedFiles);
 
   for await (const event of events) {
+    if (abortSignal.aborted) break;
     if (event.type === "token") {
       draftText += event.delta;
       kernel.setState({
@@ -364,7 +366,8 @@ async function consumeChatEvents(
       kernel.setState({ announcement: event.message });
     } else if (event.type === "intent_upgrade" && event.mode === "build_app") {
       if (chatIntent === "discuss") continue;
-      if (kernel.getState().route.kind !== "studio") {
+      if (!studioOpened) {
+        studioOpened = true;
         openStudioForBuild(kernel, workspaceId);
         await kernel.ensureStudioController();
       }
@@ -374,7 +377,8 @@ async function consumeChatEvents(
         kernel.setState({ announcement: `Skipped locked file: ${event.path}` });
         continue;
       }
-      if (kernel.getState().route.kind !== "studio") {
+      if (!studioOpened) {
+        studioOpened = true;
         openStudioForBuild(kernel, workspaceId);
       }
       const op: ChatFileAction = { op: event.op, path: event.path, content: event.content };
@@ -471,6 +475,7 @@ async function runAutoRepair(
     announcement: `Auto-repair attempt ${attempt} of 3 started.`,
   });
 
+  const work = beginProjectWork(kernel);
   try {
     const controller = await kernel.ensureStudioController();
     controller.setRepairAttempt(attempt);
@@ -496,9 +501,10 @@ async function runAutoRepair(
             previewUrl: kernel.getState().activePreviewUrl ?? undefined,
             preferByokProvider: kernel.getState().byok.preferredProvider ?? undefined,
             ...(route.kind === "server_starter" ? { freeStarter: true } : {}),
-          });
+          }, work.signal);
 
     for await (const event of eventStream) {
+      if (work.signal.aborted) return;
       if (event.type === "repair_plan") {
         diagnosis = event.diagnosis;
         kernel.setState({
@@ -519,8 +525,9 @@ async function runAutoRepair(
 
     if (route.kind === "server_starter") void refreshStarterQuotaSilently(api, kernel);
     const nextSnapshot = await controller.exportSnapshot();
-    await startAppPreview(controller, nextSnapshot.files);
+    await startAppPreview(controller, nextSnapshot.files, { signal: work.signal });
     const check = await controller.checkPreview();
+    if (work.signal.aborted) return;
     if (check.passed) {
       controller.setRepairAttempt(0);
       kernel.setState({
@@ -551,6 +558,7 @@ async function runAutoRepair(
       });
     }
   } catch (err) {
+    if (work.signal.aborted) return;
     kernel.setState({
       viewState: "STUDIO_ERROR_MANUAL",
       autoRepair: {
@@ -584,8 +592,9 @@ async function startAndCheckApp(
     return;
   }
   await startAppPreview(controller, kernel.getState().files, { installed: install?.exitCode === 0, signal });
+  if (signal.aborted || kernel.getState().route.kind !== "studio") return;
   const check = await controller.checkPreview();
-  if (!check.passed && check.errors.length > 0) {
+  if (!signal.aborted && !check.passed && check.errors.length > 0) {
     void runAutoRepair(api, kernel, check.errors.join("\n"), 1, puterSdk);
   }
 }
@@ -612,6 +621,7 @@ async function runPromptTurn(
     return;
   }
 
+  let work: AbortSignal | null = null;
   try {
     if (!kernel.getState().auth.authenticated) {
       if (kernel.getState().health?.allowDemoMode === false) {
@@ -683,7 +693,8 @@ async function runPromptTurn(
       createdAt: Date.now(),
     };
 
-    const abort = new AbortController();
+    const abort = beginProjectWork(kernel);
+    work = abort.signal;
     setAbort(abort);
     const usedLane: ModelLane | null =
       route.kind === "puter"
@@ -765,6 +776,8 @@ async function runPromptTurn(
       abort.signal,
       kernel,
     );
+
+    if (abort.signal.aborted) return;
 
     const hasAnswer =
       outcome.draftText.trim().length > 0 || outcome.fileOps.length > 0 || outcome.shellOps.length > 0;
@@ -849,7 +862,7 @@ async function runPromptTurn(
       await startAndCheckApp(api, kernel, controller, outcome.install, abort.signal, puterSdk);
     }
   } catch (err) {
-    handleTurnError(err, kernel, prompt, forceStudio);
+    if (!work?.aborted) handleTurnError(err, kernel, prompt, forceStudio);
   } finally {
     setAbort(null);
   }
@@ -1000,7 +1013,13 @@ export function createChatAndRepairActions(
   const stopStreaming = () => {
     activeAbort?.abort();
     activeAbort = null;
-    kernel.setState({ busyChat: false, streamingDraft: null, announcement: "Generation stopped." });
+    const { route, viewState } = kernel.getState();
+    kernel.setState({
+      busyChat: false,
+      streamingDraft: null,
+      viewState: route.kind === "studio" ? "STUDIO_READY" : viewState,
+      announcement: "Generation stopped.",
+    });
   };
 
   const reportPreviewCrash = (message: string) => {

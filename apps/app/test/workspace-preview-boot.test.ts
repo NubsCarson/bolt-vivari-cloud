@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Workspace } from "@repo/contracts";
 import { createPlatformApiClient, type PlatformApiClient } from "../src/api/client.ts";
 import { createPlatformStore } from "../src/state/platform-store.ts";
@@ -450,5 +450,50 @@ describe("Saved workspace preview auto-boot", () => {
     expect(shellCalls.map((call) => call.command)).toEqual(["npm install", "npm run dev", "npm install", "npm run dev"]);
     await store.openWorkspace("ws-empty");
     expect(store.getSnapshot().files).toEqual({});
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("stops the build and the repair of a project when another project opens", async () => {
+    const first = makeWorkspace("ws-a", "A");
+    const { controller } = createColdPreviewTestController();
+    const gate = Promise.withResolvers<undefined>();
+    const repairGate = Promise.withResolvers<undefined>();
+    const now = Date.now();
+    const store = createPlatformStore({
+      ...makeSavedWorkspaceApi(first, {}),
+      getHealth: () => Promise.resolve({ ok: true, demoMode: false, allowDemoMode: false }),
+      getAuthMe: () => Promise.resolve({
+        authenticated: true,
+        user: { id: "user-1", googleSub: "s", email: "a@example.test", name: "A", avatarUrl: null, isDemo: false, createdAt: now, updatedAt: now },
+        scopes: [], hasContextScopes: false, isDemo: false, billing: null,
+      }),
+      getWorkspace: (id) => Promise.resolve({ workspace: { ...first, id }, messages: [], latestSnapshot: null }),
+      getLatestSnapshot: (id) => Promise.resolve({ files: { "README.md": id } }),
+      streamChat: async function* () {
+        await gate.promise;
+        yield { type: "file_op", op: "write", path: "src/Late.tsx", content: "late" };
+        yield { type: "done", finishReason: "stop" };
+      },
+      streamRepair: async function* () {
+        await repairGate.promise;
+        yield { type: "file_op", op: "write", path: "src/Repair.tsx", content: "late" };
+        yield { type: "done", finishReason: "stop" };
+      },
+    }, { autoHydrate: false, controllerFactory: () => controller });
+    await store.hydrate();
+    await store.openWorkspace("ws-a");
+    const build = store.sendPrompt("change it", true);
+    const repair = store.triggerRepair("crash", 1);
+    await vi.waitFor(() => expect([store.getSnapshot().busyChat, store.getSnapshot().autoRepair.active]).toEqual([true, true]));
+    await store.openWorkspace("ws-b");
+    gate.resolve(undefined);
+    repairGate.resolve(undefined);
+    await Promise.all([build, repair]);
+
+    const after = store.getSnapshot();
+    expect(after.files).toEqual({ "README.md": "ws-b" });
+    expect((await controller.exportSnapshot()).files).toEqual({ "README.md": "ws-b" });
+    expect(after.messages).toEqual([]);
+    expect([after.busyChat, after.autoRepair.active, after.urgentAlert]).toEqual([false, false, null]);
   });
 });

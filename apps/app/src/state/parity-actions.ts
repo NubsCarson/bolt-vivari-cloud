@@ -253,13 +253,25 @@ function resolveDevServerCommand(files: Readonly<Record<string, string>>): strin
   return "npm run dev";
 }
 
+const runningWork = new WeakMap<StoreKernel, Set<AbortController>>();
+
+export function beginProjectWork(kernel: StoreKernel): AbortController {
+  const work = new AbortController();
+  runningWork.set(kernel, (runningWork.get(kernel) ?? new Set()).add(work));
+  return work;
+}
+
 export async function clearOpenProject(kernel: StoreKernel): Promise<void> {
+  runningWork.get(kernel)?.forEach((work) => work.abort());
+  runningWork.delete(kernel);
   const controller = kernel.getStudioController();
   if (controller) {
     controller.stopAllDevServers();
     await controller.mountFiles({}, { replace: true });
   }
   kernel.setState({
+    busyChat: false,
+    streamingDraft: null,
     files: {},
     fileTree: [],
     envVars: {},
