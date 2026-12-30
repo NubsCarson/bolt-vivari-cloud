@@ -127,6 +127,8 @@ export async function bootVivariRuntime(options: VivariAdapterOptions = {}): Pro
     async spawn(command: string, args: readonly string[] = [], spawnOptions: SpawnOptions = {}): Promise<VivariRuntimeProcess> {
       const cwd = spawnOptions.cwd ? resolve(spawnOptions.cwd) : workdir;
       const mergedEnv: Record<string, string> = {
+        npm_config_fetch_retry_mintimeout: "1000",
+        npm_config_fetch_retry_maxtimeout: "4000",
         ...spawnOptions.env,
         NODE_OPTIONS: mergeNodeOptions(spawnOptions.env?.NODE_OPTIONS, shimPath),
       };

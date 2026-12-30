@@ -13,6 +13,7 @@ interface RecordedShellCall {
 
 function createColdPreviewTestController(options?: {
   readonly initiallyRunningPreview?: boolean;
+  readonly installFails?: () => string | null;
 }): {
   readonly controller: VivariStudioController;
   readonly shellCalls: RecordedShellCall[];
@@ -77,11 +78,27 @@ function createColdPreviewTestController(options?: {
         ...(runOptions?.background !== undefined ? { background: runOptions.background } : {}),
       });
       const res = await base.runShell(command, runOptions);
+      const failure = command === "npm install" ? options?.installFails?.() : null;
+      if (failure) return { ...res, exitCode: 1, output: failure };
       if (command === "npm run dev" || command === "npm start" || command === "npm run preview") {
         previewUrl = "https://preview.vibecel.dev/preview/5173/";
         notify();
       }
       return res;
+    },
+    restartDevServer(command) {
+      return controller.runShell(command ?? "npm run dev");
+    },
+    checkPreview(checkOptions) {
+      if (previewUrl) return base.checkPreview(checkOptions);
+      return Promise.resolve({
+        passed: false,
+        visibleTextLength: 0,
+        matchedExpectedText: true,
+        errors: ["No preview server is listening yet."],
+        hasViteOverlay: false,
+        checkedAt: Date.now(),
+      });
     },
   };
 
@@ -286,5 +303,68 @@ describe("Saved workspace preview auto-boot", () => {
     expect(started).toBe(2);
     expect(store.getSnapshot().runtimeStatus).toBe("ready");
     expect(store.getSnapshot().files["package.json"]).toBe("{}");
+  });
+
+  const buildWithAi = async (installFails?: () => string | null) => {
+    const workspace = makeWorkspace("ws-ai", "a tip calculator");
+    const { controller, shellCalls } = createColdPreviewTestController({ installFails });
+    const repairs: string[] = [];
+    const now = Date.now();
+    const store = createPlatformStore({
+      ...makeSavedWorkspaceApi(workspace, { "README.md": "empty" }),
+      getHealth: () => Promise.resolve({ ok: true, demoMode: false, allowDemoMode: false }),
+      getAuthMe: () => Promise.resolve({
+        authenticated: true,
+        user: { id: "user-1", googleSub: "s", email: "a@example.test", name: "A", avatarUrl: null, isDemo: false, createdAt: now, updatedAt: now },
+        scopes: [], hasContextScopes: false, isDemo: false, billing: null,
+      }),
+      listWorkspaces: () => Promise.resolve([workspace]),
+      saveSnapshot: () => Promise.reject(new Error("unused")),
+      streamChat: async function* () {
+        await Promise.resolve();
+        yield { type: "file_op", op: "write", path: "package.json", content: JSON.stringify({ scripts: { dev: "vite" } }) };
+        yield { type: "shell_op", command: "npm install", cwd: "." };
+        yield { type: "done", finishReason: "stop" };
+      },
+      streamRepair: async function* (_id, body) {
+        await Promise.resolve();
+        repairs.push(body.errorTrace);
+        yield { type: "done", finishReason: "stop" };
+      },
+    }, { autoHydrate: false, controllerFactory: () => controller });
+    await store.hydrate();
+    await store.openWorkspace(workspace.id);
+    await store.sendPrompt("a tip calculator", true);
+    return { store, shellCalls, repairs, commands: () => shellCalls.map((call) => call.command) };
+  };
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("starts the app after a build that only installed its packages, without spending a repair", async () => {
+    const { store, commands, repairs } = await buildWithAi();
+    expect(commands()).toEqual(["npm install", "npm run dev"]);
+    expect(store.getSnapshot().activePreviewUrl).toBe("https://preview.vibecel.dev/preview/5173/");
+    expect(repairs).toEqual([]);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("asks to check the internet when the packages cannot download, and Restart server installs them again", async () => {
+    let offline = true;
+    const { store, commands, repairs } = await buildWithAi(() =>
+      offline ? "npm error request to https://registry.npmjs.org/vite failed: Failed to fetch" : null);
+    expect(repairs).toEqual([]);
+    expect(store.getSnapshot().autoRepair.manualError).toContain("Check your internet");
+
+    offline = false;
+    await store.restartDevServer();
+    expect(commands()).toEqual(["npm install", "npm install", "npm run dev"]);
+    expect(store.getSnapshot().autoRepair.manualError).toBeNull();
+    expect(store.getSnapshot().activePreviewUrl).toBe("https://preview.vibecel.dev/preview/5173/");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("still sends a wrong package version to the AI repair", async () => {
+    const { repairs } = await buildWithAi(() => "npm error code ETARGET no matching version for vite@99");
+    await Promise.resolve();
+    expect(repairs).toHaveLength(1);
   });
 });

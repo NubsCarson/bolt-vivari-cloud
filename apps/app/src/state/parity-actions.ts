@@ -253,6 +253,20 @@ function resolveDevServerCommand(files: Readonly<Record<string, string>>): strin
   return "npm run dev";
 }
 
+export async function startAppPreview(
+  controller: VivariStudioController,
+  files: Readonly<Record<string, string>>,
+  options?: { readonly installed?: boolean; readonly signal?: AbortSignal },
+): Promise<void> {
+  const command = resolveDevServerCommand(files);
+  if (!command || controller.getSnapshot().activePreviewUrl) return;
+  if (!options?.installed) {
+    const install = await controller.runShell("npm install", { cwd: ".", signal: options?.signal });
+    if (install.exitCode !== 0) return;
+  }
+  await controller.runShell(command, { cwd: ".", waitForServerReady: true, signal: options?.signal });
+}
+
 function createWorkspaceCrudActions(
   api: PlatformApiClient,
   kernel: StoreKernel,
@@ -646,8 +660,16 @@ function createImportExportActions(
       const controller = await kernel.ensureStudioController();
       const devCommand = resolveDevServerCommand(state.files);
       kernel.setState({ announcement: "Restarting dev server..." });
+      if (devCommand) await controller.runShell("npm install", { cwd: "." });
       await controller.restartDevServer(devCommand ?? undefined);
       controller.reloadVisiblePreview(kernel.getState().previewState?.port);
+      const { autoRepair } = kernel.getState();
+      if (autoRepair.manualError && (await controller.checkPreview()).passed) {
+        kernel.setState({
+          viewState: "STUDIO_READY",
+          autoRepair: { ...autoRepair, active: false, attempt: 0, manualError: null },
+        });
+      }
     } catch (err) {
       kernel.setState({
         urgentAlert: err instanceof Error ? err.message : "Could not restart dev server.",

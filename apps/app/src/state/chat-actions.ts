@@ -28,7 +28,8 @@ import {
   streamPuterRepairTurn,
   streamPuterStudioTurn,
 } from "../lib/puter-ai.ts";
-import { buildLocalFileTree } from "../vivari/bridge.ts";
+import { buildLocalFileTree, type VivariStudioController } from "../vivari/bridge.ts";
+import { startAppPreview } from "./parity-actions.ts";
 import { formatRecentTerminalTail } from "./studio-errors.ts";
 import {
   DEFAULT_REPAIR,
@@ -59,6 +60,11 @@ type TurnExecutionRoute =
   | { readonly kind: "server_byok" }
   | { readonly kind: "legacy_openrouter_modal" }
   | { readonly kind: "server_standard"; readonly lane?: ModelLane };
+
+const INSTALL_CMD = /\b(?:npm|pnpm|yarn|bun)\s+(?:install|i|ci|add)\b/i;
+const OFFLINE_INSTALL = /Failed to fetch|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET/i;
+
+type InstallResult = Awaited<ReturnType<VivariStudioController["runShell"]>>;
 
 function isDevServerCommand(command: string): boolean {
   return DEV_SERVER_CMD.test(command.trim());
@@ -326,6 +332,7 @@ async function consumeChatEvents(
   readonly usedModel: string | null;
   readonly creditsCharged: number;
   readonly receivedSnapshotEvent: boolean;
+  readonly install: InstallResult | null;
 }> {
   let draftText = "";
   const fileOps: ChatFileAction[] = [];
@@ -333,6 +340,7 @@ async function consumeChatEvents(
   let usedModel: string | null = null;
   let creditsCharged = 0;
   let receivedSnapshotEvent = false;
+  let install: InstallResult | null = null;
   const lockedSet = new Set(lockedFiles);
 
   for await (const event of events) {
@@ -375,11 +383,12 @@ async function consumeChatEvents(
       shellOps.push(shell);
       const controller = await kernel.ensureStudioController();
       const isDevServer = isDevServerCommand(event.command);
-      await controller.runShell(event.command, {
+      const result = await controller.runShell(event.command, {
         cwd: event.cwd,
         waitForServerReady: isDevServer,
         signal: abortSignal,
       });
+      if (INSTALL_CMD.test(event.command)) install = result;
       kernel.setState({
         streamingDraft: { text: draftText, fileOps: [...fileOps], shellOps: [...shellOps], modelId: usedModel, lane: usedLane },
       });
@@ -411,7 +420,7 @@ async function consumeChatEvents(
     }
   }
 
-  return { draftText, fileOps, shellOps, usedModel, creditsCharged, receivedSnapshotEvent };
+  return { draftText, fileOps, shellOps, usedModel, creditsCharged, receivedSnapshotEvent, install };
 }
 
 async function runAutoRepair(
@@ -498,6 +507,7 @@ async function runAutoRepair(
     }
 
     const nextSnapshot = await controller.exportSnapshot();
+    await startAppPreview(controller, nextSnapshot.files);
     const check = await controller.checkPreview();
     if (check.passed) {
       controller.setRepairAttempt(0);
@@ -539,6 +549,32 @@ async function runAutoRepair(
         manualError: err instanceof Error ? err.message : errorTrace,
       },
     });
+  }
+}
+
+async function startAndCheckApp(
+  api: PlatformApiClient,
+  kernel: StoreKernel,
+  controller: VivariStudioController,
+  install: InstallResult | null,
+  signal: AbortSignal,
+  puterSdk: PuterSdkClient | undefined,
+): Promise<void> {
+  if (install && install.exitCode !== 0 && OFFLINE_INSTALL.test(install.output)) {
+    kernel.setState({
+      viewState: "STUDIO_ERROR_MANUAL",
+      autoRepair: {
+        ...kernel.getState().autoRepair,
+        active: false,
+        manualError: "Could not download the packages for this app. Check your internet, then press Restart server in the Console.",
+      },
+    });
+    return;
+  }
+  await startAppPreview(controller, kernel.getState().files, { installed: install?.exitCode === 0, signal });
+  const check = await controller.checkPreview();
+  if (!check.passed && check.errors.length > 0) {
+    void runAutoRepair(api, kernel, check.errors.join("\n"), 1, puterSdk);
   }
 }
 
@@ -798,10 +834,7 @@ async function runPromptTurn(
           })
           .catch(() => undefined);
       }
-      const check = await controller.checkPreview();
-      if (!check.passed && check.errors.length > 0) {
-        void runAutoRepair(api, kernel, check.errors.join("\n"), 1, puterSdk);
-      }
+      await startAndCheckApp(api, kernel, controller, outcome.install, abort.signal, puterSdk);
     }
   } catch (err) {
     handleTurnError(err, kernel, prompt, forceStudio);
