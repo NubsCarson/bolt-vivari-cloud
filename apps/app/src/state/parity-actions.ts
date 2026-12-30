@@ -253,6 +253,23 @@ function resolveDevServerCommand(files: Readonly<Record<string, string>>): strin
   return "npm run dev";
 }
 
+export async function clearOpenProject(kernel: StoreKernel): Promise<void> {
+  const controller = kernel.getStudioController();
+  if (controller) {
+    controller.stopAllDevServers();
+    await controller.mountFiles({}, { replace: true });
+  }
+  kernel.setState({
+    files: {},
+    fileTree: [],
+    envVars: {},
+    selectedFilePath: null,
+    lockedFiles: [],
+    contextFiles: [],
+    autoRepair: DEFAULT_REPAIR,
+  });
+}
+
 export async function startAppPreview(
   controller: VivariStudioController,
   files: Readonly<Record<string, string>>,
@@ -579,6 +596,7 @@ function createImportExportActions(
         ...(freeMode ? { freeMode } : {}),
         ...(freeMode === "starter" ? { freeStarter: true } : {}),
       });
+      await clearOpenProject(kernel);
       const latestState = kernel.getState();
       kernel.setState({
         workspaces: sortWorkspaces([
@@ -846,7 +864,9 @@ export function createWorkspaceParityActions(
     workspaceId: string,
     initialTab?: StudioTab,
   ): Promise<void> => {
+    const isOtherProject = kernel.getState().activeWorkspace?.id !== workspaceId;
     kernel.transitionToStudio(workspaceId, "STUDIO_BOOTING");
+    if (isOtherProject) await clearOpenProject(kernel);
     kernel.setState({
       autoRepair: DEFAULT_REPAIR,
       snapshotHistory: DEFAULT_SNAPSHOT_HISTORY,

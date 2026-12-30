@@ -320,7 +320,7 @@ describe("Hybrid Free AI: Free Platform Starter, Puter message sync, and statele
             max_price: { prompt: 0, completion: 0, request: 0, image: 0 },
           },
         });
-        expect(Number(call.body.max_tokens)).toBeLessThanOrEqual(4_096);
+        expect(Number(call.body.max_tokens)).toBeLessThanOrEqual(8_192);
         expect(call.body).not.toHaveProperty("models");
       }
 

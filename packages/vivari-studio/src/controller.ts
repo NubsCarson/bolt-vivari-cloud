@@ -366,8 +366,11 @@ function stopAllDevServersInCore(core: ControllerCoreState): number {
   if (stopped > 0) {
     emitSnapshot(core, {
       activeProcesses: buildActiveProcesses(core),
+      previews: [],
+      lastCheckResult: null,
       ...(clearedRunning ? { runningCommand: null } : {}),
     });
+    core.previewReadyOrigin = null;
   }
   return stopped;
 }

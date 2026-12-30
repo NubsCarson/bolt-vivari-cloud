@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { Workspace } from "@repo/contracts";
 import { createPlatformApiClient, type PlatformApiClient } from "../src/api/client.ts";
 import { createPlatformStore } from "../src/state/platform-store.ts";
@@ -86,6 +86,12 @@ function createColdPreviewTestController(options?: {
       }
       return res;
     },
+    stopAllDevServers() {
+      if (!previewUrl) return 0;
+      previewUrl = null;
+      notify();
+      return 1;
+    },
     restartDevServer(command) {
       return controller.runShell(command ?? "npm run dev");
     },
@@ -153,6 +159,11 @@ function makeSavedWorkspaceApi(
 }
 
 describe("Saved workspace preview auto-boot", () => {
+  afterEach(() => {
+    window.sessionStorage.clear();
+    window.history.replaceState({}, "", "/");
+  });
+
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("runs npm install and launches npm run dev in background when opening a saved workspace with package.json and no active preview", async () => {
     const workspace = makeWorkspace("ws-saved-1", "Saved Invoice Tracker");
@@ -366,5 +377,71 @@ describe("Saved workspace preview auto-boot", () => {
     const { repairs } = await buildWithAi(() => "npm error code ETARGET no matching version for vite@99");
     await Promise.resolve();
     expect(repairs).toHaveLength(1);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("gives each new project its own files, app and saved place", async () => {
+    const { controller, shellCalls } = createColdPreviewTestController();
+    const now = Date.now();
+    const saved: { readonly id: string; readonly files: Readonly<Record<string, string>> }[] = [];
+    let created = 0;
+    const store = createPlatformStore({
+      ...makeSavedWorkspaceApi(makeWorkspace("unused", "unused"), {}),
+      getHealth: () => Promise.resolve({ ok: true, demoMode: false, allowDemoMode: false }),
+      getAuthMe: () => Promise.resolve({
+        authenticated: true,
+        user: { id: "user-1", googleSub: "s", email: "a@example.test", name: "A", avatarUrl: null, isDemo: false, createdAt: now, updatedAt: now },
+        scopes: [], hasContextScopes: false, isDemo: false, billing: null,
+      }),
+      listWorkspaces: () => Promise.resolve([]),
+      createWorkspace: (input) => {
+        created += 1;
+        return Promise.resolve({ ...makeWorkspace(`ws-${String(created)}`, input.title ?? ""), mode: "chat" as const });
+      },
+      saveSnapshot: (id, payload) => {
+        saved.push({ id, files: payload.files });
+        return Promise.reject(new Error("unused"));
+      },
+      streamChat: async function* (_id, body) {
+        await Promise.resolve();
+        yield { type: "intent_upgrade", mode: "build_app", reason: "build" };
+        yield { type: "file_op", op: "write", path: "package.json", content: JSON.stringify({ scripts: { dev: "vite" } }) };
+        yield { type: "file_op", op: "write", path: body.prompt.includes("tip") ? "src/Tip.tsx" : "src/Dice.tsx", content: body.prompt };
+        yield { type: "shell_op", command: "npm install", cwd: "." };
+        yield { type: "done", finishReason: "stop" };
+      },
+    }, { autoHydrate: false, controllerFactory: () => controller });
+    await store.hydrate();
+
+    await store.sendPrompt("a tip calculator");
+    await controller.setEnvVars({ SECRET: "first project" });
+    store.returnHome();
+    await store.sendPrompt("a dice roller");
+
+    expect(created).toBe(2);
+    expect(store.getSnapshot().activeWorkspace?.id).toBe("ws-2");
+    expect(Object.keys(store.getSnapshot().files).sort()).toEqual(["package.json", "src/Dice.tsx"]);
+    expect(saved.map((item) => [item.id, Object.keys(item.files).sort()])).toEqual([
+      ["ws-1", ["package.json", "src/Tip.tsx"]],
+      ["ws-2", ["package.json", "src/Dice.tsx"]],
+    ]);
+    expect(shellCalls.map((call) => call.command)).toEqual(["npm install", "npm run dev", "npm install", "npm run dev"]);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("installs and starts the other project when switching away from a running one", async () => {
+    const first = makeWorkspace("ws-a", "A");
+    const { controller, shellCalls } = createColdPreviewTestController();
+    const files = { "package.json": JSON.stringify({ scripts: { dev: "vite" } }) };
+    const store = createPlatformStore({
+      ...makeSavedWorkspaceApi(first, files),
+      getWorkspace: (id) => Promise.resolve({ workspace: { ...first, id }, messages: [], latestSnapshot: null }),
+      getLatestSnapshot: (id) => Promise.resolve(id === "ws-empty" ? null : { files }),
+    }, { autoHydrate: false, controllerFactory: () => controller });
+    await store.openWorkspace("ws-a");
+    await store.openWorkspace("ws-b");
+    expect(shellCalls.map((call) => call.command)).toEqual(["npm install", "npm run dev", "npm install", "npm run dev"]);
+    await store.openWorkspace("ws-empty");
+    expect(store.getSnapshot().files).toEqual({});
   });
 });

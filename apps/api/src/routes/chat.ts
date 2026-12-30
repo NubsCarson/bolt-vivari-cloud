@@ -57,8 +57,8 @@ import {
 import { z } from "zod";
 
 export const MAX_AUTO_REPAIR_ATTEMPTS = 3;
-export const FREE_STREAM_TIMEOUT_MS = 45_000;
-export const FREE_STARTER_MAX_OUTPUT_TOKENS = 4_096;
+export const FREE_STREAM_TIMEOUT_MS = 150_000;
+export const FREE_STARTER_MAX_OUTPUT_TOKENS = 8_192;
 export const DEFAULT_FREE_STARTER_TURNS_PER_USER = 3;
 export const DEFAULT_FREE_STARTER_DAILY_CAP = 800;
 export const FREE_DAILY_TURN_CAP_PER_USER = 20;

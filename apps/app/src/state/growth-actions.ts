@@ -14,6 +14,7 @@ import type {
 } from "@repo/contracts";
 import type { PlatformApiClient } from "../api/client.ts";
 import { buildLocalFileTree } from "../vivari/bridge.ts";
+import { clearOpenProject } from "./parity-actions.ts";
 import type { StoreKernel } from "./types.ts";
 
 async function applyInjectedFileOps(
@@ -67,6 +68,7 @@ async function ensureWorkspaceForGoal(
     mode: "studio",
     seedPrompt: goalText,
   });
+  await clearOpenProject(kernel);
   kernel.setState({
     workspaces: [workspace, ...current.workspaces.filter((w) => w.id !== workspace.id)],
     activeWorkspace: workspace,

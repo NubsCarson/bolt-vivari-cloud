@@ -29,7 +29,7 @@ import {
   streamPuterStudioTurn,
 } from "../lib/puter-ai.ts";
 import { buildLocalFileTree, type VivariStudioController } from "../vivari/bridge.ts";
-import { startAppPreview } from "./parity-actions.ts";
+import { clearOpenProject, startAppPreview } from "./parity-actions.ts";
 import { formatRecentTerminalTail } from "./studio-errors.ts";
 import {
   DEFAULT_REPAIR,
@@ -218,6 +218,7 @@ async function ensureWorkspaceForPrompt(
     ...(freeMode ? { freeMode } : {}),
     ...(freeMode === "starter" ? { freeStarter: true } : {}),
   });
+  await clearOpenProject(kernel);
   kernel.setState({
     workspaces: [workspace, ...workspaces.filter((w) => w.id !== workspace.id)],
     activeWorkspace: workspace,
@@ -229,6 +230,16 @@ async function ensureWorkspaceForPrompt(
     await kernel.ensureStudioController();
   }
   return workspace;
+}
+
+function openStudioForBuild(kernel: StoreKernel, workspaceId: string): void {
+  const asStudio = (item: Workspace): Workspace => (item.id === workspaceId ? { ...item, mode: "studio" } : item);
+  const { activeWorkspace, workspaces } = kernel.getState();
+  kernel.setState({
+    activeWorkspace: activeWorkspace ? asStudio(activeWorkspace) : null,
+    workspaces: workspaces.map(asStudio),
+  });
+  kernel.transitionToStudio(workspaceId, "STUDIO_BUILDING");
 }
 
 async function refreshStarterQuotaSilently(api: PlatformApiClient, kernel: StoreKernel): Promise<void> {
@@ -354,7 +365,7 @@ async function consumeChatEvents(
     } else if (event.type === "intent_upgrade" && event.mode === "build_app") {
       if (chatIntent === "discuss") continue;
       if (kernel.getState().route.kind !== "studio") {
-        kernel.transitionToStudio(workspaceId, "STUDIO_BUILDING");
+        openStudioForBuild(kernel, workspaceId);
         await kernel.ensureStudioController();
       }
     } else if (event.type === "file_op") {
@@ -364,7 +375,7 @@ async function consumeChatEvents(
         continue;
       }
       if (kernel.getState().route.kind !== "studio") {
-        kernel.transitionToStudio(workspaceId, "STUDIO_BUILDING");
+        openStudioForBuild(kernel, workspaceId);
       }
       const op: ChatFileAction = { op: event.op, path: event.path, content: event.content };
       fileOps.push(op);
@@ -966,6 +977,7 @@ export function createChatAndRepairActions(
         ...(freeMode ? { freeMode } : {}),
         ...(freeMode === "starter" ? { freeStarter: true } : {}),
       });
+      await clearOpenProject(kernel);
       const current = kernel.getState();
       kernel.setState({
         workspaces: [workspace, ...current.workspaces.filter((w) => w.id !== workspace.id)],
