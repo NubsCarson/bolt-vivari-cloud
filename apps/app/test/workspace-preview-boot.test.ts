@@ -380,6 +380,13 @@ describe("Saved workspace preview auto-boot", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("starts one repair when the preview and the check report the same crash", async () => {
+    const { store, repairs } = await buildWithAi();
+    await Promise.all([store.triggerRepair("Script failed to load", 1), store.triggerRepair("Script failed to load", 1)]);
+    expect(repairs).toHaveLength(1);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("gives each new project its own files, app and saved place", async () => {
     const { controller, shellCalls } = createColdPreviewTestController();
     const now = Date.now();

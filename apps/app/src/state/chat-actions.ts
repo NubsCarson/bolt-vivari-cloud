@@ -443,7 +443,7 @@ async function runAutoRepair(
 ): Promise<void> {
   const current = kernel.getState();
   const workspace = current.activeWorkspace;
-  if (!workspace) return;
+  if (!workspace || current.autoRepair.active) return;
   const trimmedTrace = errorTrace.trim();
   const recentTail = trimmedTrace.length < 280 ? formatRecentTerminalTail(current.terminal, 20) : "";
   const enrichedErrorTrace =
@@ -517,6 +517,7 @@ async function runAutoRepair(
       }
     }
 
+    if (route.kind === "server_starter") void refreshStarterQuotaSilently(api, kernel);
     const nextSnapshot = await controller.exportSnapshot();
     await startAppPreview(controller, nextSnapshot.files);
     const check = await controller.checkPreview();
