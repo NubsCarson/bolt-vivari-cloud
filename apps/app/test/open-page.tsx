@@ -22,6 +22,7 @@ type Sandbox = Awaited<ReturnType<NonNullable<SandboxOptions["bootRuntime"]>>>;
 interface RunningCommand {
   readonly command: string;
   readonly finish: (exitCode: number) => void;
+  readonly exit: Promise<number>;
 }
 
 export interface TestProject {
@@ -164,7 +165,7 @@ function createSandbox() {
       }
       const exit = Promise.withResolvers<number>();
       options?.signal?.addEventListener("abort", () => exit.resolve(143));
-      commands.push({ command: args?.[1] ?? "", finish: exit.resolve });
+      commands.push({ command: args?.[1] ?? "", finish: exit.resolve, exit: exit.promise });
       return Promise.resolve({
         output: new ReadableStream<string>({ start: (output) => output.close() }),
         input: new WritableStream<string>(),

@@ -59,6 +59,7 @@ export interface VivariTrackedProcessSummary {
   readonly running: boolean;
   readonly exitCode: number | null;
   readonly isDevServer: boolean;
+  readonly byPerson: boolean;
 }
 
 export interface VivariStudioSnapshot {
@@ -88,6 +89,7 @@ export interface RunShellOptions {
   readonly cwd?: string;
   readonly env?: Readonly<Record<string, string>>;
   readonly background?: boolean;
+  readonly byPerson?: boolean;
   readonly waitForServerReady?: boolean;
   readonly serverReadyTimeoutMs?: number;
   readonly signal?: AbortSignal;
@@ -191,6 +193,7 @@ interface TrackedProcess {
   readonly command: string;
   readonly proc: VivariRuntimeProcess;
   readonly cwd: string | undefined;
+  readonly byPerson: boolean;
   readonly envVars: Readonly<Record<string, string>>;
   output: string;
   exitCode: number | null;
@@ -288,6 +291,7 @@ function buildActiveProcesses(core: ControllerCoreState): readonly VivariTracked
       running: rec.running,
       exitCode: rec.exitCode,
       isDevServer: isLikelyDevServerCommand(rec.command),
+      byPerson: rec.byPerson,
     });
   }
   return summaries.slice(-20);
@@ -688,6 +692,7 @@ async function runShellInCore(
     command,
     proc,
     cwd: shellOptions.cwd,
+    byPerson: shellOptions.byPerson === true,
     envVars,
     output: "",
     exitCode: null,
@@ -778,9 +783,9 @@ async function showEnvVarsInApp(core: ControllerCoreState): Promise<void> {
       Object.entries(rec.envVars).some(([key, value]) => core.customEnvVars[key] !== value),
   );
   if (outdated.length === 0) reloadActivePreviewInCore(core);
-  for (const { id, command, cwd } of outdated) {
+  for (const { byPerson, id, command, cwd } of outdated) {
     stopProcessInCore(core, id);
-    await runShellInCore(core, command, { background: true, ...(cwd ? { cwd } : {}) });
+    await runShellInCore(core, command, { background: true, byPerson, ...(cwd ? { cwd } : {}) });
   }
 }
 

@@ -278,6 +278,18 @@ describe("files, commands and Env values", () => {
     expect([page.store.getSnapshot().runningCommand, page.store.getSnapshot().announcement]).toEqual([null, "Stopped: node"]);
     expect(page.store.getSnapshot().activePreviewUrl).not.toBeNull();
     expect(saves(page)).toHaveLength(1);
+
+    const ended = async (command: string) => {
+      const found = page.commands.findLast((item) => item.command === command);
+      return Promise.race([found?.exit, settle().then(() => "runs")]);
+    };
+    await run(() => page.store.runTerminalCommand("npx vite --port 5190"));
+    await run(() => page.store.stopTerminalCommand());
+    expect(page.store.getSnapshot().announcement).toBe("Stopped: npx vite --port 5190");
+    await run(() => page.store.runTerminalCommand("npm run dev"));
+    await run(() => page.store.stopTerminalCommand());
+    expect(await ended("npm run dev")).toBe("runs");
+    expect(page.store.getSnapshot().activePreviewUrl).not.toBeNull();
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
