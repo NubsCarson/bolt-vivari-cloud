@@ -199,9 +199,12 @@ test("the sandbox leaves its ready-made apps and an imported app alone", async (
     }
 
     await store.importProjectFiles("My shop", { "index.html": "<h1>My shop</h1>" });
+    const imported = store.getSnapshot().files;
+    expect(Object.keys(imported).toSorted()).toEqual(["index.html", "package.json"]);
+    expect(imported["index.html"]).toBe("<h1>My shop</h1>");
     await store.sendPrompt("Make the header blue", true);
     expect(store.getSnapshot().messages.at(-1)?.content.text).toContain("I left your app as it is");
-    expect(store.getSnapshot().files).toEqual({ "index.html": "<h1>My shop</h1>" });
+    expect(store.getSnapshot().files).toEqual(imported);
   } finally {
     browser.close();
   }
