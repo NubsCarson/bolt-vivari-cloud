@@ -1,13 +1,18 @@
-import type {
-  ChatIntent,
-  PersonalContextProfile,
-  WorkspaceMode,
-  WorkspaceSseEvent,
-  WorkspaceSummaryInput,
+import {
+  EXISTING_APP_BUILD_NOTE,
+  EXISTING_APP_DISCUSS_NOTE,
+  RUNNING_APP_NOTE,
+  chooseProjectFiles,
+  describeLeftOutFiles,
+  formatFileForAi,
+  isUntouchedStarter,
+  type ChatIntent,
+  type PersonalContextProfile,
+  type WorkspaceMode,
+  type WorkspaceSseEvent,
+  type WorkspaceSummaryInput,
 } from "@repo/contracts";
 
-const MAX_EXISTING_FILE_CHARS = 20_000;
-const MAX_REPAIR_FILES_CHARS = 36_000;
 const KNOWN_OPEN_PREFIX = "<bolt_";
 
 export interface PuterPromptContext {
@@ -30,7 +35,12 @@ export interface PuterRepairContext {
 
 export interface BrowserActionParser {
   push(chunk: string): WorkspaceSseEvent[];
-  flush(): WorkspaceSseEvent[];
+  flush(): AnswerEnd;
+}
+
+export interface AnswerEnd {
+  readonly events: readonly WorkspaceSseEvent[];
+  readonly cutOff: { readonly unfinishedFile?: string } | null;
 }
 
 type ActiveTagState =
@@ -66,35 +76,21 @@ function stripWrappingCodeFence(content: string): string {
   return trimmed;
 }
 
-function formatExistingFilesSnippet(
-  files: Readonly<Record<string, string>> | undefined,
-  budgetChars: number,
-  maxFiles: number,
-  priorityPaths?: readonly string[],
-): string {
-  if (!files) return "";
-  const prioritySet = new Set(priorityPaths ?? []);
-  const entries = Object.entries(files)
-    .filter(([path]) => !path.startsWith("node_modules/"))
-    .sort(([a], [b]) => {
-      const aPri = prioritySet.has(a) ? 0 : 1;
-      const bPri = prioritySet.has(b) ? 0 : 1;
-      return aPri - bPri;
-    });
-  if (entries.length === 0) return "";
-  const parts: string[] = [];
-  let used = 0;
-  for (const [filePath, content] of entries.slice(0, maxFiles)) {
-    const remaining = budgetChars - used;
-    if (remaining <= 0) break;
-    const header = `--- FILE: ${filePath} ---\n`;
-    const bodyBudget = Math.min(6000, Math.max(0, remaining - header.length));
-    if (bodyBudget <= 0) break;
-    const section = `${header}${content.slice(0, bodyBudget)}`;
-    parts.push(section);
-    used += section.length;
-  }
-  return parts.join("\n\n");
+function describeFiles(files: Readonly<Record<string, string>>, firstPaths: readonly string[], label: string): string[] {
+  const { whole, leftOut } = chooseProjectFiles(files, firstPaths);
+  const leftOutNote = describeLeftOutFiles(leftOut);
+  return [
+    ...(leftOutNote ? [leftOutNote] : []),
+    ...whole.map(([path, content]) => formatFileForAi(path, content, firstPaths.includes(path) ? label : "FILE")),
+  ];
+}
+
+// spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+function describeExistingApp(input: PuterPromptContext, note: string): string[] {
+  const files = input.existingFiles ?? {};
+  const picked = input.contextFiles ?? [];
+  if (Object.keys(files).length === 0 || (picked.length === 0 && isUntouchedStarter(files))) return [];
+  return [note, ...describeFiles(files, picked, "PINNED FILE")];
 }
 
 export function buildPuterChatSystemPrompt(input: PuterPromptContext): string {
@@ -103,24 +99,18 @@ export function buildPuterChatSystemPrompt(input: PuterPromptContext): string {
       "You are vibecel in Discuss & Plan mode.",
       "Answer questions, explain architecture, and propose clear step-by-step plans in plain markdown.",
       "NEVER emit <bolt_file> or <bolt_shell> tags and NEVER modify files in Discuss mode.",
+      RUNNING_APP_NOTE,
     ];
     if (input.workspaceSummary) {
       parts.push(
         `Workspace files: ${input.workspaceSummary.files.slice(0, 60).join(", ")}.`,
       );
     }
-    const snippet = formatExistingFilesSnippet(
-      input.existingFiles,
-      MAX_EXISTING_FILE_CHARS,
-      10,
-      input.contextFiles,
-    );
-    if (snippet) {
-      parts.push(`Referenced workspace files:\n${snippet}`);
-    }
+    parts.push(...describeExistingApp(input, EXISTING_APP_DISCUSS_NOTE));
     return parts.join("\n\n");
   }
 
+  const existingApp = describeExistingApp(input, EXISTING_APP_BUILD_NOTE);
   const parts: string[] = [
     "You are vibecel, an AI application builder that runs live React + Vite web apps in a browser sandbox.",
     "Always reply concisely and clearly. When the user wants to build or modify an application, emit structured XML action blocks:",
@@ -129,7 +119,10 @@ export function buildPuterChatSystemPrompt(input: PuterPromptContext): string {
     '<bolt_file op="delete" path="relative/path.tsx"></bolt_file>',
     '<bolt_shell cwd=".">npm install</bolt_shell>',
     'When answering a general question without modifying code, emit <bolt_intent mode="chat" reason="short reason"/> and plain markdown text only.',
-    "Every generated React + Vite app MUST include complete, valid, runnable package.json, index.html, vite.config.ts, src/main.tsx, src/App.tsx, and src/styles.css with zero external unbundled CDN scripts.",
+    existingApp.length > 0
+      ? "The app MUST stay complete, valid and runnable, with zero external unbundled CDN scripts."
+      : "Every generated React + Vite app MUST include complete, valid, runnable package.json, index.html, vite.config.ts, src/main.tsx, src/App.tsx, and src/styles.css with zero external unbundled CDN scripts.",
+    RUNNING_APP_NOTE,
     "Do NOT wrap file contents inside markdown triple-backtick fences inside <bolt_file> tags.",
   ];
 
@@ -157,21 +150,11 @@ export function buildPuterChatSystemPrompt(input: PuterPromptContext): string {
     );
   }
 
-  const fileSnippet = formatExistingFilesSnippet(
-    input.existingFiles,
-    MAX_EXISTING_FILE_CHARS,
-    10,
-    input.contextFiles,
-  );
-  if (fileSnippet) {
-    parts.push(`Current workspace files:\n${fileSnippet}`);
-  }
-
-  return parts.join("\n\n");
+  return [...parts, ...existingApp].join("\n\n");
 }
 
 export function buildPuterRepairSystemPrompt(input: PuterRepairContext): string {
-  const fileSections = formatExistingFilesSnippet(input.relevantFiles, MAX_REPAIR_FILES_CHARS, 12);
+  const namedInError = Object.keys(input.relevantFiles).filter((path) => input.errorTrace.includes(path));
   return [
     `You are performing automated repair attempt ${String(input.attempt)} of 3 for workspace ${input.workspaceId}.`,
     'Diagnose the root cause concisely, emit a <bolt_repair_plan> tag, and emit complete <bolt_file op="write" path="..."> replacements to fix the error cleanly.',
@@ -183,7 +166,7 @@ export function buildPuterRepairSystemPrompt(input: PuterRepairContext): string 
     "Error trace:",
     input.errorTrace.slice(0, 6000),
     "Relevant workspace files:",
-    fileSections,
+    ...describeFiles(input.relevantFiles, namedInError, "FILE"),
   ].join("\n\n");
 }
 
@@ -367,18 +350,22 @@ export function createBrowserActionParser(): BrowserActionParser {
       }
       return events;
     },
-    flush(): WorkspaceSseEvent[] {
+    flush(): AnswerEnd {
       const events: WorkspaceSseEvent[] = [];
-      if (active) {
-        active.content += buffer;
-        buffer = "";
-        finalizeActiveTag(active, events);
-        active = null;
-      } else if (buffer.length > 0) {
-        emitToken(events, buffer);
-        buffer = "";
+      const open = active;
+      const rest = buffer;
+      active = null;
+      buffer = "";
+      if (!open) {
+        if (rest.startsWith(KNOWN_OPEN_PREFIX)) return { events, cutOff: {} };
+        emitToken(events, rest);
+        return { events, cutOff: null };
       }
-      return events;
+      if (open.kind === "repair_plan" || (open.kind === "file" && open.op === "delete")) {
+        finalizeActiveTag({ ...open, content: open.content + rest }, events);
+        return { events, cutOff: null };
+      }
+      return { events, cutOff: open.kind === "file" ? { unfinishedFile: open.path } : {} };
     },
   };
 }

@@ -7,6 +7,7 @@ import type {
   WorkspaceSseEvent,
   WorkspaceSummaryInput,
 } from "@repo/contracts";
+import { UnreachableError } from "../api/client.ts";
 import {
   buildPuterChatSystemPrompt,
   buildPuterRepairSystemPrompt,
@@ -14,6 +15,7 @@ import {
 } from "./studio-protocol.ts";
 
 const PUTER_TOKEN_STORAGE_KEY = "puter.auth.token.v2";
+const NETWORK_FAILURE = /^(?:failed to fetch|load failed|network ?error)/i;
 const MAX_HISTORY_MESSAGES = 14;
 const MAX_HISTORY_CHARS = 24_000;
 const SAFE_BRIDGE_ORIGIN = "https://vibecel.invalid";
@@ -348,6 +350,11 @@ function formatErrorMessage(err: unknown): string {
   return "Puter AI request failed.";
 }
 
+function toError(err: unknown): Error {
+  if (err instanceof TypeError && NETWORK_FAILURE.test(err.message)) return new UnreachableError(err, "Puter");
+  return err instanceof Error && err.message.trim() ? err : new Error(formatErrorMessage(err));
+}
+
 function buildWireMessages(
   systemPrompt: string,
   history: readonly ChatMessage[] | undefined,
@@ -429,9 +436,8 @@ async function* streamPuterMessages(
         }
       }
 
-      for (const event of parser.flush()) {
-        yield event;
-      }
+      const { events: lastEvents, cutOff } = parser.flush();
+      yield* lastEvents;
 
       const modelLabel = modelCandidate ? `puter:${modelCandidate}` : `puter:${preset.id}`;
       const inputChars = messages.reduce((sum, item) => sum + item.content.length, 0);
@@ -443,17 +449,17 @@ async function* streamPuterMessages(
         outputTokens: Math.max(1, Math.round(totalOutputChars / 4)),
         exactCostMicroUsd: 0,
       };
-      yield { type: "done", finishReason: "stop" };
+      yield cutOff ? { type: "done", finishReason: "length", ...cutOff } : { type: "done", finishReason: "stop" };
       return;
     } catch (err) {
       if (signal?.aborted || isAbortError(err) || receivedAnyChunk) {
-        throw err instanceof Error ? err : new Error(formatErrorMessage(err));
+        throw toError(err);
       }
       lastError = err;
     }
   }
 
-  throw new Error(formatErrorMessage(lastError));
+  throw toError(lastError);
 }
 
 export async function* streamPuterStudioTurn(

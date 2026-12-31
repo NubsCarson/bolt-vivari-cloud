@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { WorkspaceSseEvent } from "@repo/contracts";
+import { buildInitialStarterFiles, type WorkspaceSseEvent } from "@repo/contracts";
 import {
   buildPuterAuthBridgeUrl,
   getPuterUser,
@@ -11,7 +11,11 @@ import {
   streamPuterRepairTurn,
   streamPuterStudioTurn,
 } from "../src/lib/puter-ai.ts";
-import { createBrowserActionParser } from "../src/lib/studio-protocol.ts";
+import {
+  buildPuterChatSystemPrompt,
+  buildPuterRepairSystemPrompt,
+  createBrowserActionParser,
+} from "../src/lib/studio-protocol.ts";
 
 async function* chunksFromStrings(parts: readonly string[]): AsyncGenerator<{ readonly type: "text"; readonly text: string }> {
   for (const text of parts) {
@@ -45,7 +49,7 @@ describe("studio-protocol browser action parser", () => {
     for (let i = 0; i < raw.length; i += 5) {
       events.push(...parser.push(raw.slice(i, i + 5)));
     }
-    events.push(...parser.flush());
+    events.push(...parser.flush().events);
 
     expect(events.some((e) => e.type === "intent_upgrade" && e.mode === "build_app")).toBe(true);
     const writeOp = events.find((e) => e.type === "file_op" && e.op === "write");
@@ -80,6 +84,62 @@ describe("studio-protocol browser action parser", () => {
       .join("");
     expect(prose).toContain("Building your app.");
     expect(prose).toContain("Done!");
+  });
+});
+
+describe("what the AI of the Puter route gets and gives", () => {
+  const big = "const rows = [\n" + "  1,\n".repeat(4_000) + "];";
+  const files = {
+    ...buildInitialStarterFiles("Shop"),
+    "src/App.tsx": "export const App = () => <h1>Shop</h1>;",
+    "src/rows.ts": big,
+    ".env.local": "SECRET=mine",
+    ...Object.fromEntries(Array.from({ length: 14 }, (_, index) => [`src/part-${String(index)}.ts`, `part ${String(index)}`])),
+  };
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("sends the whole saved files with a change, never a cut one or a secret, and only names in the first build", () => {
+    const change = buildPuterChatSystemPrompt({ mode: "studio", existingFiles: files, contextFiles: ["src/part-3.ts"] });
+    expect(change).toContain(`--- FILE: src/rows.ts ---\n${big}`);
+    expect(change).toContain("--- PINNED FILE: src/part-3.ts ---");
+    expect(change).toContain("part 13");
+    expect(change).toContain("Change only what the person asked for.");
+    expect(change).toContain("Never tell the person to run commands");
+    expect(change).not.toContain("SECRET=mine");
+    expect(change).not.toContain("MUST include complete, valid, runnable package.json");
+
+    const discuss = buildPuterChatSystemPrompt({ mode: "studio", chatIntent: "discuss", existingFiles: files });
+    expect(discuss).toContain("Answer from these files.");
+    expect(discuss).toContain(big);
+
+    const first = buildPuterChatSystemPrompt({ mode: "studio", existingFiles: buildInitialStarterFiles("Shop") });
+    expect(first).toContain("MUST include complete, valid, runnable package.json");
+    expect(first).not.toContain("--- FILE:");
+
+    const repair = buildPuterRepairSystemPrompt({
+      workspaceId: "ws-1",
+      attempt: 1,
+      errorTrace: "src/rows.ts: Unexpected token",
+      relevantFiles: files,
+    });
+    expect(repair).toContain(`--- FILE: src/rows.ts ---\n${big}`);
+    expect(repair).not.toContain("SECRET=mine");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("says that an answer was cut off instead of passing on half a file or half a command", () => {
+    const end = (text: string) => {
+      const parser = createBrowserActionParser();
+      return [...parser.push(text), parser.flush()];
+    };
+    expect(end('<bolt_file op="write" path="src/a.css">h1 { col')).toEqual([
+      { events: [], cutOff: { unfinishedFile: "src/a.css" } },
+    ]);
+    expect(end("<bolt_shell>npm inst")).toEqual([{ events: [], cutOff: {} }]);
+    expect(end("<bolt_file op=")).toEqual([{ events: [], cutOff: {} }]);
+    expect(end('<bolt_file op="delete" path="src/a.css">')).toEqual([
+      { events: [{ type: "file_op", op: "delete", path: "src/a.css" }], cutOff: null },
+    ]);
   });
 });
 
@@ -186,6 +246,16 @@ describe("puter-ai client wrapper & URL sanitization", () => {
       ),
     ).toBe(true);
     expect(events[events.length - 1]).toEqual({ type: "done", finishReason: "stop" });
+
+    const answer = (chat: PuterSdkClient["ai"]["chat"]) =>
+      collectEvents(
+        streamPuterStudioTurn({ prompt: "A shop", preset: "puter_auto", mode: "studio", sdk: { ...sdk, ai: { chat } } }),
+      );
+    const cut = await answer(() => Promise.resolve(chunksFromStrings(['<bolt_file op="write" path="src/a.css">h1 {'])));
+    expect(cut.at(-1)).toEqual({ type: "done", finishReason: "length", unfinishedFile: "src/a.css" });
+    await expect(answer(() => Promise.reject(new TypeError("Failed to fetch")))).rejects.toThrow(
+      "Could not reach Puter. Check your internet and try again.",
+    );
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"

@@ -201,6 +201,8 @@ export interface ByokStatusResponse {
   readonly tier?: string;
 }
 
+const MAX_KEEPALIVE_BYTES = 30_000;
+
 export class ApiHttpError extends Error {
   readonly status: number;
   readonly payload: unknown;
@@ -346,6 +348,27 @@ export interface PlatformApiClient {
   ): Promise<OperatorGoal>;
 }
 
+export class UnreachableError extends Error {
+  constructor(cause: unknown, place = "Vibecel") {
+    super(`Could not reach ${place}. Check your internet and try again.`, { cause });
+    this.name = "UnreachableError";
+  }
+}
+
+async function overTheNetwork<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (cause) {
+    throw cause instanceof TypeError ? new UnreachableError(cause) : cause;
+  }
+}
+
+function describeRefusal(payload: unknown, fallback: string): string {
+  if (!payload || typeof payload !== "object") return fallback;
+  if ("message" in payload && typeof payload.message === "string") return payload.message;
+  return "error" in payload && typeof payload.error === "string" ? payload.error : fallback;
+}
+
 async function parseJsonSafe(response: Response): Promise<unknown> {
   const text = await response.text();
   if (!text) return undefined;
@@ -365,25 +388,16 @@ async function requestJson<T>(
   if (init?.body && !headers.has("content-type")) {
     headers.set("content-type", "application/json");
   }
-  const response = await fetchFn(url, {
-    credentials: "same-origin",
-    ...init,
-    headers,
-  });
+  const response = await overTheNetwork(() => fetchFn(url, { credentials: "same-origin", ...init, headers }));
   if (!response.ok) {
     const payload = await parseJsonSafe(response);
-    const msg =
-      payload && typeof payload === "object" && "message" in payload && typeof payload.message === "string"
-        ? payload.message
-        : payload && typeof payload === "object" && "error" in payload && typeof payload.error === "string"
-          ? payload.error
-          : `Request failed with status ${response.status}`;
-    throw new ApiHttpError(response.status, msg, payload);
+    const text = describeRefusal(payload, `Request failed with status ${response.status}`);
+    throw new ApiHttpError(response.status, text, payload);
   }
   if (response.status === 204) {
     return undefined as T;
   }
-  return (await response.json()) as T;
+  return await overTheNetwork(async () => (await response.json()) as T);
 }
 
 async function* readSseStream<T>(
@@ -396,18 +410,11 @@ async function* readSseStream<T>(
   if (init.body && !headers.has("content-type")) {
     headers.set("content-type", "application/json");
   }
-  const response = await fetchFn(url, {
-    credentials: "same-origin",
-    ...init,
-    headers,
-  });
+  const response = await overTheNetwork(() => fetchFn(url, { credentials: "same-origin", ...init, headers }));
   if (!response.ok) {
     const payload = await parseJsonSafe(response);
-    const msg =
-      payload && typeof payload === "object" && "message" in payload && typeof payload.message === "string"
-        ? payload.message
-        : `Stream failed with status ${response.status}`;
-    throw new ApiHttpError(response.status, msg, payload);
+    const text = describeRefusal(payload, `Request failed with status ${response.status}`);
+    throw new ApiHttpError(response.status, text, payload);
   }
   if (!response.body) return;
   const reader = response.body.getReader();
@@ -415,7 +422,7 @@ async function* readSseStream<T>(
   let buffer = "";
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await overTheNetwork(() => reader.read());
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       const frames = buffer.split("\n\n");
@@ -775,12 +782,15 @@ export function createPlatformApiClient(fetchFn: typeof fetch = fetch): Platform
     deleteWorkspace: (id) =>
       requestJson<void>(fetchFn, `/api/workspaces/${encodeURIComponent(id)}`, { method: "DELETE" }),
     saveSnapshot: async (id, payload) => {
+      const body = JSON.stringify(payload);
+      const outlivesPage = payload.handEdit === true && new Blob([body]).size <= MAX_KEEPALIVE_BYTES;
       const data = await requestJson<WorkspaceSnapshot | { readonly snapshot: WorkspaceSnapshot }>(
         fetchFn,
         `/api/workspaces/${encodeURIComponent(id)}/snapshots`,
         {
           method: "POST",
-          body: JSON.stringify(payload),
+          body,
+          ...(outlivesPage ? { keepalive: true } : {}),
         },
       );
       return "snapshot" in data ? data.snapshot : data;
