@@ -111,6 +111,29 @@ describe("typing in a file that the AI writes", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("says next to it which named version had to go, whichever came first, and still says that after Stop", async () => {
+    const removed =
+      'Removed from the version list: "first". Your plan keeps 5 versions: the newest two, then the ones you named.';
+    const lists = {
+      "by the typed text": ["v5", "fourth", "third", "second", "first"],
+      "by the AI's version": ["fourth", "third", "second", "first", "v1"],
+    };
+    for (const [way, versions] of Object.entries(lists)) {
+      const page = await openPage({ projects: [{ ...SHOP, versions }], open: "ws-1", tier: "free" });
+      await ask(page);
+      await type(page, "src/App.tsx", "typed");
+      await page.answer(byAi("src/App.tsx", "by the AI"));
+      expect([way, alertText(page)]).toEqual([way, way === "by the typed text" ? `${REPLACED} ${removed}` : REPLACED]);
+      await page.answer(SAVED);
+      expect([way, alertText(page)]).toEqual([way, `${REPLACED} ${removed}`]);
+      expect(page.container.textContent).toContain(`${REPLACED} ${removed}`);
+      await run(() => page.store.stopStreaming());
+      expect([way, alertText(page)]).toEqual([way, removed]);
+      await closePages();
+    }
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("closes the file for typing from the moment its text is saved until the AI's text is there", async () => {
     const page = await openPage({ projects: [SHOP], open: "ws-1" });
     const taken = () => page.store.getSnapshot().fileTakenByAi;

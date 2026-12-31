@@ -8,6 +8,7 @@ import {
   isEmptyChange,
   mergeChanges,
   pathsOf,
+  tellReplaced,
   type FileChanges,
 } from "./project-saves.ts";
 import type { StoreKernel } from "./types.ts";
@@ -102,7 +103,7 @@ export async function writeForAi(kernel: StoreKernel, work: AiWork, op: ChatFile
     if (signal.aborted) return false;
     if (typed.has(op.path)) {
       work.notice = `The AI ${op.op === "delete" ? "deleted" : "replaced"} ${op.path}, which you just changed. Your text is in the version list.`;
-      kernel.setState({ urgentAlert: work.notice });
+      tellReplaced(kernel, work.notice);
     }
     takeOver(kernel, work, kernel.getState().files, changesByFileOps([op]));
     await controller.applyFileOps([op]);
@@ -171,7 +172,9 @@ export function giveBackTyped(kernel: StoreKernel, work: AiWork): void {
   work.replaced.clear();
   if (isEmptyChange(typed)) return;
   kernel.saves.record(work.projectId, typed);
-  if (kernel.getState().urgentAlert === work.notice) kernel.setState({ urgentAlert: null });
+  const { urgentAlert } = kernel.getState();
+  if (work.notice === null || !urgentAlert?.startsWith(work.notice)) return;
+  kernel.setState({ urgentAlert: urgentAlert.slice(work.notice.length).trim() || null });
 }
 
 export async function undoAiWork(kernel: StoreKernel, work: AiWork): Promise<void> {

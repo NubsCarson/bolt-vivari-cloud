@@ -56,6 +56,8 @@ interface ProjectQueue {
 type SavesKernel = Pick<StoreKernel, "getState" | "setState">;
 
 const AUTOMATIC_LABEL = /^(?:v\d+|Rewind|Checkpoint)$/;
+const REPLACED_NOTE = /^The AI (?:replaced|deleted) .+ Your text is in the version list\./;
+const REMOVED_NOTE = /Removed from the version list: .+$/;
 const ENV_FILE = ".env.local";
 const STASH_PREFIX = "vibecel_unsaved_";
 const STASH_MS = 60_000;
@@ -158,6 +160,16 @@ function describeRemovedNames(plan: Plan, removed: readonly WorkspaceSnapshotSum
   return `Removed from the version list: ${names}. Your plan keeps ${String(countKeptVersions(plan))} versions: the newest two, then the ones you named.`;
 }
 
+export function tellReplaced(kernel: SavesKernel, note: string): void {
+  const removed = REMOVED_NOTE.exec(kernel.getState().urgentAlert ?? "");
+  kernel.setState({ urgentAlert: [note, ...(removed ?? [])].join(" ") });
+}
+
+function tellRemoved(kernel: SavesKernel, note: string): void {
+  const replaced = REPLACED_NOTE.exec(kernel.getState().urgentAlert ?? "");
+  kernel.setState({ urgentAlert: [...(replaced ?? []), note].join(" ") });
+}
+
 export function showNewestVersion(kernel: SavesKernel, newest: WorkspaceSnapshotSummary): void {
   const state = kernel.getState();
   const { activeWorkspace, snapshotHistory } = state;
@@ -170,8 +182,8 @@ export function showNewestVersion(kernel: SavesKernel, newest: WorkspaceSnapshot
   kernel.setState({
     activeWorkspace: { ...activeWorkspace, lastSnapshotId: newest.id },
     snapshotHistory: { ...snapshotHistory, snapshots },
-    ...(removedNames.length > 0 ? { urgentAlert: describeRemovedNames(state, removedNames) } : {}),
   });
+  if (removedNames.length > 0) tellRemoved(kernel, describeRemovedNames(state, removedNames));
 }
 
 function hasStatus(error: unknown, status: number): boolean {
