@@ -2,9 +2,10 @@ import type {
   ChatFileAction,
   FreeWorkspaceMode,
   WorkspaceSnapshot,
+  WorkspaceSnapshotPayload,
   WorkspaceSnapshotSummary,
 } from "@repo/contracts";
-import { ApiHttpError, type PlatformApiClient } from "../api/client.ts";
+import { ApiHttpError, type PlatformApiClient, UnreachableError, outlivesPage } from "../api/client.ts";
 import type { StoreKernel } from "./types.ts";
 
 type Files = Readonly<Record<string, string>>;
@@ -14,8 +15,13 @@ export interface FileChanges {
   readonly deletedPaths: readonly string[];
 }
 
+export type FileWrite = (path: string, text: string | undefined, byHand: boolean) => void;
+
 export interface ProjectSaves {
   readonly record: (projectId: string, changes: FileChanges) => void;
+  readonly aiWrote: (projectId: string, changes: FileChanges) => void;
+  readonly onWrite: (projectId: string, listener: FileWrite) => () => void;
+  readonly isUnsaved: (projectId: string, path?: string) => boolean;
   readonly keepEnvFile: (projectId: string, files: Files) => void;
   readonly forget: (projectId: string, paths?: readonly string[]) => void;
   readonly closeProject: (projectId: string) => void;
@@ -38,8 +44,11 @@ interface ProjectQueue {
   sending: FileChanges;
   running: Promise<string | null> | null;
   holds: number;
+  rest: AbortSignal | null;
+  hasNewEdits: boolean;
   failure: { readonly error: unknown; readonly text: string } | null;
   envFile: string | null | undefined;
+  readonly listeners: Set<FileWrite>;
 }
 
 type SavesKernel = Pick<StoreKernel, "getState" | "setState">;
@@ -48,11 +57,17 @@ const ENV_FILE = ".env.local";
 const STASH_PREFIX = "vibecel_unsaved_";
 const STASH_MS = 60_000;
 const FAILED_STASH_MS = 60 * 60_000;
+export const SAVE_PAUSE_MS = 1_000;
+export const SAVE_RETRY_MS = 10_000;
 
 export const NO_CHANGES: FileChanges = { files: {}, deletedPaths: [] };
 
 export function isEmptyChange({ files, deletedPaths }: FileChanges): boolean {
   return Object.keys(files).length === 0 && deletedPaths.length === 0;
+}
+
+export function pathsOf({ files, deletedPaths }: FileChanges): readonly string[] {
+  return [...Object.keys(files), ...deletedPaths];
 }
 
 export function withoutPaths(files: Files, paths: readonly string[]): Files {
@@ -89,6 +104,10 @@ export function dropPaths(changes: FileChanges, paths: readonly string[]): FileC
     files: withoutPaths(changes.files, paths),
     deletedPaths: changes.deletedPaths.filter((path) => !paths.includes(path)),
   };
+}
+
+function withoutEnvText({ files, deletedPaths }: FileChanges): FileChanges {
+  return { files: withoutEnvValues(files), deletedPaths };
 }
 
 export function changesByFileOps(fileOps: readonly ChatFileAction[]): FileChanges {
@@ -131,6 +150,15 @@ function hasStatus(error: unknown, status: number): boolean {
 
 function isProjectGone(error: unknown): boolean {
   return hasStatus(error, 404);
+}
+
+function canPass(error: unknown): boolean {
+  if (error instanceof ApiHttpError) return error.status === 429 || (error.status >= 500 && error.status !== 507);
+  return error instanceof UnreachableError;
+}
+
+function toHandEdit(changes: FileChanges): WorkspaceSnapshotPayload {
+  return { ...changes, onlyChanges: true, handEdit: true };
 }
 
 function writeStash(projectId: string, changes: FileChanges, keepMs: number): void {
@@ -176,12 +204,17 @@ export function createProjectSaves(api: PlatformApiClient, kernel: SavesKernel):
       sending: NO_CHANGES,
       running: null,
       holds: 0,
+      rest: null,
+      hasNewEdits: false,
       failure: null,
       envFile: undefined,
+      listeners: new Set(),
     };
     queues.set(projectId, queue);
     return queue;
   };
+
+  const waitingIn = (queue: ProjectQueue): FileChanges => mergeChanges(queue.sending, queue.unsaved);
 
   const showSaved = (projectId: string, saved: WorkspaceSnapshot): void => {
     const { activeWorkspace, snapshotHistory } = kernel.getState();
@@ -198,50 +231,65 @@ export function createProjectSaves(api: PlatformApiClient, kernel: SavesKernel):
     return `${changes} are not saved yet. ${error instanceof Error ? error.message : "Try again."}`;
   };
 
-  const noteFailure = (projectId: string, queue: ProjectQueue, error: unknown): string | null => {
+  const noteFailure = (projectId: string, queue: ProjectQueue, error: unknown, isNews = true): string | null => {
     if (queues.get(projectId) !== queue) return null;
     const text = describeProblem(projectId, error);
+    if (isNews || queue.failure?.text !== text) kernel.setState({ urgentAlert: text });
     queue.failure = { error, text };
     if (isProjectGone(error)) queues.delete(projectId);
-    kernel.setState({ urgentAlert: text });
+    rest(projectId, queue, canPass(error) ? SAVE_RETRY_MS : SAVE_PAUSE_MS);
     return text;
   };
 
-  const sendUnsaved = async (projectId: string, queue: ProjectQueue): Promise<string | null> => {
+  const clearFailure = (queue: ProjectQueue, announcement?: string): void => {
+    if (queue.failure && kernel.getState().urgentAlert === queue.failure.text) {
+      kernel.setState({ urgentAlert: null, ...(announcement ? { announcement } : {}) });
+    }
+    queue.failure = null;
+  };
+
+  const send = async (projectId: string, queue: ProjectQueue, isNews: boolean): Promise<string | null> => {
+    queue.sending = queue.unsaved;
+    queue.unsaved = NO_CHANGES;
+    queue.hasNewEdits = false;
     try {
-      while (queue.holds === 0 && !isEmptyChange(queue.unsaved)) {
-        queue.sending = queue.unsaved;
-        queue.unsaved = NO_CHANGES;
-        const saved = await api.saveSnapshot(projectId, { ...queue.sending, onlyChanges: true, handEdit: true });
-        queue.sending = NO_CHANGES;
-        if (isEmptyChange(queue.unsaved)) clearStash(projectId);
-        if (queue.failure && kernel.getState().urgentAlert === queue.failure.text) {
-          kernel.setState({ urgentAlert: null, announcement: "Saved your changes." });
-        }
-        queue.failure = null;
-        showSaved(projectId, saved);
-      }
+      const saved = await api.saveSnapshot(projectId, toHandEdit(queue.sending));
+      queue.sending = NO_CHANGES;
+      if (isEmptyChange(queue.unsaved)) clearStash(projectId);
+      clearFailure(queue, "Saved your changes.");
+      showSaved(projectId, saved);
+      rest(projectId, queue, SAVE_PAUSE_MS);
       return null;
     } catch (error) {
-      queue.unsaved = mergeChanges(queue.sending, queue.unsaved);
+      queue.unsaved = waitingIn(queue);
       queue.sending = NO_CHANGES;
-      return noteFailure(projectId, queue, error);
+      return noteFailure(projectId, queue, error, isNews);
     } finally {
       queue.running = null;
     }
   };
 
-  const run = (projectId: string): Promise<string | null> => {
+  const saveSoon = (projectId: string): void => {
     const queue = queues.get(projectId);
-    if (!queue) return Promise.resolve(null);
-    if (!queue.running && queue.holds === 0 && !isEmptyChange(queue.unsaved)) {
-      queue.running = sendUnsaved(projectId, queue);
-    }
-    return queue.running ?? Promise.resolve(null);
+    if (!queue || queue.running || queue.holds > 0 || queue.rest?.aborted === false || isEmptyChange(queue.unsaved)) return;
+    if (queue.failure && !queue.hasNewEdits && !canPass(queue.failure.error)) return;
+    queue.running = send(projectId, queue, queue.hasNewEdits);
+  };
+
+  const rest = (projectId: string, queue: ProjectQueue, ms: number): void => {
+    queue.rest = AbortSignal.timeout(ms);
+    queue.rest.addEventListener("abort", () => saveSoon(projectId), { once: true });
   };
 
   const keepEnvFile = (projectId: string, files: Files): void => {
     queueOf(projectId).envFile = files[ENV_FILE] ?? null;
+  };
+
+  const tellListeners = (queue: ProjectQueue, changes: FileChanges, byHand: boolean): void => {
+    for (const listener of queue.listeners) {
+      for (const path of changes.deletedPaths) listener(path, undefined, byHand);
+      for (const [path, text] of Object.entries(changes.files)) listener(path, text, byHand);
+    }
   };
 
   const record = (projectId: string, changes: FileChanges): void => {
@@ -249,15 +297,29 @@ export function createProjectSaves(api: PlatformApiClient, kernel: SavesKernel):
     if (Object.hasOwn(changes.files, ENV_FILE) || changes.deletedPaths.includes(ENV_FILE)) {
       keepEnvFile(projectId, changes.files);
     }
-    queue.unsaved = mergeChanges(queue.unsaved, dropPaths(changes, [ENV_FILE]));
-    void run(projectId);
+    queue.unsaved = mergeChanges(queue.unsaved, withoutEnvText(changes));
+    queue.hasNewEdits = true;
+    tellListeners(queue, changes, true);
+    saveSoon(projectId);
   };
 
   const saveNow = async (projectId: string): Promise<string | null> => {
     const queue = queues.get(projectId);
-    if (!queue || queue.holds === 0 || isEmptyChange(queue.unsaved)) return run(projectId);
+    if (!queue) return null;
+    while (queue.running) {
+      const problem = await queue.running;
+      if (problem === null) continue;
+      kernel.setState({ urgentAlert: problem });
+      return problem;
+    }
+    if (isEmptyChange(queue.unsaved)) return null;
+    if (queue.holds === 0) {
+      queue.running = send(projectId, queue, true);
+      return queue.running;
+    }
     try {
-      await api.saveSnapshot(projectId, { ...queue.unsaved, onlyChanges: true, handEdit: true });
+      showSaved(projectId, await api.saveSnapshot(projectId, toHandEdit(queue.unsaved)));
+      clearFailure(queue);
       return null;
     } catch (error) {
       return noteFailure(projectId, queue, error);
@@ -278,10 +340,22 @@ export function createProjectSaves(api: PlatformApiClient, kernel: SavesKernel):
 
   return {
     record,
+    aiWrote: (projectId, changes) => tellListeners(queueOf(projectId), changes, false),
+    onWrite: (projectId, listener) => {
+      const { listeners } = queueOf(projectId);
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    isUnsaved: (projectId, path) => {
+      const queue = queues.get(projectId);
+      const paths = pathsOf(queue ? waitingIn(queue) : NO_CHANGES);
+      return path === undefined ? paths.length > 0 : paths.includes(path);
+    },
     keepEnvFile,
     forget: (projectId, paths) => {
       const queue = queueOf(projectId);
       queue.unsaved = paths ? dropPaths(queue.unsaved, paths) : NO_CHANGES;
+      if (isEmptyChange(waitingIn(queue))) clearFailure(queue);
       clearStash(projectId);
     },
     closeProject,
@@ -295,13 +369,14 @@ export function createProjectSaves(api: PlatformApiClient, kernel: SavesKernel):
         if (!held) return;
         held = false;
         queue.holds -= 1;
-        void run(projectId);
+        saveSoon(projectId);
       };
     },
     saveVersion: async (projectId, changes, freeMode) => {
-      const toSave = dropPaths(changes, [ENV_FILE]);
+      const toSave = withoutEnvText(changes);
       if (isEmptyChange(toSave)) return null;
-      await flush(projectId);
+      const queue = queueOf(projectId);
+      if (queue.holds === 0) await flush(projectId);
       try {
         const saved = await api.saveSnapshot(projectId, {
           ...toSave,
@@ -312,7 +387,6 @@ export function createProjectSaves(api: PlatformApiClient, kernel: SavesKernel):
         showSaved(projectId, saved);
         return saved.id;
       } catch (error) {
-        const queue = queueOf(projectId);
         queue.unsaved = mergeChanges(toSave, queue.unsaved);
         noteFailure(projectId, queue, error);
         return null;
@@ -320,24 +394,29 @@ export function createProjectSaves(api: PlatformApiClient, kernel: SavesKernel):
     },
     addUnsaved: (projectId, saved) => {
       const queue = queueOf(projectId);
-      const files = applyChanges(saved, mergeChanges(takeStash(projectId), mergeChanges(queue.sending, queue.unsaved)));
+      const files = applyChanges(saved, mergeChanges(takeStash(projectId), waitingIn(queue)));
       queue.unsaved = changesBetween(saved, files);
-      void run(projectId);
+      queue.hasNewEdits ||= !isEmptyChange(queue.unsaved);
+      saveSoon(projectId);
       if (queue.envFile === undefined) return files;
       return queue.envFile === null ? withoutEnvValues(files) : { ...files, [ENV_FILE]: queue.envFile };
     },
     retry: () => void flush(),
     leavePage: () => {
       for (const [projectId, queue] of queues) {
-        const changes = mergeChanges(queue.sending, queue.unsaved);
+        const changes = waitingIn(queue);
         if (isEmptyChange(changes)) continue;
         writeStash(projectId, changes, queue.failure === null ? STASH_MS : FAILED_STASH_MS);
         if (!isEmptyChange(queue.unsaved)) {
-          void api.saveSnapshot(projectId, { ...changes, onlyChanges: true, handEdit: true }).catch(() => undefined);
+          void api.saveSnapshot(projectId, toHandEdit(changes)).catch(() => undefined);
         }
       }
     },
     warnsBeforeLeaving: () =>
-      [...queues.values()].some(({ failure }) => failure !== null && !hasStatus(failure.error, 401)),
+      [...queues.values()].some((queue) => {
+        const changes = waitingIn(queue);
+        if (isEmptyChange(changes) || hasStatus(queue.failure?.error, 401)) return false;
+        return queue.failure !== null || !outlivesPage(toHandEdit(changes));
+      }),
   };
 }

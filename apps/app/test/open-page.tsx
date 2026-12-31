@@ -1,6 +1,8 @@
 import type {
   ChatMessage,
+  CreateCheckpointRequest,
   Workspace,
+  WorkspaceSnapshot,
   WorkspaceSnapshotPayload,
   WorkspaceSnapshotSummary,
   WorkspaceSseEvent,
@@ -11,6 +13,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { createPlatformApiClient } from "../src/api/client.ts";
 import { PlatformApp } from "../src/PlatformApp.tsx";
 import { createPlatformStore, type PlatformStore } from "../src/state/platform-store.ts";
+import { SAVE_PAUSE_MS, SAVE_RETRY_MS } from "../src/state/project-saves.ts";
 
 type Files = Readonly<Record<string, string>>;
 type SandboxOptions = NonNullable<Parameters<typeof createVivariStudioController>[0]>;
@@ -27,6 +30,7 @@ export interface TestProject {
   readonly files: Files;
   readonly messages?: readonly ChatMessage[];
   readonly versions?: readonly string[];
+  readonly newest?: Pick<WorkspaceSnapshot, "id" | "handEdit" | "label">;
 }
 
 export interface SentRequest {
@@ -34,11 +38,24 @@ export interface SentRequest {
   readonly method: string;
   readonly body: string;
   readonly keepalive: boolean;
+  readonly signal: AbortSignal | null;
 }
 
 export interface TestService {
-  readonly projects: ReadonlyMap<string, { files: Files; messages: readonly ChatMessage[] }>;
+  readonly projects: ReadonlyMap<string, ServedProject>;
   reply: ((request: SentRequest) => Promise<Response> | null) | null;
+}
+
+interface ServedProject {
+  files: Files;
+  messages: readonly ChatMessage[];
+  newest?: Pick<WorkspaceSnapshot, "id" | "handEdit" | "label">;
+}
+
+export interface TestFolder {
+  readonly files: Map<string, string>;
+  mounting: Promise<void>;
+  refusedCommand: string | null;
 }
 
 export interface OpenPage {
@@ -47,12 +64,20 @@ export interface OpenPage {
   readonly requests: readonly SentRequest[];
   readonly service: TestService;
   readonly folder: Map<string, string>;
+  readonly sandbox: TestFolder;
   readonly commands: readonly RunningCommand[];
   readonly serverReady: () => void;
   readonly answer: (...events: readonly WorkspaceSseEvent[]) => Promise<void>;
 }
 
+interface Pause {
+  left: number;
+  readonly end: AbortController;
+}
+
 const opened: Root[] = [];
+const pauses = new Set<Pause>();
+const startTimeout = AbortSignal.timeout.bind(AbortSignal);
 const environment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
 
 export const APP_FILES: Files = {
@@ -108,6 +133,7 @@ function versions(project: TestProject): readonly WorkspaceSnapshotSummary[] {
 
 function createSandbox() {
   const files = new Map<string, string>();
+  const state: TestFolder = { files, mounting: Promise.resolve(), refusedCommand: null };
   const commands: RunningCommand[] = [];
   let onReady: ((port: number, url: string) => void) | null = null;
   const mount = (tree: Parameters<Sandbox["mount"]>[0], prefix: string): void => {
@@ -124,7 +150,7 @@ function createSandbox() {
     mkdir: () => Promise.resolve(),
     rm: (path) => Promise.resolve(void files.delete(path)),
     readdir: () => Promise.resolve([...files.keys()]),
-    mount: (tree) => Promise.resolve(mount(tree, "")),
+    mount: (tree) => state.mounting.then(() => mount(tree, "")),
     exportFiles: () =>
       Promise.resolve({
         files: [...files].map(([path, text]) => ({ path, contents: new TextEncoder().encode(text) })),
@@ -133,6 +159,9 @@ function createSandbox() {
     snapshot: () => Promise.resolve(new Uint8Array()),
     restore: () => Promise.resolve(),
     spawn: (_shell, args, options) => {
+      if (state.refusedCommand !== null && args?.[1] === state.refusedCommand) {
+        return Promise.reject(new Error("The browser is out of memory."));
+      }
       const exit = Promise.withResolvers<number>();
       options?.signal?.addEventListener("abort", () => exit.resolve(143));
       commands.push({ command: args?.[1] ?? "", finish: exit.resolve });
@@ -152,7 +181,7 @@ function createSandbox() {
     onFsChange: () => () => undefined,
     teardown: () => undefined,
   };
-  return { sandbox, folder: files, commands, serverReady: () => onReady?.(5173, "about:blank") };
+  return { sandbox, state, commands, serverReady: () => onReady?.(5173, "about:blank") };
 }
 
 export async function openPage(options: {
@@ -162,10 +191,18 @@ export async function openPage(options: {
   readonly reply?: TestService["reply"];
 }): Promise<OpenPage> {
   environment.IS_REACT_ACT_ENVIRONMENT = true;
-  const projects = new Map((options.projects ?? []).map((project) => [project.id, { messages: [], ...project }]));
+  AbortSignal.timeout = (ms) => {
+    if (ms !== SAVE_PAUSE_MS && ms !== SAVE_RETRY_MS) return startTimeout(ms);
+    const pause = { left: ms, end: new AbortController() };
+    pauses.add(pause);
+    return pause.end.signal;
+  };
+  const projects = new Map<string, TestProject & ServedProject>(
+    (options.projects ?? []).map((project) => [project.id, { messages: [], ...project }]),
+  );
   const requests: SentRequest[] = [];
   const service: TestService = { projects, reply: options.reply ?? null };
-  const { sandbox, folder, commands, serverReady } = createSandbox();
+  const { sandbox, state, commands, serverReady } = createSandbox();
   let chat: ReadableStreamDefaultController<Uint8Array> | null = null;
 
   const respond = (path: string, body: string, init: RequestInit | undefined): Response => {
@@ -194,10 +231,10 @@ export async function openPage(options: {
     if (path === "/api/workspaces") {
       return Response.json([...projects.values()].map(({ id, title }) => workspace(id, title)));
     }
-    if (path.endsWith("/chat")) {
+    if (path.endsWith("/repair") || path.endsWith("/chat")) {
       const asked = projects.get(path.split("/")[3] ?? "");
-      const { prompt } = JSON.parse(body) as { readonly prompt: string };
-      if (asked && asked.messages.at(-1)?.content.text !== prompt) {
+      const { prompt } = JSON.parse(body) as { readonly prompt?: string };
+      if (prompt && asked && asked.messages.at(-1)?.content.text !== prompt) {
         asked.messages = [...asked.messages, message(`saved-${String(requests.length)}`, "user", prompt)];
       }
       const stream = new ReadableStream<Uint8Array>({
@@ -219,9 +256,16 @@ export async function openPage(options: {
       const kept = Object.entries(onlyChanges ? project.files : {}).filter(([name]) => !deletedPaths.includes(name));
       project.files = { ...Object.fromEntries(kept), ...files };
       const saved = { id: handEdit ? "by-hand" : `saved-${String(requests.length)}`, workspaceId: id, manifest: {} };
+      project.newest = { id: saved.id, handEdit: handEdit === true };
       return Response.json({ snapshot: { ...saved, archiveBlobKey: "", fileCount: 1, createdAt: 1 } }, { status: 201 });
     }
-    if (rest === "/snapshots/latest") return Response.json({ files: project.files });
+    if (rest === "/snapshots/latest") return Response.json({ snapshot: project.newest ?? null, files: project.files });
+    if (rest === "/checkpoints") {
+      const { label = "Checkpoint" } = JSON.parse(body) as CreateCheckpointRequest;
+      return Response.json({
+        snapshot: { id: "named", workspaceId: id, version: 9, label, fileCount: 1, createdAt: 1, isLatest: true },
+      });
+    }
     if (rest === "/snapshots") return Response.json({ workspaceId: id, snapshots: versions(project) });
     return Response.json({ error: "Not part of this test" }, { status: 404 });
   };
@@ -230,7 +274,8 @@ export async function openPage(options: {
     createPlatformApiClient((input, init) => {
       const path = input instanceof Request ? input.url : input.toString();
       const body = typeof init?.body === "string" ? init.body : "";
-      const request = { path, method: init?.method ?? "GET", body, keepalive: init?.keepalive === true };
+      const { keepalive = false, method = "GET", signal = null } = init ?? {};
+      const request = { path, method, body, keepalive, signal };
       requests.push(request);
       return service.reply?.(request) ?? Promise.resolve(respond(path, body, init));
     }),
@@ -254,7 +299,8 @@ export async function openPage(options: {
     store,
     requests,
     service,
-    folder,
+    folder: state.files,
+    sandbox: state,
     commands,
     serverReady,
     answer: (...events) =>
@@ -279,7 +325,18 @@ function nextTask(): Promise<void> {
   });
 }
 
-export async function settle(): Promise<void> {
+export function passTime(ms: number): void {
+  for (const pause of [...pauses]) {
+    pause.left -= ms;
+    if (pause.left > 0) continue;
+    pauses.delete(pause);
+    pause.end.abort();
+  }
+}
+
+export async function settle(ms = SAVE_PAUSE_MS): Promise<void> {
+  for (let turn = 0; turn < 20; turn += 1) await nextTask();
+  passTime(ms);
   for (let turn = 0; turn < 20; turn += 1) await nextTask();
 }
 
@@ -292,6 +349,8 @@ export async function openProject(store: PlatformStore, id: string): Promise<voi
 
 export async function closePages(): Promise<void> {
   for (const root of opened.splice(0)) await act(() => Promise.resolve(root.unmount()));
+  pauses.clear();
+  AbortSignal.timeout = startTimeout;
   document.body.replaceChildren();
   localStorage.clear();
   sessionStorage.clear();

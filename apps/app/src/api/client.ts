@@ -31,6 +31,7 @@ import type {
   ImportGitHubRepoResponse,
   InjectStripePaywallRequest,
   InjectViralGrowthRequest,
+  LatestSnapshotResponse,
   OperatorGoal,
   PlanChangeRequest,
   PlanChangeResponse,
@@ -203,6 +204,10 @@ export interface ByokStatusResponse {
 
 const MAX_KEEPALIVE_BYTES = 30_000;
 
+export function outlivesPage(payload: WorkspaceSnapshotPayload): boolean {
+  return payload.handEdit === true && new Blob([JSON.stringify(payload)]).size <= MAX_KEEPALIVE_BYTES;
+}
+
 export class ApiHttpError extends Error {
   readonly status: number;
   readonly payload: unknown;
@@ -247,7 +252,7 @@ export interface PlatformApiClient {
   importGitHubRepo?(body: ImportGitHubRepoRequest): Promise<ImportGitHubRepoResponse>;
   deleteWorkspace(id: string): Promise<void>;
   saveSnapshot(id: string, payload: WorkspaceSnapshotPayload): Promise<WorkspaceSnapshot>;
-  getLatestSnapshot(id: string): Promise<WorkspaceSnapshotPayload | null>;
+  getLatestSnapshot(id: string): Promise<LatestSnapshotResponse | null>;
   listSnapshots?(id: string): Promise<WorkspaceSnapshotListResponse>;
   getSnapshotDetail?(id: string, snapshotId: string): Promise<WorkspaceSnapshotDetailResponse>;
   restoreSnapshot?(id: string, snapshotId: string): Promise<WorkspaceSnapshotRestoreResponse>;
@@ -782,22 +787,20 @@ export function createPlatformApiClient(fetchFn: typeof fetch = fetch): Platform
     deleteWorkspace: (id) =>
       requestJson<void>(fetchFn, `/api/workspaces/${encodeURIComponent(id)}`, { method: "DELETE" }),
     saveSnapshot: async (id, payload) => {
-      const body = JSON.stringify(payload);
-      const outlivesPage = payload.handEdit === true && new Blob([body]).size <= MAX_KEEPALIVE_BYTES;
       const data = await requestJson<WorkspaceSnapshot | { readonly snapshot: WorkspaceSnapshot }>(
         fetchFn,
         `/api/workspaces/${encodeURIComponent(id)}/snapshots`,
         {
           method: "POST",
-          body,
-          ...(outlivesPage ? { keepalive: true } : {}),
+          body: JSON.stringify(payload),
+          ...(outlivesPage(payload) ? { keepalive: true } : {}),
         },
       );
       return "snapshot" in data ? data.snapshot : data;
     },
     getLatestSnapshot: async (id) => {
       try {
-        return await requestJson<WorkspaceSnapshotPayload>(
+        return await requestJson<LatestSnapshotResponse>(
           fetchFn,
           `/api/workspaces/${encodeURIComponent(id)}/snapshots/latest`,
         );
