@@ -131,6 +131,31 @@ describe("typing in a file that the AI writes", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("opens the file for typing at once after Stop and in another project, and an old save that ends late changes nothing", async () => {
+    const page = await openPage({ projects: [SHOP, { ...SHOP, id: "ws-2", title: "Bakery" }], open: "ws-1" });
+    const taken = () => page.store.getSnapshot().fileTakenByAi;
+    const slowSave = Promise.withResolvers<Response>();
+    const waitForSaveOf = async (id: string, save: Promise<Response>) => {
+      await ask(page);
+      await type(page, "src/App.tsx", "typed");
+      page.service.reply = (request) => (isSave(request) && request.path.includes(id) ? save : null);
+      await page.answer(byAi("src/App.tsx", "by the AI"));
+      expect(taken()).toBe("src/App.tsx");
+    };
+    await waitForSaveOf("ws-1", slowSave.promise);
+    await run(() => page.store.stopStreaming());
+    expect([taken(), shown(page)["src/App.tsx"]]).toEqual([null, "typed"]);
+
+    await run(() => page.store.openWorkspace("ws-2"));
+    await waitForSaveOf("ws-2", new Promise(() => undefined));
+    await run(() => slowSave.resolve(Response.json({ snapshot: { id: "by-hand", fileCount: 3, createdAt: 1 } })));
+    expect(taken()).toBe("src/App.tsx");
+    await run(() => page.store.openWorkspace("ws-1"));
+    expect(taken()).toBeNull();
+    expect(shown(page)["src/App.tsx"]).toBe("typed");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("comes back after Stop and after an answer that broke off", async () => {
     for (const end of ["stop", "broken"]) {
       const page = await openPage({ projects: [SHOP], open: "ws-1" });

@@ -76,10 +76,21 @@ function takeOver(
   work.byCommands = dropPaths(work.byCommands, paths);
 }
 
+function closeForTyping(kernel: StoreKernel, signal: AbortSignal, path: string): () => void {
+  const reopen = () => kernel.setState({ fileTakenByAi: null });
+  signal.addEventListener("abort", reopen, { once: true });
+  kernel.setState({ fileTakenByAi: path });
+  return () => {
+    signal.removeEventListener("abort", reopen);
+    if (!signal.aborted) reopen();
+  };
+}
+
 export async function writeForAi(kernel: StoreKernel, work: AiWork, op: ChatFileAction): Promise<boolean> {
   const { projectId, signal, typed } = work;
   const controller = await kernel.ensureStudioController();
-  kernel.setState({ fileTakenByAi: op.path });
+  if (signal.aborted) return false;
+  const reopen = closeForTyping(kernel, signal, op.path);
   try {
     if (typed.has(op.path) && kernel.saves.isUnsaved(projectId, op.path)) {
       const problem = await kernel.saves.flush(projectId);
@@ -97,7 +108,7 @@ export async function writeForAi(kernel: StoreKernel, work: AiWork, op: ChatFile
     await controller.applyFileOps([op]);
     return true;
   } finally {
-    kernel.setState({ fileTakenByAi: null });
+    reopen();
   }
 }
 
