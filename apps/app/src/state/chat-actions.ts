@@ -216,9 +216,10 @@ async function makeProject(
   kernel: StoreKernel,
   input: CreateWorkspaceInput,
   request: PromptDraft,
-  tab?: StudioTab,
+  { onMade, tab }: { readonly onMade?: (projectId: string) => void; readonly tab?: StudioTab },
 ): Promise<Workspace | null> {
   const workspace = await api.createWorkspace(input);
+  onMade?.(workspace.id);
   if (!kernel.getState().auth.authenticated) return null;
   kernel.setState({
     workspaces: [workspace, ...kernel.getState().workspaces.filter((item) => item.id !== workspace.id)],
@@ -242,7 +243,8 @@ async function ensureWorkspaceForPrompt(
   kernel: StoreKernel,
   request: PromptDraft,
   forceStudio: boolean,
-  freeMode?: FreeWorkspaceMode,
+  freeMode: FreeWorkspaceMode | undefined,
+  onMade: (projectId: string) => void,
 ): Promise<Workspace | null> {
   const { activeWorkspace, route } = kernel.getState();
   if (route.kind === "studio") {
@@ -258,7 +260,7 @@ async function ensureWorkspaceForPrompt(
     ...(freeMode ? { freeMode } : {}),
     ...(freeMode === "starter" ? { freeStarter: true } : {}),
   };
-  return makeProject(api, kernel, input, request);
+  return makeProject(api, kernel, input, request, { onMade });
 }
 
 function openStudioForBuild(kernel: StoreKernel, workspaceId: string): void {
@@ -931,12 +933,6 @@ async function endTurn(
   work.stopWatching();
 }
 
-function findPlaceOfRequest(kernel: StoreKernel, startedAt: PlatformSnapshot): string | undefined {
-  const shown = findShownProjectId(kernel.getState());
-  const wasThere = startedAt.workspaces.some(({ id }) => id === shown);
-  return wasThere ? findShownProjectId(startedAt) : shown;
-}
-
 const startingTurns = new WeakSet<StoreKernel>();
 
 function showSending(kernel: StoreKernel, prompt: string): () => void {
@@ -988,7 +984,7 @@ async function runPromptTurn(
   let isAsked = false;
   let isAnswered = false;
   let askedBy: string | undefined;
-  const startedAt = kernel.getState();
+  let place = findShownProjectId(kernel.getState());
   const stopShowingPrompt = showSending(kernel, prompt);
   try {
     if (!kernel.getState().auth.authenticated) {
@@ -1017,7 +1013,9 @@ async function runPromptTurn(
 
     askedBy = kernel.getState().auth.user?.id;
     const draft = { text: prompt, ...(safeAttachments ? { attachments: safeAttachments } : {}) };
-    const workspace = await ensureWorkspaceForPrompt(api, kernel, draft, forceStudio, freeMode);
+    const workspace = await ensureWorkspaceForPrompt(api, kernel, draft, forceStudio, freeMode, (projectId) => {
+      place = projectId;
+    });
     clearPendingPrompt();
     if (!workspace) return;
     const { chatIntent, lockedFiles, messages, route: page, viewState } = kernel.getState();
@@ -1143,8 +1141,7 @@ async function runPromptTurn(
     }
     if (isAsked && !(err instanceof ApiHttpError || err instanceof UnreachableError)) abort?.abort(PAGE_FAILED);
     if (turn) await undoAiWork(kernel, turn.work);
-    const place = turn?.workspaceId ?? findPlaceOfRequest(kernel, startedAt);
-    handleTurnError(err, kernel, prompt, forceStudio, safeAttachments, place);
+    handleTurnError(err, kernel, prompt, forceStudio, safeAttachments, turn?.workspaceId ?? place);
   } finally {
     stopShowingPrompt();
     stopShowingStart?.();
@@ -1295,7 +1292,7 @@ export function createChatAndRepairActions(
         ...(freeMode ? { freeMode } : {}),
         ...(freeMode === "starter" ? { freeStarter: true } : {}),
       };
-      if (!(await makeProject(api, kernel, input, { text: suggestion.seedPrompt }, "preview"))) return;
+      if (!(await makeProject(api, kernel, input, { text: suggestion.seedPrompt }, { tab: "preview" }))) return;
       stopShowingPrompt();
       await sendPrompt(suggestion.seedPrompt, true);
     } catch (err) {

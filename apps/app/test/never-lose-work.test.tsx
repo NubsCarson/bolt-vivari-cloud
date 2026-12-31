@@ -751,6 +751,31 @@ describe("making a project on slow internet", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("gives the text back at home, not in a copy that was made meanwhile, when the new one is refused", async () => {
+    const copy = { ...SHOP, id: "ws-copy", title: "Shop copy" };
+    const page = await openPage({
+      projects: [SHOP, copy],
+      reply: ({ method, path }) =>
+        method === "GET" && path === "/api/workspaces" ? Promise.resolve(Response.json([{ ...MADE, title: "Shop", mode: "studio" }])) : null,
+    });
+    const slow = Promise.withResolvers<Response>();
+    page.service.reply = (request) => {
+      if (isCreate(request)) return slow.promise;
+      return request.path.endsWith("/duplicate")
+        ? Promise.resolve(Response.json({ ...MADE, id: copy.id, title: copy.title, mode: "studio" }))
+        : null;
+    };
+    await write(page, "a coin flip game");
+    await run(() => enter(page));
+    await run(() => page.store.duplicateWorkspace("ws-1"));
+    expect(page.store.getSnapshot().activeWorkspace?.id).toBe(copy.id);
+    await run(() => slow.resolve(Response.json({ error: "Your Free plan holds 3 projects." }, { status: 403 })));
+    expect([box(page), alertText(page)]).toEqual(["", "Your Free plan holds 3 projects."]);
+    await run(() => page.store.returnHome());
+    expect(box(page)).toBe("a coin flip game");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("shows nothing of it to the next person when somebody signed out before it was made", async () => {
     for (const isMade of [true, false]) {
       const page = await openPage({ projects: [SHOP] });
