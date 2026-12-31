@@ -35,6 +35,7 @@ import {
   isHybridFreeModeAvailable,
   isPersonalContextAvailable,
   isRealFreeTierAccount,
+  isSending,
   isUsingFreeStarterLane,
 } from "../state/types.ts";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
@@ -497,12 +498,12 @@ function ProjectsDashboardSection({
 }
 
 function HomeConversation({ snapshot, store }: ChatHomeProps) {
-  if (snapshot.activeWorkspace?.mode !== "chat") return null;
-  const turns = snapshot.messages.filter((message) =>
-    message.content.text && (message.role === "user" || message.role === "assistant")
-  );
-  const draft = snapshot.busyChat ? snapshot.streamingDraft?.text : null;
-  if (turns.length === 0 && !snapshot.busyChat) return null;
+  const { activeWorkspace, busyChat, messages, startingPrompt, streamingDraft } = snapshot;
+  const isChat = activeWorkspace?.mode === "chat";
+  const isWorking = startingPrompt !== null || (isChat && busyChat);
+  const turns = isChat ? messages.filter(({ content, role }) => content.text && (role === "user" || role === "assistant")) : [];
+  const draft = isChat && busyChat ? streamingDraft?.text : null;
+  if (turns.length === 0 && !isWorking) return null;
 
   return (
     <section aria-label="Current conversation" className="flex flex-col gap-3">
@@ -514,7 +515,10 @@ function HomeConversation({ snapshot, store }: ChatHomeProps) {
           <CutOffNote message={message} snapshot={snapshot} store={store} />
         </div>
       ))}
-      {snapshot.busyChat && (
+      {startingPrompt !== null && (
+        <p className="self-end rounded-xl bg-muted px-3 py-2 text-sm whitespace-pre-wrap">{startingPrompt}</p>
+      )}
+      {isWorking && (
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <Spinner size="sm" aria-hidden />
           <span>Working on it...</span>
@@ -533,7 +537,8 @@ function PersonalizedSuggestionsSection({
   readonly snapshot: PlatformSnapshot;
   readonly store: PlatformStore;
 }) {
-  const { auth, context, busyContext, busyChat } = snapshot;
+  const { auth, context, busyContext } = snapshot;
+  const busyChat = isSending(snapshot);
   if (!auth.authenticated || !context.connected || !context.profile) return null;
   const activeSuggestions = context.suggestions
     .filter((item) => item.status === "active")
@@ -692,11 +697,11 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
     workspaces,
     busyContext,
     busyAuth,
-    busyChat,
     busyEnhance,
     selectedLane,
     health,
   } = snapshot;
+  const busyChat = isSending(snapshot);
   const chatId = snapshot.activeWorkspace?.mode === "chat" ? snapshot.activeWorkspace.id : null;
   const [composer, setComposer] = useState({ chatId, box: 0 });
   if (composer.chatId !== chatId) {
@@ -767,7 +772,7 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
             onLaneChange={(lane) => store.setLane(lane)}
             onSubmit={(prompt, attachments) => void store.sendPrompt(prompt, false, attachments)}
             onEnhance={auth.authenticated ? (prompt) => store.enhancePrompt(prompt) : undefined}
-            onStop={() => store.stopStreaming()}
+            onStop={snapshot.busyChat ? () => store.stopStreaming() : undefined}
           />
 
           <FreeAiContinueCard snapshot={snapshot} store={store} />

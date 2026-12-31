@@ -194,6 +194,7 @@ export async function openPage(options: {
   readonly tier?: "free" | "pro";
   readonly open?: string;
   readonly reply?: TestService["reply"];
+  readonly loadsItself?: boolean;
 }): Promise<OpenPage> {
   environment.IS_REACT_ACT_ENVIRONMENT = true;
   AbortSignal.timeout = (ms) => {
@@ -285,7 +286,7 @@ export async function openPage(options: {
       return service.reply?.(request) ?? Promise.resolve(respond(path, body, init));
     }),
     {
-      autoHydrate: false,
+      autoHydrate: options.loadsItself === true,
       controllerFactory: () => createVivariStudioController({ bootRuntime: () => Promise.resolve(sandbox) }),
     },
   );
@@ -294,7 +295,7 @@ export async function openPage(options: {
   opened.push(root);
   await act(async () => {
     root.render(<PlatformApp store={store} />);
-    void store.hydrate();
+    if (!options.loadsItself) void store.hydrate();
     await settle();
   });
   if (options.open) await openProject(store, options.open);

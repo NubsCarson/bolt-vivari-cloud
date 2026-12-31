@@ -304,6 +304,7 @@ export interface PlatformSnapshot {
   readonly busyAuth: boolean;
   readonly busyContext: boolean;
   readonly busyChat: boolean;
+  readonly startingPrompt: string | null;
   readonly busyEnhance: boolean;
   readonly busyBilling: boolean;
   readonly viewState: StudioViewState;
@@ -372,6 +373,10 @@ export function findShownProjectId({
 }: Pick<PlatformSnapshot, "activeWorkspace" | "route">): string | undefined {
   if (route.kind === "studio") return route.workspaceId;
   return activeWorkspace?.mode === "chat" ? activeWorkspace.id : undefined;
+}
+
+export function isSending({ busyChat, startingPrompt }: Pick<PlatformSnapshot, "busyChat" | "startingPrompt">): boolean {
+  return busyChat || startingPrompt !== null;
 }
 
 export function findUnsentPrompt(snapshot: PlatformSnapshot): UnsentPrompt | null {

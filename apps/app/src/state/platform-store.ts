@@ -172,6 +172,7 @@ function createInitialSnapshot(): PlatformSnapshot {
     busyAuth: false,
     busyContext: false,
     busyChat: false,
+    startingPrompt: null,
     busyEnhance: false,
     busyBilling: false,
     viewState: "ANON_HOME",

@@ -45,6 +45,7 @@ import {
   findUnsentPrompt,
   getFreeStarterStatus,
   isHybridFreeModeAvailable,
+  isSending,
   isUsingFreeStarterLane,
 } from "../state/types.ts";
 import { type AppPhase, findShownProject, isWorkspaceOpening, resolveAppPhase } from "./app-phase.ts";
@@ -468,7 +469,7 @@ function StudioChatRail({
         <PromptComposer
           lane={selectedLane}
           tier={tier}
-          busy={busyChat}
+          busy={isSending(snapshot)}
           disabled={workspaceOpening}
           busyEnhance={busyEnhance}
           compact
@@ -496,7 +497,7 @@ function StudioChatRail({
           onLaneChange={(lane) => store.setLane(lane)}
           onSubmit={(prompt, attachments) => void store.sendPrompt(prompt, true, attachments)}
           onEnhance={(prompt) => store.enhancePrompt(prompt)}
-          onStop={() => store.stopStreaming()}
+          onStop={busyChat ? () => store.stopStreaming() : undefined}
         />
       </div>
     </section>

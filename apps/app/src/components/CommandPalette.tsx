@@ -19,7 +19,7 @@ import {
 import { Input, Kbd, NativeDialog } from "@repo/ui";
 import type { PlatformSnapshot, PlatformStore } from "../state/platform-store.ts";
 import { QUICK_BUILD_STARTERS } from "../state/starters.ts";
-import { isPersonalContextAvailable } from "../state/types.ts";
+import { isPersonalContextAvailable, isSending } from "../state/types.ts";
 
 export interface CommandPaletteProps {
   readonly snapshot: PlatformSnapshot;
@@ -183,7 +183,7 @@ function CommandPaletteContent({ snapshot, store }: CommandPaletteProps) {
       icon: "workspace",
       run: () => closeAnd(() => void store.openWorkspace(ws.id)),
     })),
-    ...(snapshot.busyChat ? [] : QUICK_BUILD_STARTERS).map((starter): PaletteItem => ({
+    ...(isSending(snapshot) ? [] : QUICK_BUILD_STARTERS).map((starter): PaletteItem => ({
       id: `starter-${starter.id}`,
       group: "Starters",
       label: starter.label,
@@ -323,7 +323,7 @@ function CommandPaletteContent({ snapshot, store }: CommandPaletteProps) {
 
       <div className="flex items-center justify-between border-t border-border pt-2.5 text-xs text-muted-foreground">
         <span>
-          {snapshot.busyChat ? "Starters come back when the build is done." : "Press Enter to run first match"}
+          {isSending(snapshot) ? "Starters come back when the build is done." : "Press Enter to run first match"}
         </span>
         <span className="inline-flex items-center gap-1">
           <Kbd>Esc</Kbd>

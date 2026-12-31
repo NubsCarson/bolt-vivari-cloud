@@ -30,6 +30,21 @@ const run = (work: () => unknown) =>
     void work();
     await settle();
   });
+const button = (page: OpenPage, name: string) =>
+  [...page.container.querySelectorAll("button")].find((item) =>
+    [item.textContent?.trim(), item.getAttribute("aria-label"), item.querySelector("span.font-semibold")?.textContent].includes(name),
+  );
+const write = (page: OpenPage, text: string) =>
+  run(() => {
+    const field = page.container.querySelector<HTMLTextAreaElement>('textarea[name="prompt"]');
+    if (!field) throw new Error("The page shows its message box");
+    Reflect.set(HTMLTextAreaElement.prototype, "value", text, field);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+const enter = (page: OpenPage) =>
+  page.container
+    .querySelector('textarea[name="prompt"]')
+    ?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
 const leaving = () => {
   const event = new Event("beforeunload", { cancelable: true });
   window.dispatchEvent(event);
@@ -461,5 +476,120 @@ describe("opening, stopping and signing out", () => {
     expect(page.container.textContent).not.toContain("Try sandbox demo");
     expect(page.store.getSnapshot().health?.allowDemoMode).toBe(false);
     expect(alertText(page)).toBeNull();
+  });
+});
+
+describe("making a project on slow internet", () => {
+  afterEach(closePages);
+  const isCreate = ({ method, path }: SentRequest) => method === "POST" && path === "/api/workspaces";
+  const created = (page: OpenPage) => page.requests.filter(isCreate).length;
+  const SIGNED_IN = {
+    authenticated: true,
+    user: { id: "u-1", name: "Sam Stranger", email: "sam@example.test", avatarUrl: null },
+    scopes: [],
+    hasContextScopes: false,
+    isDemo: false,
+    billing: { tier: "pro", availableBalanceCents: 0, paidEntitlementActive: true, paidAiActive: true },
+  };
+  const MADE = { id: "ws-1", title: "Coins", mode: "chat", runtimeAdapter: "platform_gateway" };
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("shows at once that it works, and makes one project however often it is asked", async () => {
+    const page = await openPage({ projects: [SHOP] });
+    const slow = Promise.withResolvers<Response>();
+    page.service.reply = (request) => (isCreate(request) ? slow.promise : null);
+    await write(page, "a coin flip game");
+    await run(() => {
+      enter(page);
+      enter(page);
+    });
+    expect(page.container.textContent).toContain("a coin flip game");
+    expect(page.container.textContent).toContain("Working on it...");
+    expect(button(page, "Stop generation")).toBeUndefined();
+    expect(page.container.querySelector<HTMLTextAreaElement>("#home-prompt-input")?.readOnly).toBe(true);
+    expect(button(page, "Habit Dashboard")?.disabled).toBe(true);
+    await run(() => page.store.sendPrompt("a coin flip game"));
+    expect(created(page)).toBe(1);
+
+    await run(() => slow.resolve(Response.json(MADE)));
+    expect(created(page)).toBe(1);
+    expect(sent(page, "/chat")).toHaveLength(1);
+    expect(button(page, "Stop generation")).toBeDefined();
+    expect(page.container.textContent?.split("a coin flip game")).toHaveLength(2);
+    await page.answer({ type: "token", delta: "Heads." }, { type: "done", finishReason: "stop", messageId: "m-2" });
+    expect(page.container.textContent).not.toContain("Working on it...");
+    expect(page.store.getSnapshot().startingPrompt).toBeNull();
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("does so too when the page itself is still loading", async () => {
+    const slow = Promise.withResolvers<undefined>();
+    let waits = true;
+    const page = await openPage({
+      projects: [SHOP],
+      loadsItself: true,
+      reply: ({ path }) => {
+        if (!waits || path !== "/api/auth/me") return null;
+        waits = false;
+        return slow.promise.then(() => Response.json(SIGNED_IN));
+      },
+    });
+    await write(page, "a coin flip game");
+    await run(() => {
+      enter(page);
+      void page.store.sendPrompt("a coin flip game");
+    });
+    expect(page.store.getSnapshot().initialized).toBe(false);
+    expect(page.container.textContent).toContain("Working on it...");
+    expect(created(page)).toBe(0);
+    await run(() => slow.resolve(undefined));
+    expect(created(page)).toBe(1);
+    expect(sent(page, "/chat")).toHaveLength(1);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("makes one project after a double click on a template, and can start the next one when that failed", async () => {
+    const page = await openPage({ projects: [SHOP] });
+    let slow = Promise.withResolvers<Response>();
+    page.service.reply = (request) => (isCreate(request) ? slow.promise : null);
+    await run(() => {
+      button(page, "Habit Dashboard")?.click();
+      button(page, "Habit Dashboard")?.click();
+    });
+    expect(created(page)).toBe(1);
+    expect(page.container.textContent).toContain("Working on it...");
+    await run(() => slow.reject(new TypeError("Failed to fetch")));
+    expect(page.container.textContent).not.toContain("Working on it...");
+    expect(alertText(page)).toContain("Could not reach Vibecel.");
+    expect(box(page)).toContain("habit");
+
+    slow = Promise.withResolvers<Response>();
+    await run(() => button(page, "Habit Dashboard")?.click());
+    await run(() => slow.resolve(Response.json({ ...MADE, mode: "studio" })));
+    expect(created(page)).toBe(2);
+    expect(sent(page, "/chat")).toHaveLength(1);
+    expect(alertText(page)).toBeNull();
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("makes one copy after a double click on Fork, and another one when it is asked again later", async () => {
+    const messages = [message("m-1", "user", "A shop"), message("m-2", "assistant", "Here it is.")];
+    const page = await openPage({ projects: [{ ...SHOP, messages }, { ...CLOCK, messages }], open: "ws-1" });
+    let slow = Promise.withResolvers<Response>();
+    page.service.reply = ({ path }) => (path.endsWith("/fork") ? slow.promise : null);
+    await run(() => {
+      button(page, "Fork")?.click();
+      button(page, "Fork")?.click();
+    });
+    expect(sent(page, "/fork")).toHaveLength(1);
+    await run(() => slow.resolve(Response.json({ error: "This version is no longer kept." }, { status: 404 })));
+    expect(alertText(page)).toBe("This version is no longer kept.");
+
+    slow = Promise.withResolvers<Response>();
+    await press(page, "Fork");
+    await run(() => slow.resolve(Response.json({ workspace: { ...MADE, id: "ws-2", mode: "studio" } })));
+    expect(page.store.getSnapshot().activeWorkspace?.id).toBe("ws-2");
+    await press(page, "Fork");
+    expect(sent(page, "/fork")).toHaveLength(3);
   });
 });

@@ -480,13 +480,16 @@ function createHistoryActions(
     }
   };
 
+  let forking = false;
   const forkWorkspace = async (input?: {
     readonly title?: string;
     readonly upToMessageId?: string;
   }): Promise<void> => {
     const state = kernel.getState();
     const workspaceId = state.activeWorkspace?.id;
-    if (!workspaceId || !api.forkWorkspace) return;
+    if (forking || !workspaceId || !api.forkWorkspace) return;
+    forking = true;
+    let copyId: string;
     try {
       if (await kernel.saves.flush(workspaceId)) return;
       const freeMode = resolveFreeWriteMode(state);
@@ -496,6 +499,7 @@ function createHistoryActions(
         ...(freeMode ? { freeMode } : {}),
         ...(freeMode === "starter" ? { freeStarter: true } : {}),
       });
+      copyId = res.workspace.id;
       const cur = kernel.getState();
       kernel.setState({
         workspaces: sortWorkspaces([
@@ -505,12 +509,15 @@ function createHistoryActions(
         urgentAlert: null,
         announcement: `Forked project as ${res.workspace.title}.`,
       });
-      await openWorkspace(res.workspace.id);
     } catch (err) {
       kernel.setState({
         urgentAlert: err instanceof Error ? err.message : "Could not fork project.",
       });
+      return;
+    } finally {
+      forking = false;
     }
+    await openWorkspace(copyId);
   };
 
   return { createCheckpoint, rewindWorkspace, forkWorkspace };

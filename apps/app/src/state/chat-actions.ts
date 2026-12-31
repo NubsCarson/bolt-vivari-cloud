@@ -887,6 +887,20 @@ async function endTurn(
   work.stopWatching();
 }
 
+const startingTurns = new WeakSet<StoreKernel>();
+
+function showSending(kernel: StoreKernel, prompt: string): () => void {
+  let isShown = true;
+  startingTurns.add(kernel);
+  kernel.setState({ startingPrompt: prompt });
+  return () => {
+    if (!isShown) return;
+    isShown = false;
+    startingTurns.delete(kernel);
+    kernel.setState({ startingPrompt: null });
+  };
+}
+
 async function runPromptTurn(
   api: PlatformApiClient,
   kernel: StoreKernel,
@@ -901,7 +915,7 @@ async function runPromptTurn(
 ): Promise<void> {
   const prompt = rawPrompt.trim();
   const safeAttachments = attachments && attachments.length > 0 ? [...attachments] : undefined;
-  if (!prompt || kernel.getState().busyChat) return;
+  if (!prompt || kernel.getState().busyChat || startingTurns.has(kernel)) return;
 
   const goalMatch = GOAL_COMMAND_PATTERN.exec(prompt);
   if (goalMatch && onGoalCommand) {
@@ -923,6 +937,7 @@ async function runPromptTurn(
   let stopShowingStart: (() => void) | null = null;
   let isAsked = false;
   let isAnswered = false;
+  const stopShowingPrompt = showSending(kernel, prompt);
   try {
     if (!kernel.getState().auth.authenticated) {
       if (kernel.getState().health?.allowDemoMode === false) {
@@ -1018,6 +1033,7 @@ async function runPromptTurn(
       viewState: isStudio ? "STUDIO_BUILDING" : viewState,
       announcement: "Generating response.",
     });
+    stopShowingPrompt();
     showDraft(kernel, running);
     if (route.kind === "puter") keepRunningPrompt(workspace.id, prompt);
 
@@ -1074,6 +1090,7 @@ async function runPromptTurn(
     if (turn) await undoAiWork(kernel, turn.work);
     handleTurnError(err, kernel, prompt, forceStudio, safeAttachments, turn?.workspaceId);
   } finally {
+    stopShowingPrompt();
     stopShowingStart?.();
     stopHolding?.();
     if (turn && request) await endTurn(api, kernel, turn, request);
@@ -1114,7 +1131,13 @@ export function createChatAndRepairActions(
     attachments?: readonly ImageAttachment[],
     overrideChatIntent?: ChatIntent,
   ): Promise<void> => {
-    if (!kernel.getState().initialized) await options?.whenReady?.();
+    const { initialized, startingPrompt } = kernel.getState();
+    if (!initialized) {
+      if (startingPrompt !== null) return;
+      kernel.setState({ startingPrompt: rawPrompt.trim() || null });
+      await options?.whenReady?.();
+      kernel.setState({ startingPrompt: null });
+    }
     handEdits.aiTookOver();
     await runPromptTurn(
       api,
@@ -1179,6 +1202,8 @@ export function createChatAndRepairActions(
   };
 
   const launchSuggestion = async (suggestion: BuildSuggestion): Promise<void> => {
+    if (kernel.getState().busyChat || startingTurns.has(kernel)) return;
+    const stopShowingPrompt = showSending(kernel, suggestion.seedPrompt);
     try {
       if (!kernel.getState().auth.authenticated) {
         if (kernel.getState().health?.allowDemoMode === false) {
@@ -1225,11 +1250,14 @@ export function createChatAndRepairActions(
       });
       kernel.transitionToStudio(workspace.id, "STUDIO_BOOTING");
       await kernel.ensureStudioController();
+      stopShowingPrompt();
       await sendPrompt(suggestion.seedPrompt, true);
     } catch (err) {
       kernel.setState({
         urgentAlert: err instanceof Error ? err.message : "Failed to launch suggested build.",
       });
+    } finally {
+      stopShowingPrompt();
     }
   };
 
