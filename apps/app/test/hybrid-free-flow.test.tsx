@@ -677,6 +677,34 @@ describe("Hybrid Free AI & /auth/puter Bridge", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("asks the free AI to repair a broken app after the last free build", async () => {
+    const mock = makeHybridMockApi({
+      freeStarter: { enabled: true, dailyLimit: 3, usedToday: 3, remainingToday: 0, globalExhausted: false },
+    });
+    const repairs: Array<boolean | undefined> = [];
+    const store = createPlatformStore(
+      {
+        ...mock.api,
+        streamRepair: async function* (_workspaceId, body) {
+          await Promise.resolve();
+          repairs.push(body.freeStarter);
+          yield { type: "done", finishReason: "stop" };
+        },
+      },
+      {
+        autoHydrate: false,
+        controllerFactory: () => createTestStudioController(),
+        puterSdk: makeMockPuterSdk({ signedIn: false }),
+        navigate: () => undefined,
+      },
+    );
+    await store.hydrate();
+    await store.openWorkspace("ws-broken");
+    await store.triggerRepair("SyntaxError: Unterminated string", 1);
+    expect(repairs).toEqual([true]);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("runs client-side Puter AI when connected, updates Vivari files, syncs messages, and saves snapshots with freeMode puter", async () => {
     const mock = makeHybridMockApi({
       freeStarter: {

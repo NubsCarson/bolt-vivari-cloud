@@ -61,6 +61,7 @@ export const FREE_STREAM_TIMEOUT_MS = 150_000;
 export const FREE_STARTER_MAX_OUTPUT_TOKENS = 8_192;
 export const DEFAULT_FREE_STARTER_TURNS_PER_USER = 3;
 export const DEFAULT_FREE_STARTER_DAILY_CAP = 800;
+const FREE_STARTER_TRIES = 3;
 export const FREE_DAILY_TURN_CAP_PER_USER = 20;
 export const FREE_DAILY_TURN_CAP_GLOBAL = 200;
 export const MAX_GLOBAL_CONCURRENT_STREAMS = 20;
@@ -235,8 +236,14 @@ export interface ChatRouteDeps {
     now: number,
     userLimit: number,
     globalLimit: number,
+    kind?: StarterTurnKind,
   ) => "allowed" | "user_limit" | "global_limit";
-  readonly returnFreeStarterTurn?: (userId: string, takenAt: number, userLimit: number) => void;
+  readonly returnFreeStarterTurn?: (
+    userId: string,
+    takenAt: number,
+    userLimit: number,
+    kind?: StarterTurnKind,
+  ) => void;
   readonly billing: ChatBillingPort;
   readonly resolveRuntimeAdapter: (
     session: ChatRouteSession,
@@ -264,9 +271,12 @@ interface StreamGuardState {
     | { readonly ok: false; readonly response: Response };
 }
 
+type StarterTurnKind = "build" | "repair";
+
 interface FreeDailyLimiterState {
   consume(
     userId: string,
+    kind?: StarterTurnKind,
   ): { readonly ok: true; readonly giveBack?: () => void } | { readonly ok: false; readonly response: Response };
 }
 
@@ -458,7 +468,7 @@ function createFreeStarterTurnLimiter(
   clock: () => number,
 ): FreeDailyLimiterState {
   return {
-    consume(userId) {
+    consume(userId, kind = "build") {
       if (!consumeStarterTurn) {
         return {
           ok: false,
@@ -472,7 +482,7 @@ function createFreeStarterTurnLimiter(
         };
       }
       const takenAt = clock();
-      const admission = consumeStarterTurn(userId, takenAt, userLimit, globalLimit);
+      const admission = consumeStarterTurn(userId, takenAt, userLimit, globalLimit, kind);
       if (admission === "global_limit") {
         return {
           ok: false,
@@ -497,7 +507,7 @@ function createFreeStarterTurnLimiter(
           ),
         };
       }
-      return { ok: true, giveBack: () => returnStarterTurn?.(userId, takenAt, userLimit) };
+      return { ok: true, giveBack: () => returnStarterTurn?.(userId, takenAt, userLimit, kind) };
     },
   };
 }
@@ -1187,6 +1197,22 @@ async function finalizeCompletedStreamTurn(input: {
   enqueue({ type: "done", finishReason });
 }
 
+async function* retryWhileBusy(start: () => AsyncIterable<AgentStreamEvent>): AsyncGenerator<AgentStreamEvent> {
+  for (let tries = 1; ; tries += 1) {
+    let events = 0;
+    let busy = false;
+    for await (const event of start()) {
+      if (events === 0 && tries < FREE_STARTER_TRIES && event.type === "error" && event.code.endsWith("_429")) {
+        busy = true;
+        break;
+      }
+      events += 1;
+      yield event;
+    }
+    if (!busy) return;
+  }
+}
+
 function createMeteredSseResponse(params: StreamExecutionParams): Response {
   const encoder = new TextEncoder();
   let holdFinalized = false;
@@ -1743,7 +1769,8 @@ async function executeRepairRequest(
         return dailyCheck.response;
       }
     } else if (isPlatformFreeStarter) {
-      const starterCheck = freeStarterLimiter.consume(session.user.id);
+      const repairCheck = freeStarterLimiter.consume(session.user.id, "repair");
+      const starterCheck = repairCheck.ok ? repairCheck : freeStarterLimiter.consume(session.user.id);
       if (!starterCheck.ok) {
         slot.release();
         return starterCheck.response;
@@ -1842,9 +1869,9 @@ async function executeRepairRequest(
       ...(wireMaxPrice ? { wireMaxPrice } : {}),
       onUpstreamDispatched,
     };
-    const sourceStream = (
-      runtimeAdapter.planRepair as (input: PlatformPlanRepairInput) => AsyncIterable<AgentStreamEvent>
-    )(repairInput);
+    const planRepair = () =>
+      (runtimeAdapter.planRepair as (input: PlatformPlanRepairInput) => AsyncIterable<AgentStreamEvent>)(repairInput);
+    const sourceStream = isPlatformFreeStarter ? retryWhileBusy(planRepair) : planRepair();
 
     return createMeteredSseResponse({
       requestSignal: effectiveSignal,
@@ -2196,9 +2223,9 @@ async function executeChatRequest(
       ...(prepared.wireMaxPrice ? { wireMaxPrice: prepared.wireMaxPrice } : {}),
       onUpstreamDispatched,
     };
-    const sourceStream = (
-      runtimeAdapter.streamTurn as (input: PlatformStreamTurnInput) => AsyncIterable<AgentStreamEvent>
-    )(streamInput);
+    const streamTurn = () =>
+      (runtimeAdapter.streamTurn as (input: PlatformStreamTurnInput) => AsyncIterable<AgentStreamEvent>)(streamInput);
+    const sourceStream = isPlatformFreeStarter ? retryWhileBusy(streamTurn) : streamTurn();
 
     return createMeteredSseResponse({
       requestSignal: effectiveSignal,

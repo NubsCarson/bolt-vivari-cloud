@@ -954,7 +954,7 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
               selectedFilePath={selectedFilePath}
               theme={resolvedTheme}
               onSelectFile={(path) => store.selectFile(path)}
-              onChangeContent={(path, content) => void store.updateFileContent(path, content)}
+              onChangeContent={(path, content) => store.updateFileContent(path, content)}
               onCreateFile={(path, content) => void store.createFile(path, content)}
               onRenameFile={(oldPath, newPath) => void store.renameFile(oldPath, newPath)}
               onDeleteFile={(path) => void store.deleteFile(path)}

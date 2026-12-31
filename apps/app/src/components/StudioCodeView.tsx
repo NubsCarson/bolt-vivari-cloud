@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import type { VivariFileNode } from "@repo/contracts";
 import { Badge, Button, Input, Textarea } from "@repo/ui";
-import { type MountedCodeEditor, loadVivariStudioModule } from "../vivari/bridge.ts";
+import { createEditorBinding } from "../vivari/editor-binding.ts";
 
 export interface StudioCodeViewProps {
   readonly fileTree: readonly VivariFileNode[];
@@ -32,7 +32,7 @@ export interface StudioCodeViewProps {
   readonly selectedFilePath: string | null;
   readonly theme: "light" | "dark";
   readonly onSelectFile: (path: string) => void;
-  readonly onChangeContent: (path: string, content: string) => void;
+  readonly onChangeContent: (path: string, content: string) => Promise<void> | void;
   readonly onCreateFile?: (path: string, content?: string) => void;
   readonly onRenameFile?: (oldPath: string, newPath: string) => void;
   readonly onDeleteFile?: (path: string) => void;
@@ -509,8 +509,9 @@ function CodeMirrorHost({
   readonly content: string;
   readonly theme: "light" | "dark";
   readonly readOnly: boolean;
-  readonly onChange: (nextValue: string) => void;
+  readonly onChange: (nextValue: string) => Promise<void> | void;
 }) {
+  const [editor] = useState(() => createEditorBinding(filePath, theme));
   if (readOnly) {
     return (
       <div
@@ -540,40 +541,25 @@ function CodeMirrorHost({
         name="codeEditor"
         aria-label={`Code editor for ${filePath}`}
         value={content}
-        onChange={(event) => onChange(event.target.value)}
+        onChange={(event) => void onChange(event.target.value)}
         className="h-full min-h-0 flex-1 resize-none overflow-y-auto overscroll-contain rounded-none border-none font-mono text-xs"
       />
     );
   }
 
-  const attachEditor = (container: HTMLDivElement | null) => {
-    if (!container) return;
-    let disposed = false;
-    let mounted: MountedCodeEditor | null = null;
-    void loadVivariStudioModule()
-      .then((mod) => {
-        if (disposed) return;
-        mounted = mod.mountCodeEditor(container, {
-          filePath,
-          content,
-          theme,
-          onChange,
-        });
-      })
-      .catch(() => undefined);
-
-    return () => {
-      disposed = true;
-      mounted?.dispose();
-    };
-  };
-
   return (
     <div
-      data-scroll="editor"
-      ref={attachEditor}
-      className="min-h-0 flex-1 overflow-auto overscroll-contain bg-background font-mono text-xs"
-    />
+      ref={(node) => {
+        if (node) editor.show(content, onChange);
+      }}
+      className="contents"
+    >
+      <div
+        data-scroll="editor"
+        ref={editor.attach}
+        className="min-h-0 flex-1 overflow-auto overscroll-contain bg-background font-mono text-xs"
+      />
+    </div>
   );
 }
 
@@ -1169,12 +1155,12 @@ export function StudioCodeView({
   };
 
   const handleEditorChange = (path: string, nextValue: string) => {
-    if (lockedSet.has(path)) return;
+    if (lockedSet.has(path)) return undefined;
     if (copiedPath === path) setCopiedPath(null);
     setCapturedBaselines((prev) =>
       prev[path] !== undefined ? prev : { ...prev, [path]: files[path] ?? "" },
     );
-    onChangeContent(path, nextValue);
+    return onChangeContent(path, nextValue);
   };
 
   const submitNewItem = () => {

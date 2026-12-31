@@ -1072,7 +1072,9 @@ export function createPlatformStore(
     updateFileContent: async (filePath, content) => {
       const nextFiles = { ...state.files, [filePath]: content };
       setState({ files: nextFiles, fileTree: buildLocalFileTree(nextFiles) });
+      chatActions.handEdits.started();
       await writeFileSafely(studioController, filePath, content, setState);
+      void chatActions.handEdits.saved();
     },
     clearTerminal: () => {
       clearedTerminalCount = studioController?.getSnapshot().terminalChunks.length ?? 0;

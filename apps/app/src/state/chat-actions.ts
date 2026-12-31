@@ -30,6 +30,7 @@ import {
 } from "../lib/puter-ai.ts";
 import { buildLocalFileTree, type VivariStudioController } from "../vivari/bridge.ts";
 import { beginProjectWork, clearOpenProject, startAppPreview } from "./parity-actions.ts";
+import { createHandEdits } from "./hand-edits.ts";
 import { formatRecentTerminalTail } from "./studio-errors.ts";
 import {
   DEFAULT_REPAIR,
@@ -494,6 +495,7 @@ async function runAutoRepair(
     let diagnosis = "";
 
     const route = resolveTurnExecutionRoute(kernel.getState(), true);
+    const onFreeStarter = route.kind === "server_starter" || route.kind === "starter_exhausted";
     const eventStream: AsyncIterable<WorkspaceSseEvent> =
       route.kind === "puter"
         ? streamPuterRepairTurn({
@@ -511,7 +513,7 @@ async function runAutoRepair(
             attempt,
             previewUrl: kernel.getState().activePreviewUrl ?? undefined,
             preferByokProvider: kernel.getState().byok.preferredProvider ?? undefined,
-            ...(route.kind === "server_starter" ? { freeStarter: true } : {}),
+            ...(onFreeStarter ? { freeStarter: true } : {}),
           }, work.signal);
 
     for await (const event of eventStream) {
@@ -534,7 +536,7 @@ async function runAutoRepair(
       }
     }
 
-    if (route.kind === "server_starter") void refreshStarterQuotaSilently(api, kernel);
+    if (onFreeStarter) void refreshStarterQuotaSilently(api, kernel);
     const nextSnapshot = await controller.exportSnapshot();
     await startAppPreview(controller, nextSnapshot.files, { signal: work.signal });
     const check = await controller.checkPreview();
@@ -902,16 +904,20 @@ export function createChatAndRepairActions(
       }
     });
 
-  const triggerRepair = (errorTrace: string, explicitAttempt?: number) =>
-    runAutoRepair(api, kernel, errorTrace, explicitAttempt, options?.puterSdk);
+  const handEdits = createHandEdits(kernel);
+  const triggerRepair = (errorTrace: string, explicitAttempt?: number) => {
+    handEdits.aiTookOver();
+    return runAutoRepair(api, kernel, errorTrace, explicitAttempt, options?.puterSdk);
+  };
 
   const sendPrompt = (
     rawPrompt: string,
     forceStudio = false,
     attachments?: readonly ImageAttachment[],
     overrideChatIntent?: ChatIntent,
-  ) =>
-    runPromptTurn(
+  ) => {
+    handEdits.aiTookOver();
+    return runPromptTurn(
       api,
       kernel,
       rawPrompt,
@@ -923,6 +929,7 @@ export function createChatAndRepairActions(
       navigate,
       options?.onGoalCommand,
     );
+  };
 
   const enhancePrompt = async (rawPrompt: string): Promise<EnhancePromptResponse | null> => {
     const clean = rawPrompt.trim();
@@ -1038,6 +1045,10 @@ export function createChatAndRepairActions(
   const reportPreviewCrash = (message: string) => {
     const current = kernel.getState();
     if (current.autoRepair.active) return;
+    if (handEdits.ownsCrash()) {
+      void handEdits.crashed();
+      return;
+    }
     const nextAttempt = current.autoRepair.attempt + 1;
     if (nextAttempt <= current.autoRepair.maxAttempts) {
       void triggerRepair(message, nextAttempt);
@@ -1049,5 +1060,5 @@ export function createChatAndRepairActions(
     }
   };
 
-  return { sendPrompt, enhancePrompt, launchSuggestion, stopStreaming, triggerRepair, reportPreviewCrash };
+  return { sendPrompt, enhancePrompt, launchSuggestion, stopStreaming, triggerRepair, reportPreviewCrash, handEdits };
 }

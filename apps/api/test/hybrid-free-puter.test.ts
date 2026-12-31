@@ -170,7 +170,7 @@ describe("Hybrid Free AI: Free Platform Starter, Puter message sync, and statele
           ANTHROPIC_API_KEY: "sk-ant-paid-must-not-be-called",
           STRIPE_SECRET_KEY: "sk_test_fixture",
           FREE_PLATFORM_STARTER_TURNS_PER_USER: "3",
-          FREE_PLATFORM_STARTER_DAILY_CAP: "4",
+          FREE_PLATFORM_STARTER_DAILY_CAP: "5",
           ...extraEnv,
         },
         fetchImpl: async (input, init) => {
@@ -308,7 +308,14 @@ describe("Hybrid Free AI: Free Platform Starter, Puter message sync, and statele
       expect(turn3.status).toBe(200);
       expect(await turn3.json()).toMatchObject({ mode: "live", provider: "openrouter" });
 
-      expect(capturedCalls).toHaveLength(3);
+      const lastBuild = await authedRequest(app, cookie1, `/api/workspaces/${wsId}/chat`, {
+        prompt: "Add a streak counter",
+        lane: "frontier_code",
+        freeStarter: true,
+      });
+      expect(await lastBuild.text()).toContain('"remainingToday":0');
+
+      expect(capturedCalls).toHaveLength(4);
       for (const call of capturedCalls) {
         expect(call.url).toBe("https://openrouter.ai/api/v1/chat/completions");
         expect(call.auth).toBe("Bearer sk-or-v1-platform-starter-key");
@@ -383,7 +390,7 @@ describe("Hybrid Free AI: Free Platform Starter, Puter message sync, and statele
       const ownKeyAdmission = app.repos.freeInferenceUsage.consumeTurn(user1.id, Date.now(), 20, 200);
       expect(ownKeyAdmission).toBe("allowed");
 
-      expect(capturedCalls).toHaveLength(4);
+      expect(capturedCalls).toHaveLength(5);
     } finally {
       app.close();
       db.close();
@@ -462,6 +469,65 @@ describe("Hybrid Free AI: Free Platform Starter, Puter message sync, and statele
         await ask(`/api/workspaces/${project.id}/repair`, { errorTrace: "ReferenceError: x", relevantFiles: {}, attempt: 1 }),
       ).toEqual({ userTurns: 1, globalTurns: 4 });
       expect(await chat()).toEqual({ userTurns: 2, globalTurns: 5 });
+    } finally {
+      app.close();
+      db.close();
+    }
+  });
+
+  // spec/billingQuota.md, "Story: Meter credits safely without overspend"
+  test("a busy free AI is asked again for the same build, and a broken app has three repairs a day of its own", async () => {
+    const db = createNodeSqliteDbStore(":memory:");
+    let busyAnswers = 2;
+    let asked = 0;
+    const app = createApiApp({
+      db,
+      env: {
+        ALLOW_DEMO_MODE: "false",
+        MASTER_ENCRYPTION_KEY: "hybrid-free-failure-master-key-32",
+        OPENROUTER_API_KEY: "sk-or-v1-platform-starter-key",
+        STRIPE_SECRET_KEY: "sk_test_fixture",
+      },
+      fetchImpl: () => {
+        asked += 1;
+        busyAnswers -= 1;
+        return Promise.resolve(
+          busyAnswers >= 0
+            ? Response.json({ error: { message: "Too many requests" } }, { status: 429 })
+            : new Response('data: {"choices":[{"delta":{"content":"Here is your app"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', {
+                headers: { "content-type": "text/event-stream" },
+              }),
+        );
+      },
+    });
+    try {
+      const user = app.repos.users.upsertGoogleUser({ googleSub: "retry-user", email: "r@example.test", name: "R", avatarUrl: null });
+      const cookie = createAuthedCookie(app, user.id);
+      const project = app.repos.workspaces.create({ userId: user.id, title: "Dice", mode: "studio" });
+      const usage = () => app.repos.freeInferenceUsage.getStarterUsage(user.id, Date.now());
+      const build = () => authedRequest(app, cookie, `/api/workspaces/${project.id}/chat`, { prompt: "Build a dice game", freeStarter: true });
+      const repair = async () => {
+        const answer = await authedRequest(app, cookie, `/api/workspaces/${project.id}/repair`, {
+          errorTrace: "SyntaxError: Unterminated string",
+          relevantFiles: {},
+          attempt: 1,
+          freeStarter: true,
+        });
+        await answer.text();
+        return answer.status;
+      };
+
+      const first = await (await build()).text();
+      expect(first).toContain("Here is your app");
+      expect(first).not.toContain("busy");
+      expect([asked, usage().userTurns]).toEqual([3, 1]);
+
+      expect([await repair(), await repair(), await repair()]).toEqual([200, 200, 200]);
+      expect(usage()).toEqual({ userTurns: 1, globalTurns: 4 });
+      expect(await repair()).toBe(200);
+      expect(usage().userTurns).toBe(2);
+      await (await build()).text();
+      expect([await repair(), (await build()).status]).toEqual([402, 402]);
     } finally {
       app.close();
       db.close();

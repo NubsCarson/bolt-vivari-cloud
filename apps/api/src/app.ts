@@ -717,10 +717,10 @@ function buildApiChatRoutes(params: {
   return createChatRoutes({
     consumeFreeDailyTurn: (userId, now, userLimit, globalLimit) =>
       repos.freeInferenceUsage.consumeTurn(userId, now, userLimit, globalLimit),
-    consumeFreeStarterTurn: (userId, now, userLimit, globalLimit) =>
-      repos.freeInferenceUsage.consumeStarterTurn(userId, now, userLimit, globalLimit),
-    returnFreeStarterTurn: (userId, takenAt, userLimit) =>
-      repos.freeInferenceUsage.returnStarterTurn(userId, takenAt, userLimit),
+    consumeFreeStarterTurn: (userId, now, userLimit, globalLimit, kind) =>
+      repos.freeInferenceUsage.consumeStarterTurn(userId, now, userLimit, globalLimit, kind),
+    returnFreeStarterTurn: (userId, takenAt, userLimit, kind) =>
+      repos.freeInferenceUsage.returnStarterTurn(userId, takenAt, userLimit, kind),
     freePlatformStarterEnabled,
     freeStarterTurnsPerUser,
     freeStarterDailyCap,

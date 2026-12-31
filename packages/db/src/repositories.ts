@@ -1117,6 +1117,12 @@ function createCloudRepos(db: DbStore) {
 
 const STARTER_USAGE_PREFIX = "starter:";
 
+export type StarterTurnKind = "build" | "repair";
+
+function starterUsageKey(userId: string, kind: StarterTurnKind): string {
+  return kind === "repair" ? `${STARTER_USAGE_PREFIX}repair:${userId}` : `${STARTER_USAGE_PREFIX}${userId}`;
+}
+
 function createFreeInferenceUsageRepo(db: DbStore) {
   const utcDay = (now: number): number => Math.floor(now / 86_400_000);
   return {
@@ -1154,9 +1160,10 @@ function createFreeInferenceUsageRepo(db: DbStore) {
       now: number,
       userLimit: number,
       globalLimit: number,
+      kind: StarterTurnKind = "build",
     ): "allowed" | "user_limit" | "global_limit" {
       const day = utcDay(now);
-      const starterUserKey = `${STARTER_USAGE_PREFIX}${userId}`;
+      const starterUserKey = starterUsageKey(userId, kind);
       return db.transaction(() => {
         const usage = db.queryOne<{ readonly total: number; readonly user_turns: number }>(
           `SELECT COALESCE(SUM(turns), 0) AS total,
@@ -1179,9 +1186,9 @@ function createFreeInferenceUsageRepo(db: DbStore) {
         return "allowed";
       });
     },
-    returnStarterTurn(userId: string, takenAt: number, userLimit: number): void {
+    returnStarterTurn(userId: string, takenAt: number, userLimit: number, kind: StarterTurnKind = "build"): void {
       const day = utcDay(takenAt);
-      const starterUserKey = `${STARTER_USAGE_PREFIX}${userId}`;
+      const starterUserKey = starterUsageKey(userId, kind);
       const unansweredKey = `${STARTER_USAGE_PREFIX}unanswered:${userId}`;
       db.transaction(() => {
         const usage = db.queryOne<{ readonly taken: number; readonly returned: number }>(

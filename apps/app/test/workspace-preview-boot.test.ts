@@ -387,6 +387,18 @@ describe("Saved workspace preview auto-boot", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("starts no repair for a crash while someone edits by hand, until they ask for one", async () => {
+    const { store, repairs } = await buildWithAi();
+    await store.updateFileContent("src/App.tsx", "const a = 'x");
+    store.reportPreviewCrash("Unterminated string");
+    await Promise.resolve();
+    expect(repairs).toEqual([]);
+
+    await store.triggerRepair("Unterminated string", 1);
+    expect(repairs).toHaveLength(1);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("gives each new project its own files, app and saved place", async () => {
     const { controller, shellCalls } = createColdPreviewTestController();
     const now = Date.now();
