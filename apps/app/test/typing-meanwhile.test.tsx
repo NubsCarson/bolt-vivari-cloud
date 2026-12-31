@@ -377,6 +377,32 @@ describe("typing while an answer takes long", () => {
     await type(page, "src/App.tsx", "less");
     expect([saved(page)["src/App.tsx"], alertText(page)]).toEqual(["less", null]);
   });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("does not cost the AI its file when only the save on its way fails, and says so when the next one fails too", async () => {
+    const busy = () => Response.json({ error: "Vibecel is busy." }, { status: 503 });
+    for (const failsAgain of [false, true]) {
+      const page = await openPage({ projects: [SHOP], open: "ws-1" });
+      const slow = Promise.withResolvers<Response>();
+      await ask(page);
+      await type(page, "src/App.tsx", "typed");
+      page.service.reply = (request) => (isSave(request) ? slow.promise : null);
+      await wait(SAVE_DURING_ANSWER_MS);
+      await page.answer(byAi("src/App.tsx", "by the AI"));
+      expect([typedSaves(page), shown(page)["src/App.tsx"]]).toEqual([["typed"], "typed"]);
+      page.service.reply = (request) => (isSave(request) && failsAgain ? Promise.resolve(busy()) : null);
+      await run(() => slow.resolve(busy()));
+      expect(typedSaves(page)).toEqual(["typed", "typed"]);
+      const leftOut = "Your last changes are not saved yet. Vibecel is busy. So the AI's change to src/App.tsx was left out.";
+      expect(alertText(page)).toBe(failsAgain ? leftOut : REPLACED);
+      page.service.reply = null;
+      await page.answer(SAVED, DONE);
+      await wait(SAVE_RETRY_MS);
+      const winner = failsAgain ? "typed" : "by the AI";
+      expect([failsAgain, shown(page)["src/App.tsx"], saved(page)["src/App.tsx"]]).toEqual([failsAgain, winner, winner]);
+      await closePages();
+    }
+  });
 });
 
 describe("typing while the open project loads again", () => {

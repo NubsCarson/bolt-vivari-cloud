@@ -381,7 +381,7 @@ export function createProjectSaves(api: PlatformApiClient, kernel: SavesKernel):
     if (!queue) return null;
     while (queue.running) {
       const problem = await queue.running;
-      if (problem === null) continue;
+      if (problem === null || queue.failure?.isTold === false) continue;
       kernel.setState({ urgentAlert: problem });
       return problem;
     }
