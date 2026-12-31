@@ -70,10 +70,13 @@ describe("a project only holds its own files", () => {
     await controller.boot();
     await controller.mountFiles({ "src/App.tsx": "first", "notes": "a file" }, { replace: true });
     await controller.runShell("mkdir -p dist old/deep .next && echo built > dist/app.js && echo {} > package-lock.json");
+    await controller.runShell("cat src/App.tsx");
+    expect(controller.getSnapshot().terminalChunks.map((chunk) => chunk.data)).toContain("first");
     const late = controller.runShell("sleep 0.2; echo late > late.txt");
     await expect.poll(() => controller.getSnapshot().activeProcesses.at(-1)?.running).toBe(true);
 
     await controller.mountFiles({}, { replace: true });
+    expect(controller.getSnapshot().terminalChunks).toEqual([]);
     expect((await late).exitCode).not.toBe(0);
     expect(listFolder(root)).toEqual(SHARED);
     await controller.mountFiles({ "notes/today.md": "second", "constructor": "own" }, { replace: true });

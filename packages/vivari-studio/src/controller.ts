@@ -977,15 +977,17 @@ async function mountFilesInCore(
     }
   }
 
+  const projectPaths = Object.keys(cleaned);
+  const closesProject = mountOptions?.replace === true && projectPaths.length === 0;
+  if (closesProject) {
+    for (const processId of core.processes.keys()) stopProcessInCore(core, processId);
+    core.lastDevServerCommand = null;
+  }
   if (mountOptions?.replace && core.runtime) {
-    const projectPaths = Object.keys(cleaned);
-    if (projectPaths.length === 0) {
-      for (const processId of core.processes.keys()) stopProcessInCore(core, processId);
-    }
     await clearProjectFolder(core.runtime, projectPaths);
   }
 
-  if (core.runtime && Object.keys(cleaned).length > 0) {
+  if (core.runtime && projectPaths.length > 0) {
     await core.runtime.mount(filesRecordToTree(cleaned));
   }
 
@@ -999,6 +1001,7 @@ async function mountFilesInCore(
   emitSnapshot(core, {
     files: nextFiles,
     envVars: { ...core.customEnvVars },
+    ...(closesProject ? { terminalChunks: [], browserLogs: [] } : {}),
   });
 
   if (mountOptions?.reloadPreview) {
