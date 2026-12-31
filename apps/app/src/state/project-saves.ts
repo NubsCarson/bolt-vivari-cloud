@@ -1,12 +1,13 @@
-import type {
-  ChatFileAction,
-  FreeWorkspaceMode,
-  WorkspaceSnapshot,
-  WorkspaceSnapshotPayload,
-  WorkspaceSnapshotSummary,
+import {
+  KEPT_VERSIONS_BY_TIER,
+  type ChatFileAction,
+  type FreeWorkspaceMode,
+  type WorkspaceSnapshot,
+  type WorkspaceSnapshotPayload,
+  type WorkspaceSnapshotSummary,
 } from "@repo/contracts";
 import { ApiHttpError, type PlatformApiClient, UnreachableError, outlivesPage } from "../api/client.ts";
-import type { StoreKernel } from "./types.ts";
+import type { PlatformSnapshot, StoreKernel } from "./types.ts";
 
 type Files = Readonly<Record<string, string>>;
 
@@ -53,6 +54,7 @@ interface ProjectQueue {
 
 type SavesKernel = Pick<StoreKernel, "getState" | "setState">;
 
+const AUTOMATIC_LABEL = /^(?:v\d+|Rewind|Checkpoint)$/;
 const ENV_FILE = ".env.local";
 const STASH_PREFIX = "vibecel_unsaved_";
 const STASH_MS = 60_000;
@@ -132,15 +134,28 @@ function summarize(saved: WorkspaceSnapshot, shown: readonly WorkspaceSnapshotSu
   };
 }
 
+export function keptVersions(
+  { auth, billing }: Pick<PlatformSnapshot, "auth" | "billing">,
+  newestFirst: readonly WorkspaceSnapshotSummary[],
+): readonly WorkspaceSnapshotSummary[] {
+  const tier = billing?.summary.tier ?? auth.billing?.tier ?? "free";
+  const older = newestFirst.slice(2);
+  const named = older.filter((version) => !AUTOMATIC_LABEL.test(version.label));
+  const unnamed = older.filter((version) => AUTOMATIC_LABEL.test(version.label));
+  const kept = [...newestFirst.slice(0, 2), ...named, ...unnamed].slice(0, KEPT_VERSIONS_BY_TIER[tier]);
+  return newestFirst.filter((version) => kept.includes(version));
+}
+
 export function showNewestVersion(kernel: SavesKernel, newest: WorkspaceSnapshotSummary): void {
-  const { activeWorkspace, snapshotHistory } = kernel.getState();
+  const state = kernel.getState();
+  const { activeWorkspace, snapshotHistory } = state;
   if (!activeWorkspace) return;
   const older = snapshotHistory.snapshots
     .filter((item) => item.id !== newest.id)
     .map((item) => ({ ...item, isLatest: false }));
   kernel.setState({
     activeWorkspace: { ...activeWorkspace, lastSnapshotId: newest.id },
-    snapshotHistory: { ...snapshotHistory, snapshots: [{ ...newest, isLatest: true }, ...older] },
+    snapshotHistory: { ...snapshotHistory, snapshots: keptVersions(state, [{ ...newest, isLatest: true }, ...older]) },
   });
 }
 

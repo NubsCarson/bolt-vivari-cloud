@@ -16,7 +16,7 @@ import { confirmTestPlan } from "./fixtures/settled-plan.ts";
 
 type SseEvent<Type extends WorkspaceSseEvent["type"]> = Extract<WorkspaceSseEvent, { readonly type: Type }>;
 
-const NOT_KEPT = "This version is no longer kept. Your plan keeps the last 5 versions.";
+const NOT_KEPT = "This version is no longer kept. Your plan keeps 5 versions: the newest two, then the ones you named.";
 const NOT_IN_COPY =
   "This copy does not hold the app as it was at this answer. Open the project it was copied from.";
 
@@ -24,6 +24,7 @@ let db: DbStore;
 let app: ReturnType<typeof createApiApp>;
 let answer: { text: string; finish: string; stopsWith?: () => Error };
 let sentToAi: string[];
+let lastTalk: readonly { readonly role: string; readonly content: string }[];
 
 function writeFile(path: string, content: string): string {
   return `<bolt_file op="write" path="${path}">${content}</bolt_file>`;
@@ -107,6 +108,7 @@ beforeEach(() => {
         readonly messages?: readonly { readonly role: string; readonly content: string }[];
       };
       sentToAi.push(body.messages?.find((item) => item.role === "system")?.content ?? "");
+      lastTalk = (body.messages ?? []).filter((item) => item.role !== "system");
       const data = {
         model: "openrouter/free",
         choices: [{ delta: { content: answer.text }, finish_reason: answer.finish }],
@@ -169,6 +171,28 @@ describe("The AI works on the project as it is saved", () => {
     expect(change.indexOf("--- PINNED FILE: src/styles.css ---")).toBeLessThan(change.indexOf("--- FILE: src/App.jsx ---"));
     expect(question).toContain(EXISTING_APP_DISCUSS_NOTE);
     expect(question).not.toContain(EXISTING_APP_BUILD_NOTE);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  test("an answer without words reaches the AI with the files it changed, and an answer with words as it was", async () => {
+    const shop = newProject("wordless");
+    await shop.call(`${shop.path}/snapshots`, { files: { "index.html": "<h1>Shop</h1>" } });
+    answer = { text: `\n\n${writeFile("index.html", "<h1>GOLDEN SHOP</h1>")}\n`, finish: "stop" };
+    await shop.ask("Change the heading to exactly GOLDEN SHOP.");
+    expect(shop.messages().at(-1)?.content.text.trim()).toBe("");
+    await shop.build("src/styles.css", "h1 { color: gold; }");
+    answer = { text: '<bolt_file op="write" path="a.txt">a</bolt_file><bolt_file op="write" path="b.txt">b', finish: "length" };
+    await shop.ask("Write two notes");
+    await shop.ask("What does the soap cost?", { chatIntent: "discuss" });
+    expect(lastTalk.map(({ content, role }) => [role, content.trim()])).toEqual([
+      ["user", "Change the heading to exactly GOLDEN SHOP."],
+      ["assistant", "Done. Changed files: index.html."],
+      ["user", "Write h1 { color: gold; }"],
+      ["assistant", "Done."],
+      ["user", "Write two notes"],
+      ["assistant", "Stopped before the end. Changed files: a.txt."],
+      ["user", "What does the soap cost?"],
+    ]);
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"

@@ -22,6 +22,7 @@ type Sandbox = Awaited<ReturnType<NonNullable<SandboxOptions["bootRuntime"]>>>;
 interface RunningCommand {
   readonly command: string;
   readonly finish: (exitCode: number) => void;
+  readonly exit: Promise<number>;
 }
 
 export interface TestProject {
@@ -134,6 +135,14 @@ function versions(project: TestProject): readonly WorkspaceSnapshotSummary[] {
 
 function createSandbox() {
   const files = new Map<string, string>();
+  const folders = new Set<string>();
+  const write = (path: string, text: string): void => {
+    const parents = path.split("/").slice(0, -1).map((_, index, names) => names.slice(0, index + 1).join("/"));
+    if (folders.has(path)) throw new Error("EISDIR");
+    if (parents.some((parent) => files.has(parent))) throw new Error("ENOTDIR");
+    for (const parent of parents) folders.add(parent);
+    files.set(path, text);
+  };
   const state: TestFolder = { files, mounting: Promise.resolve(), refusedCommand: null };
   const commands: RunningCommand[] = [];
   let onReady: ((port: number, url: string) => void) | null = null;
@@ -141,14 +150,14 @@ function createSandbox() {
   const mount = (tree: Parameters<Sandbox["mount"]>[0], prefix: string): void => {
     for (const [name, entry] of Object.entries(tree)) {
       if ("directory" in entry) mount(entry.directory, `${prefix}${name}/`);
-      else files.set(`${prefix}${name}`, String(entry.file.contents));
+      else write(`${prefix}${name}`, String(entry.file.contents));
     }
   };
   const sandbox: Sandbox = {
     workdir: "/home/project",
     previewOrigin: "http://localhost:1",
     readFile: (path) => Promise.resolve(files.get(path) ?? ""),
-    writeFile: (path, content) => Promise.resolve(void files.set(path, String(content))),
+    writeFile: (path, content) => Promise.resolve().then(() => write(path, String(content))),
     mkdir: () => Promise.resolve(),
     rm: (path) => Promise.resolve(void files.delete(path)),
     readdir: () => Promise.resolve([...files.keys()]),
@@ -166,7 +175,7 @@ function createSandbox() {
       }
       const exit = Promise.withResolvers<number>();
       options?.signal?.addEventListener("abort", () => exit.resolve(143));
-      commands.push({ command: args?.[1] ?? "", finish: exit.resolve });
+      commands.push({ command: args?.[1] ?? "", finish: exit.resolve, exit: exit.promise });
       return Promise.resolve({
         output: new ReadableStream<string>({ start: (output) => output.close() }),
         input: new WritableStream<string>(),

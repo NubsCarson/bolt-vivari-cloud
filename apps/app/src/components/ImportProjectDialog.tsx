@@ -62,7 +62,8 @@ function StagedImportCard({
       {stagedBundle.leftOut.length > 0 && (
         <p className="text-xs break-words text-foreground">
           Left out: {listFileNames(stagedBundle.leftOut)}. The app may not work without{" "}
-          {stagedBundle.leftOut.length === 1 ? "it" : "them"}. Only text files can be imported. {limitLabel}.
+          {stagedBundle.leftOut.length === 1 ? "it" : "them"}. Only text files saved as UTF-8 can be
+          imported. {limitLabel}.
         </p>
       )}
       <div className="flex flex-col gap-1.5">

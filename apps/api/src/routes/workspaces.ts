@@ -1,4 +1,5 @@
 import {
+  KEPT_VERSIONS_BY_TIER,
   MAX_PROMPT_CHARS,
   PAID_PLAN_REQUIRED_ERROR,
   TIER_DEFINITIONS,
@@ -38,11 +39,7 @@ export const MAX_SNAPSHOT_BYTES_BY_TIER: Readonly<Record<SubscriptionTier, numbe
   pro: 4 * 1024 * 1024,
   scale: 4 * 1024 * 1024,
 };
-export const MAX_SNAPSHOTS_PER_WORKSPACE_BY_TIER: Readonly<Record<SubscriptionTier, number>> = {
-  free: 5,
-  pro: 25,
-  scale: 50,
-};
+export const MAX_SNAPSHOTS_PER_WORKSPACE_BY_TIER = KEPT_VERSIONS_BY_TIER;
 const FEWEST_KEPT_VERSIONS = Math.min(...Object.values(MAX_SNAPSHOTS_PER_WORKSPACE_BY_TIER));
 export const MAX_USER_STORAGE_BYTES_BY_TIER: Readonly<Record<SubscriptionTier, number>> = {
   free: 2 * 1024 * 1024,
@@ -458,7 +455,7 @@ function describeMissingVersion(tier: SubscriptionTier, kind: "not_kept" | "not_
       error:
         kind === "not_in_copy"
           ? "This copy does not hold the app as it was at this answer. Open the project it was copied from."
-          : `This version is no longer kept. Your plan keeps the last ${String(MAX_SNAPSHOTS_PER_WORKSPACE_BY_TIER[tier])} versions.`,
+          : `This version is no longer kept. Your plan keeps ${String(MAX_SNAPSHOTS_PER_WORKSPACE_BY_TIER[tier])} versions: the newest two, then the ones you named.`,
     },
     409,
   );

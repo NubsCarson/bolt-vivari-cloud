@@ -403,6 +403,7 @@ describe("Dashboard, Bolt parity, SSRF-safe GitHub import, and user-owned deploy
                 { path: "package-lock.json", type: "blob", size: 350_000 },
                 { path: "src/binary.dat", type: "blob", size: 32 },
                 { path: "src/nullbyte.txt", type: "blob", size: 16 },
+                { path: "data/old.csv", type: "blob", size: 11 },
               ],
             }),
           );
@@ -417,6 +418,9 @@ describe("Dashboard, Bolt parity, SSRF-safe GitHub import, and user-owned deploy
         }
         if (url.endsWith("/src/nullbyte.txt")) {
           return Promise.resolve(new Response(new Uint8Array([65, 0, 66]), { status: 200 }));
+        }
+        if (url.endsWith("/data/old.csv")) {
+          return Promise.resolve(new Response(Buffer.from("Müller;Café", "latin1"), { status: 200 }));
         }
         if (url.includes("/src/chunk")) {
           return Promise.resolve(new Response(bigPaidChunk, { status: 200 }));
@@ -477,6 +481,7 @@ describe("Dashboard, Bolt parity, SSRF-safe GitHub import, and user-owned deploy
       });
       expect(freeImported.files["package.json"]).toBe('{"name":"demo-app"}');
       expect(freeImported.files["src/App.tsx"]).toContain("Demo");
+      expect(freeImported.files["data/old.csv"]).toBe("Müller;Café");
       expect(freeImported.files[".env"]).toBeUndefined();
       expect(freeImported.files[".env.local"]).toBeUndefined();
       expect(freeImported.files["node_modules/react/index.js"]).toBeUndefined();
@@ -500,7 +505,7 @@ describe("Dashboard, Bolt parity, SSRF-safe GitHub import, and user-owned deploy
         readonly files: Readonly<Record<string, string>>;
         readonly fileCount: number;
       };
-      expect(proImported.fileCount).toBe(6);
+      expect(proImported.fileCount).toBe(7);
 
       for (const redirectMode of fetchedRedirects) {
         expect(redirectMode).toBe("error");

@@ -1,3 +1,5 @@
+import { readTextFile } from "@repo/contracts";
+
 export interface ImportedProjectBundle {
   readonly title: string;
   readonly files: Readonly<Record<string, string>>;
@@ -203,11 +205,11 @@ export async function extractFolderFiles(
     }
     try {
       const buf = new Uint8Array(await file.arrayBuffer());
-      if (isBinaryBuffer(buf)) {
+      const text = isBinaryBuffer(buf) ? null : readTextFile(safePath, buf);
+      if (text === null) {
         skipped.push(rawRel);
         continue;
       }
-      const text = new TextDecoder("utf-8", { fatal: false }).decode(buf);
       const byteSize = encoder.encode(text).byteLength;
       if (totalBytes + byteSize > maxTotalBytes) {
         skipped.push(rawRel);
@@ -309,16 +311,19 @@ export async function extractZipArchiveFiles(
     try {
       const slice = bytes.subarray(dataStart, dataEnd);
       const rawBytes = compressionMethod === 8 ? await inflateRawBytes(slice) : slice;
-      if (isBinaryBuffer(rawBytes) || isOversizedEntry(safePath, rawBytes.byteLength)) {
+      const isLeftOut = isBinaryBuffer(rawBytes) || isOversizedEntry(safePath, rawBytes.byteLength);
+      const text = isLeftOut ? null : readTextFile(safePath, rawBytes);
+      if (text === null) {
         skipped.push(rawName);
         continue;
       }
-      if (totalBytes + rawBytes.byteLength > maxTotalBytes) {
+      const byteSize = new TextEncoder().encode(text).byteLength;
+      if (totalBytes + byteSize > maxTotalBytes) {
         skipped.push(rawName);
         continue;
       }
-      totalBytes += rawBytes.byteLength;
-      collected.push({ path: safePath, content: decoder.decode(rawBytes) });
+      totalBytes += byteSize;
+      collected.push({ path: safePath, content: text });
     } catch {
       skipped.push(rawName);
     }

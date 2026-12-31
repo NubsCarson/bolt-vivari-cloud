@@ -90,8 +90,6 @@ function sanitizeWorkspaceFilePath(rawPath: string): string | null {
 
 // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
 function createStudioIdeFileAndTerminalActions(kernel: StoreKernel) {
-  let typedCommand: string | null = null;
-
   const recordHandEdit = (projectId: string | undefined, changes: FileChanges): void => {
     if (projectId && kernel.getState().auth.authenticated) kernel.saves.record(projectId, changes);
   };
@@ -112,7 +110,12 @@ function createStudioIdeFileAndTerminalActions(kernel: StoreKernel) {
       kernel.setState({ files, fileTree: buildLocalFileTree(files), urgentAlert: null, ...describe(files) });
       void kernel.handEdits.saved();
     } catch (err) {
-      kernel.setState({ urgentAlert: err instanceof Error ? err.message : failure });
+      const reason = err instanceof Error ? err.message : failure;
+      kernel.setState({
+        urgentAlert: /\b(?:EISDIR|ENOTDIR)\b/.test(reason)
+          ? `${failure} A folder or a file already uses this name. Choose another name.`
+          : reason,
+      });
     }
   };
 
@@ -176,12 +179,11 @@ function createStudioIdeFileAndTerminalActions(kernel: StoreKernel) {
     const projectId = kernel.getState().activeWorkspace?.id;
     const work = beginProjectWork(kernel);
     const editedBefore = kernel.handEdits.ownsCrash();
-    typedCommand = trimmed;
     kernel.handEdits.started();
     try {
       await kernel.ensureStudioController();
       kernel.setState({ urgentAlert: null, announcement: `Running: ${trimmed}` });
-      const watched = await runWatched(kernel, projectId, trimmed, { cwd: ".", signal: work.signal });
+      const watched = await runWatched(kernel, projectId, trimmed, { byPerson: true, cwd: ".", signal: work.signal });
       const { changes, result, wasEditedMeanwhile } = watched;
       if (work.signal.aborted) return;
       if (!isEmptyChange(changes)) recordHandEdit(projectId, changes);
@@ -212,9 +214,7 @@ function createStudioIdeFileAndTerminalActions(kernel: StoreKernel) {
     const controller = kernel.getStudioController();
     const typed = controller
       ?.getSnapshot()
-      .activeProcesses.findLast(
-        ({ command, isDevServer, running }) => running && !isDevServer && command === typedCommand,
-      );
+      .activeProcesses.findLast(({ byPerson, running }) => byPerson && running);
     if (typed) controller?.stopProcess(typed.id);
   };
 
@@ -586,7 +586,7 @@ function createImportExportActions(
           leftOut.length > 0
             ? `Left out: ${listFileNames(leftOut)}. The app may not work without ${
                 leftOut.length === 1 ? "it" : "them"
-              }. Only text files up to 200 KB can be imported.`
+              }. Only text files up to 200 KB, saved as UTF-8, can be imported.`
             : null,
         announcement: isPlainPage
           ? `Imported ${cleanTitle}. Added package.json, so the page can start here.`

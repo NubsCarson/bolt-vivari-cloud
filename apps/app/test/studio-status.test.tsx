@@ -292,6 +292,69 @@ describe("what the page says about the app and the AI", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("keeps Stop and the earlier commands of the Console after a look at another tab, and stops what the person started", async () => {
+    const page = await openPage({ projects: [SHOP, { ...SHOP, id: "ws-2" }], open: "ws-1" });
+    await finish(page, "npm install");
+    const show = (tab: "console" | "preview") =>
+      act(async () => {
+        page.store.setActiveTab(tab);
+        await settle();
+      });
+    const field = () => {
+      const found = page.container.querySelector<HTMLInputElement>("#studio-terminal-command");
+      if (!found) throw new Error("The Console has a field");
+      return found;
+    };
+    const enter = async (command: string) => {
+      await act(async () => {
+        Reflect.set(HTMLInputElement.prototype, "value", command, field());
+        field().dispatchEvent(new Event("input", { bubbles: true }));
+        await settle();
+      });
+      await press(page, "Run");
+    };
+    const arrowUp = () =>
+      act(async () => {
+        field().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
+        await settle();
+      });
+    await show("console");
+    await act(async () => {
+      page.serverReady();
+      await settle();
+    });
+    expect(button(page, "Stop command")).toBeUndefined();
+
+    await enter("node");
+    await show("preview");
+    await show("console");
+    expect(field().readOnly).toBe(true);
+    await press(page, "Stop command");
+    expect(page.store.getSnapshot().announcement).toBe("Stopped: node");
+    expect(button(page, "Stop command")).toBeUndefined();
+    await arrowUp();
+    expect(field().value).toBe("node");
+
+    await enter("npx vite --port 5190");
+    expect(field().readOnly).toBe(true);
+    await act(async () => {
+      page.serverReady();
+      await settle();
+    });
+    expect(field().readOnly).toBe(false);
+    await press(page, "Stop command");
+    const typed = page.commands.findLast((item) => item.command === "npx vite --port 5190");
+    expect(await typed?.exit).toBe(143);
+    expect(button(page, "Stop command")).toBeUndefined();
+    expect(page.store.getSnapshot().activePreviewUrl).not.toBeNull();
+
+    await openProject(page.store, "ws-2");
+    await show("console");
+    await arrowUp();
+    expect(field().value).toBe("");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("offers Rewind only where the version is still kept", async () => {
     const answers = (...ids: readonly string[]) => ids.map((id) => message(`m-${id}`, "assistant", `Answer ${id}`, id));
     const page = await openPage({
@@ -309,9 +372,9 @@ describe("what the page says about the app and the AI", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
-  it("counts named versions as kept longest, as the service does", async () => {
-    const answers = ["my name", "v3"].map((version) => message(`m-${version}`, "assistant", version, version));
-    const versions = ["v7", "v6", "v5", "v4", "v3", "Rewind", "my name"];
+  it("counts the newest two versions and then the named ones as kept longest, as the service does", async () => {
+    const answers = ["a", "d", "v6", "v7"].map((version) => message(`m-${version}`, "assistant", version, version));
+    const versions = ["v7", "v6", "d", "c", "b", "a", "Rewind"];
     const page = await openPage({
       projects: [{ ...SHOP, messages: answers, versions }],
       tier: "free",
@@ -320,7 +383,7 @@ describe("what the page says about the app and the AI", () => {
     const hasRewind = [...page.container.querySelectorAll("#studio-chat article")].map((answer) =>
       answer.textContent?.includes("Rewind here"),
     );
-    expect(hasRewind).toEqual([true, false]);
+    expect(hasRewind).toEqual([false, true, true, true]);
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"

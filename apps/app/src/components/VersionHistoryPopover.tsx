@@ -1,9 +1,9 @@
 import { useState } from "react";
+import { KEPT_VERSIONS_BY_TIER } from "@repo/contracts";
 import { BookmarkPlus, ChevronDown, History, RotateCcw } from "lucide-react";
 import { Button, Input, Popover, Separator, Spinner } from "@repo/ui";
 import type { PlatformSnapshot, PlatformStore } from "../state/platform-store.ts";
 import { isRealFreeTierAccount } from "../state/types.ts";
-import { FREE_KEPT_VERSIONS } from "./kept-versions.ts";
 
 export interface VersionHistoryPopoverProps {
   readonly snapshot: PlatformSnapshot;
@@ -145,7 +145,9 @@ export function VersionHistoryPopover({ snapshot, store }: VersionHistoryPopover
           )}
 
           {isRealFreeTierAccount(snapshot) && (
-            <p className="text-xs text-muted-foreground">Free keeps the last {FREE_KEPT_VERSIONS} versions.</p>
+            <p className="text-xs text-muted-foreground">
+              Free keeps {KEPT_VERSIONS_BY_TIER.free} versions: the newest two, then the ones you named.
+            </p>
           )}
 
           {snapshotHistory.loadingDetail && (

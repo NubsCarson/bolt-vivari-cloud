@@ -18,6 +18,7 @@ export interface StudioTerminalViewProps {
   readonly chunks: readonly VivariTerminalChunk[];
   readonly browserLogs?: readonly VivariBrowserLogEntry[];
   readonly runningCommand?: string | null;
+  readonly typedCommandRuns?: boolean;
   readonly theme: "light" | "dark";
   readonly detectedError?: string | null;
   readonly autoRepairActive?: boolean;
@@ -153,6 +154,7 @@ function BrowserLogsPane({
 function TerminalCommandForm({
   command,
   running,
+  canStop,
   history,
   historyIndex,
   onCommandChange,
@@ -162,6 +164,7 @@ function TerminalCommandForm({
 }: {
   readonly command: string;
   readonly running: boolean;
+  readonly canStop: boolean;
   readonly history: readonly string[];
   readonly historyIndex: number;
   readonly onCommandChange: (value: string) => void;
@@ -202,7 +205,7 @@ function TerminalCommandForm({
         }}
         className="h-8 flex-1 border-none bg-transparent px-1 font-mono text-xs shadow-none read-only:opacity-50 focus-visible:ring-0"
       />
-      {running && onStop ? (
+      {canStop && (
         <Button
           type="button"
           variant="outline"
@@ -214,7 +217,8 @@ function TerminalCommandForm({
           <span>Stop</span>
           <Square className="size-3" aria-hidden="true" />
         </Button>
-      ) : (
+      )}
+      {!(running && canStop) && (
         <Button
           type="submit"
           variant="outline"
@@ -235,6 +239,7 @@ export function StudioTerminalView({
   chunks,
   browserLogs = [],
   runningCommand = null,
+  typedCommandRuns = false,
   detectedError = null,
   autoRepairActive = false,
   onFixWithAi,
@@ -452,6 +457,7 @@ export function StudioTerminalView({
         <TerminalCommandForm
           command={command}
           running={running}
+          canStop={onStopCommand !== undefined && (running || typedCommandRuns)}
           onStop={onStopCommand}
           history={history}
           historyIndex={historyIndex}

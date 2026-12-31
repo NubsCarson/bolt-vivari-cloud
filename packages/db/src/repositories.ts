@@ -846,7 +846,12 @@ function createChatMessagesRepo(db: DbStore) {
   return chatMessages;
 }
 
-const NAMED_BY_PERSON = "(label IS NOT NULL AND label NOT IN ('Rewind', 'Checkpoint'))";
+function longestKeptFirst(alwaysKept: number): string {
+  return `ORDER BY
+         MIN(ROW_NUMBER() OVER (ORDER BY created_at DESC, rowid DESC), ${String(alwaysKept + 1)}),
+         (label IS NOT NULL AND label NOT IN ('Rewind', 'Checkpoint')) DESC,
+         created_at DESC, rowid DESC`;
+}
 
 export interface SnapshotSaveOptions {
   readonly maxSnapshots?: number;
@@ -877,9 +882,9 @@ function createSnapshotsRepo(
       `SELECT id, archive_blob_key
        FROM workspace_snapshots
        WHERE workspace_id = ?
-       ORDER BY id = ? DESC, ${NAMED_BY_PERSON} DESC, created_at DESC, rowid DESC
+       ${longestKeptFirst(2)}
        LIMIT -1 OFFSET ?`,
-      [workspaceId, snapshots.getLatest(workspaceId)?.id ?? "", maxSnapshots],
+      [workspaceId, maxSnapshots],
     );
     if (staleRows.length === 0) {
       return 0;
@@ -989,7 +994,7 @@ function createSnapshotsRepo(
         ? ["WHERE id = ?", [replaced.id]]
         : [
             `WHERE workspace_id = ?
-             ORDER BY ${NAMED_BY_PERSON} DESC, created_at DESC, rowid DESC
+             ${longestKeptFirst(1)}
              LIMIT -1 OFFSET ?`,
             [workspaceId, Math.max(0, options.maxSnapshots - 1)],
           ];

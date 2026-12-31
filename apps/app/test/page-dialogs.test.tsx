@@ -153,10 +153,36 @@ describe("dialogs and names", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
-  it("says that Env values stay in this browser, and that Free keeps the last 5 versions", async () => {
+  it("lists after a checkpoint only the versions that the plan still keeps", async () => {
+    const names = (page: OpenPage) =>
+      [...page.container.querySelectorAll("li button span.font-mono")].map((item) => item.textContent);
+    const saveCheckpoint = async (page: OpenPage) => {
+      await press(page, "Version history");
+      await type(page.container.querySelector("#checkpoint-label-input"), "Before the talk");
+      await press(page, "Save checkpoint");
+    };
+    const free = await openPage({
+      projects: [{ ...SHOP, versions: ["v6", "v5", "v4", "v3", "First"] }],
+      open: "ws-1",
+      tier: "free",
+    });
+    await saveCheckpoint(free);
+    expect(names(free)).toEqual(["Before the talk", "v6", "v5", "v4", "First"]);
+    await closePages();
+
+    const versions = Array.from({ length: 25 }, (_, index) => `v${String(25 - index)}`);
+    const pro = await openPage({ projects: [{ ...SHOP, versions }], open: "ws-1" });
+    await saveCheckpoint(pro);
+    expect(names(pro)).toEqual(["Before the talk", ...versions.slice(0, 24)]);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("says that Env values stay in this browser, and which 5 versions Free keeps", async () => {
     const free = await openPage({ projects: [SHOP], open: "ws-1", tier: "free" });
     await press(free, "Version history");
-    expect(free.container.textContent).toContain("Free keeps the last 5 versions.");
+    expect(free.container.textContent).toContain(
+      "Free keeps 5 versions: the newest two, then the ones you named.",
+    );
     await press(free, "Environment variables");
     expect(free.container.querySelector("dialog")?.textContent).toContain(
       "These values stay in this browser. After you reload the page, enter them again.",

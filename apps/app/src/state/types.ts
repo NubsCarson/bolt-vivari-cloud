@@ -337,6 +337,7 @@ export interface PlatformSnapshot {
   readonly terminal: readonly VivariTerminalChunk[];
   readonly browserLogs: readonly VivariBrowserLogEntry[];
   readonly runningCommand: string | null;
+  readonly typedCommandRuns: boolean;
   readonly previews: readonly VivariPreviewState[];
   readonly activePreviewPort: number | null;
   readonly previewState: VivariPreviewState | null;

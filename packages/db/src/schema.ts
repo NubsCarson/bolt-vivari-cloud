@@ -282,6 +282,26 @@ function ensureColumnExists(
   }
 }
 
+function numberUnnumberedVersions(db: DbStore): void {
+  db.exec(
+    "CREATE INDEX IF NOT EXISTS idx_snapshots_unnumbered ON workspace_snapshots (workspace_id) WHERE version_no IS NULL",
+  );
+  db.exec(
+    `UPDATE workspace_snapshots
+     SET version_no = numbered.version_no
+     FROM (
+       SELECT id,
+              COALESCE(MAX(version_no) OVER so_far, 0) + SUM(version_no IS NULL) OVER so_far AS version_no
+       FROM workspace_snapshots
+       WHERE workspace_id IN (SELECT workspace_id FROM workspace_snapshots WHERE version_no IS NULL)
+       WINDOW so_far AS (
+         PARTITION BY workspace_id ORDER BY created_at, rowid ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+       )
+     ) AS numbered
+     WHERE workspace_snapshots.id = numbered.id AND workspace_snapshots.version_no IS NULL`,
+  );
+}
+
 export function applySchema(db: DbStore): void {
   for (const statement of SCHEMA_STATEMENTS) {
     db.exec(statement);
@@ -290,6 +310,7 @@ export function applySchema(db: DbStore): void {
   ensureColumnExists(db, "workspace_snapshots", "label", "TEXT");
   ensureColumnExists(db, "workspace_snapshots", "version_no", "INTEGER");
   ensureColumnExists(db, "workspace_snapshots", "hand_edit", "INTEGER NOT NULL DEFAULT 0");
+  numberUnnumberedVersions(db);
   db.exec(
     "CREATE INDEX IF NOT EXISTS idx_workspaces_user_pinned_updated ON workspaces (user_id, pinned DESC, updated_at DESC)",
   );

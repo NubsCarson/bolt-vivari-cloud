@@ -9,6 +9,14 @@ const INSTALLED_FILE = /(?:^|\/)node_modules\//;
 const CORE_FILE = /(?:^|\/)(?:package\.json|index\.html|(?:app|main)\.[cm]?[jt]sx?)$|\.(?:css|scss|sass|less)$/i;
 const CODE_FILE = /\.(?:[cm]?[jt]sx?|html?|vue|svelte|astro)$/i;
 
+const STYLE_OR_PAGE_FILE = /\.(?:html?|xhtml|svg|xml|css)$/i;
+const PAGE_FILE = /\.html?$/i;
+const NAMED_ENCODING =
+  /(<meta\b[^>]{0,400}?\bcharset\s*=\s*["']?\s*|^@charset\s+["']|^<\?xml\b[^>]{0,400}?\bencoding\s*=\s*["'])([\w.:-]+)/i;
+const ENCODING_NAME_BYTES = 1_024;
+const PAGE_START = /^(?:\s*<!doctype[^>]*>)?(?:\s*<html\b[^>]*>)?(?:\s*<head\b[^>]*>)?/i;
+const NOT_A_TEXT = /[^\P{Cc}\t\n\f\r]|\ufffd|[\u00c0-\u00ff]{4}/u;
+
 export const RUNNING_APP_NOTE =
   'Vibecel installs and starts the app by itself and shows it next to the chat. Never tell the person to run commands, install packages or start a server. Talk about env vars only when the app needs a key that the person must add, and then tell them to add it under "Environment variables" in Vibecel. Mention VibeCloud only when the person asks for accounts, a shared database, file storage or payments.';
 
@@ -25,6 +33,33 @@ export interface ProjectFilesForAi {
 
 export function isNeverSentToAi(path: string): boolean {
   return SECRET_FILE.test(path) || LOCK_FILE.test(path) || MEDIA_FILE.test(path);
+}
+
+function decodeOlder(bytes: Uint8Array, encoding = "windows-1252"): string {
+  try {
+    const decoder = new TextDecoder(encoding);
+    return (decoder.encoding.startsWith("utf-") ? new TextDecoder("windows-1252") : decoder).decode(bytes);
+  } catch {
+    return new TextDecoder("windows-1252").decode(bytes);
+  }
+}
+
+function readOlderText(path: string, bytes: Uint8Array): string | null {
+  const special = new TextDecoder().decode(bytes).replace(/\p{ASCII}+/gu, "");
+  if ((special.split("\ufffd").length - 1) * 2 < special.length) return null;
+  const named = STYLE_OR_PAGE_FILE.test(path) ? NAMED_ENCODING.exec(decodeOlder(bytes.subarray(0, ENCODING_NAME_BYTES))) : null;
+  const text = decodeOlder(bytes, named?.[2]);
+  if (NOT_A_TEXT.test(text)) return null;
+  if (named) return text.replace(NAMED_ENCODING, "$1utf-8");
+  return PAGE_FILE.test(path) ? text.replace(PAGE_START, '$&<meta charset="utf-8">') : text;
+}
+
+export function readTextFile(path: string, bytes: Uint8Array): string | null {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return readOlderText(path, bytes);
+  }
 }
 
 function rankFile(path: string, firstPaths: readonly string[]): number {

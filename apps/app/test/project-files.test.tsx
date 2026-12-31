@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 import { act } from "react";
+import { buildZipArchive } from "@repo/vivari-studio";
 import { afterEach, describe, expect, it } from "vitest";
+import { extractFolderFiles, extractZipArchiveFiles } from "../src/lib/project-import.ts";
 import { APP_FILES, closePages, type OpenPage, openPage, settle } from "./open-page.tsx";
 
 const PROJECT = {
@@ -89,6 +91,55 @@ describe("files in the Code tab", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("says in plain words when a name clashes with a file or a folder, and keeps the typed name", async () => {
+    const page = await openCode();
+    const field = () => sidebar(page)?.querySelector<HTMLInputElement>("form input")?.value;
+    await press(page, "New file");
+    await type(page, "notes.txt/today.txt");
+    await submit(page);
+    expect(sidebar(page)?.textContent).toContain("notes.txt is a file, not a folder. Choose another name.");
+    expect(field()).toBe("notes.txt/today.txt");
+    await press(page, "Cancel new file");
+
+    await press(page, "Rename index.html");
+    await type(page, "notes.txt/index.html");
+    await submit(page);
+    expect(sidebar(page)?.textContent).toContain("notes.txt is a file, not a folder. Choose another name.");
+    expect(field()).toBe("notes.txt/index.html");
+    await press(page, "Cancel file rename");
+
+    await upload(page, new File(["hi"], "src"), new File(["hello"], "hello.txt"));
+    expect(sidebar(page)?.textContent).toContain(
+      "src is already a folder in this project. Rename the file, then add it again.",
+    );
+    expect(files(page)).toEqual({ ...PROJECT.files, "hello.txt": "hello" });
+
+    for (const path of ["src/App.tsx", "src/styles.css"]) await act(() => page.store.deleteFile(path));
+    await act(() => page.store.createFile("src", "hi"));
+    expect(page.store.getSnapshot().urgentAlert).toBe(
+      "Failed to create src. A folder or a file already uses this name. Choose another name.",
+    );
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("reads text files in the older Windows encoding with the right letters, and leaves out what it cannot read", async () => {
+    const old = (text: string, name: string) => new File([Uint8Array.from(text, (letter) => letter.charCodeAt(0))], name);
+    const page = await openCode();
+    await upload(page, old("Müller;Café-Straße 5", "shop.csv"), old("\xcf\xf0\xe8\xe2\xe5\xf2", "russian.txt"));
+    expect(files(page)["shop.csv"]).toBe("Müller;Café-Straße 5");
+    expect(sidebar(page)?.textContent).toContain("russian.txt was not added.");
+
+    const folder = await extractFolderFiles([old("<h1>Größe</h1>", "index.html"), old("\xcf\xf0\xe8\xe2\xe5\xf2", "russian.txt")]);
+    expect(folder.files).toEqual({ "index.html": '<meta charset="utf-8"><h1>Größe</h1>' });
+    expect(folder.leftOut).toEqual(["russian.txt"]);
+
+    const zip = buildZipArchive({ "shop.csv": "M~ller;Caf~", "cut.txt": "\u00fc\u00fc\u00fc ~" });
+    const zipped = await extractZipArchiveFiles(zip.map((byte) => (byte === 0x7e ? 0xe9 : byte)), "shop.zip");
+    expect(zipped.files).toEqual({ "shop.csv": "Méller;Café" });
+    expect(zipped.leftOut).toEqual(["cut.txt"]);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("asks before it deletes a file", async () => {
     const page = await openCode();
     await press(page, "Delete notes.txt");
@@ -120,7 +171,7 @@ describe("files in the Code tab", () => {
     const page = await openCode();
     await upload(page, new File(["\u0089PNG\0\0"], "logo.png"), new File(["x".repeat(600 * 1024)], "big.json"), new File(["hello"], "hello.txt"));
     expect(sidebar(page)?.textContent).toContain(
-      "logo.png and big.json were not added. Only text files up to 512 KB can be added here.",
+      "logo.png and big.json were not added. Only text files up to 512 KB, saved as UTF-8, can be added here.",
     );
     expect(files(page)).toEqual({ ...PROJECT.files, "hello.txt": "hello" });
     await press(page, "OK");

@@ -74,6 +74,7 @@ const LAMP_LABELS: Readonly<Record<AppPhase, string>> = {
   empty: "No app yet",
 };
 
+const NO_OUTPUT: PlatformSnapshot["terminal"] = [];
 const NARROW_WIDTH = 1024;
 const PHONE_WIDTH = 640;
 const LOW_HEIGHT = 640;
@@ -891,6 +892,12 @@ function StudioWorkbenchToolbar({
   );
 }
 
+function useKeptTab(isOpen: boolean, projectKey: string | null): true | undefined {
+  const [keptProject, setKeptProject] = useState<string | null>(null);
+  if (isOpen && keptProject !== projectKey) setKeptProject(projectKey);
+  return projectKey !== null && keptProject === projectKey ? true : undefined;
+}
+
 // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
 export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
   const [splitPercent, setSplitPercent] = useState(36);
@@ -910,8 +917,8 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
   } = snapshot;
 
   const projectKey = isWorkspaceOpening(snapshot) ? null : (snapshot.activeWorkspace?.id ?? null);
-  const [codeProject, setCodeProject] = useState<string | null>(null);
-  if (activeTab === "code" && codeProject !== projectKey) setCodeProject(projectKey);
+  const keepsCode = useKeptTab(activeTab === "code", projectKey);
+  const keepsConsole = useKeptTab(activeTab === "console", projectKey);
 
   const detectedError = extractStudioError(snapshot);
   const previewSrc = resolvePreviewSrc(activePreviewUrl, previewPath);
@@ -1044,7 +1051,7 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
 
           <TabsContent
             value="code"
-            forceMount={projectKey !== null && codeProject === projectKey ? true : undefined}
+            forceMount={keepsCode}
             className="flex min-h-0 flex-1 flex-col overflow-hidden data-[state=inactive]:hidden"
           >
             <StudioCodeView
@@ -1066,11 +1073,17 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
             />
           </TabsContent>
 
-          <TabsContent value="console" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <TabsContent
+            value="console"
+            forceMount={keepsConsole}
+            className="flex min-h-0 flex-1 flex-col overflow-hidden data-[state=inactive]:hidden"
+          >
             <StudioTerminalView
-              chunks={terminal}
+              key={projectKey}
+              chunks={activeTab === "console" ? terminal : NO_OUTPUT}
               browserLogs={snapshot.browserLogs}
               runningCommand={snapshot.runningCommand}
+              typedCommandRuns={snapshot.typedCommandRuns}
               theme={resolvedTheme}
               detectedError={detectedError}
               autoRepairActive={autoRepair.active}
