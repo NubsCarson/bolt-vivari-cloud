@@ -87,6 +87,7 @@ const saveSnapshotSchema = z.object({
 const createCheckpointSchema = z.object({
   label: z.string().trim().min(1).max(120).optional(),
   files: z.record(z.string().min(1).max(512), z.string()),
+  onlyChanges: z.boolean().optional(),
   entryFile: z.string().trim().min(1).max(512).optional(),
   summary: z.string().trim().max(500).optional(),
   freeMode: z.enum(["starter", "puter"]).optional(),
@@ -365,6 +366,12 @@ function handleSaveSnapshot(
   return db.transaction(() => {
     const newest = input.onlyChanges ? repos.snapshots.getLatest(workspaceId) : undefined;
     const kept = new Map(Object.entries(newest ? (repos.snapshots.getFilesBySnapshotId(newest.id) ?? {}) : {}));
+    const changesNothing =
+      deletedPaths.every((filePath) => !kept.has(filePath)) &&
+      Object.entries(input.files).every(([filePath, content]) => kept.get(filePath) === content);
+    if (newest && changesNothing && !input.handEdit && !input.label) {
+      return jsonResponse({ snapshot: newest }, 201);
+    }
     for (const filePath of deletedPaths) {
       kept.delete(filePath);
     }
@@ -489,7 +496,7 @@ async function handleCreateCheckpoint(
   }
   const label = parsed.data.label ?? parsed.data.summary?.slice(0, 80) ?? "Checkpoint";
   const saveRes = handleSaveSnapshot(
-    { files: parsed.data.files, label },
+    { files: parsed.data.files, onlyChanges: parsed.data.onlyChanges, label },
     workspaceId,
     userId,
     resolveTier(deps, userId),

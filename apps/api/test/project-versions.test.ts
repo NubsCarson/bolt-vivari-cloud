@@ -420,6 +420,26 @@ describe("Saving your own files", () => {
     expect(await back(talk.done.messageId)).toMatchObject({ "src/from-two.txt": "typed 7" });
     expect(await back(built.done.messageId)).toEqual({ "src/App.tsx": "one" });
   });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  test("a checkpoint names the newest saved files, not the older ones of the tab, and saving nothing new makes no version", async () => {
+    const shared = newProject("checkpoint");
+    const save = (body: Record<string, unknown>) => shared.call(`${shared.path}/snapshots`, { onlyChanges: true, ...body });
+    await shared.build("src/App.tsx", "one");
+    await save({ files: { "src/new.ts": "from the other tab" } });
+    const checkpoint = await shared.call(`${shared.path}/checkpoints`, { label: "Good one", files: {}, onlyChanges: true });
+    expect(checkpoint).toMatchObject({ status: 201, body: { snapshot: { label: "Good one", fileCount: 2, isLatest: true } } });
+    expect(shared.files()).toEqual({ "src/App.tsx": "one", "src/new.ts": "from the other tab" });
+
+    const newest = shared.versions().at(-1);
+    const same = await save({ files: { "src/App.tsx": "one" }, deletedPaths: ["src/gone.ts"] });
+    expect(same).toMatchObject({ status: 201, body: { snapshot: { id: newest?.id } } });
+    expect(shared.versions()).toHaveLength(3);
+    await save({ files: { "src/App.tsx": "two" } });
+    await save({ files: {}, deletedPaths: ["src/new.ts"] });
+    expect(shared.versions()).toHaveLength(5);
+    expect(shared.files()).toEqual({ "src/App.tsx": "two" });
+  });
 });
 
 describe("The service says in plain words why it refuses", () => {

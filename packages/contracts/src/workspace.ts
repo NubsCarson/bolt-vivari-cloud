@@ -119,6 +119,11 @@ export interface WorkspaceSnapshotPayload {
   readonly freeStarter?: boolean;
 }
 
+export interface LatestSnapshotResponse {
+  readonly snapshot?: WorkspaceSnapshot | null;
+  readonly files: Readonly<Record<string, string>>;
+}
+
 export type SnapshotFileDiffKind = "added" | "modified" | "deleted";
 
 export interface SnapshotFileDiffEntry {
@@ -234,6 +239,7 @@ export interface SyncWorkspaceMessagesResponse {
 export interface CreateCheckpointRequest {
   readonly label?: string;
   readonly files: Readonly<Record<string, string>>;
+  readonly onlyChanges?: boolean;
   readonly entryFile?: string;
   readonly summary?: string;
   readonly freeMode?: FreeWorkspaceMode;
