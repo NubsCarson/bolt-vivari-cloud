@@ -496,6 +496,7 @@ function StudioChatRail({
           }
           onLaneChange={(lane) => store.setLane(lane)}
           onSubmit={(prompt, attachments) => void store.sendPrompt(prompt, true, attachments)}
+          onDraftChange={(draft) => store.keepDraft(draft)}
           onEnhance={(prompt) => store.enhancePrompt(prompt)}
           onStop={busyChat ? () => store.stopStreaming() : undefined}
         />

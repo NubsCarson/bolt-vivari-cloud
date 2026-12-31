@@ -593,3 +593,39 @@ describe("making a project on slow internet", () => {
     expect(sent(page, "/fork")).toHaveLength(3);
   });
 });
+
+describe("a text written in place of a stopped request", () => {
+  afterEach(closePages);
+  const goHomeAndBack = async (page: OpenPage) => {
+    await run(() => page.store.returnHome());
+    await openProject(page.store, "ws-1");
+  };
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("stays in the box after a look at the home page and at another project, until it is sent", async () => {
+    const page = await openPage({ projects: [SHOP, CLOCK], open: "ws-1" });
+    await run(() => page.store.sendPrompt("Make the title green", true));
+    await press(page, "Stop generation");
+    expect(box(page)).toBe("Make the title green");
+    await goHomeAndBack(page);
+    expect(box(page)).toBe("Make the title green");
+
+    await write(page, "second draft");
+    await goHomeAndBack(page);
+    expect(box(page)).toBe("second draft");
+    await run(() => page.store.returnHome());
+    await openProject(page.store, "ws-2");
+    expect(box(page)).toBe("");
+    await openProject(page.store, "ws-1");
+    expect(box(page)).toBe("second draft");
+    await write(page, "");
+    await goHomeAndBack(page);
+    expect(box(page)).toBe("");
+
+    await write(page, "Make it blue");
+    await run(() => enter(page));
+    await press(page, "Stop generation");
+    await goHomeAndBack(page);
+    expect(box(page)).toBe("Make it blue");
+  });
+});

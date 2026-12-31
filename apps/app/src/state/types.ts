@@ -85,10 +85,13 @@ export function describeStarterBlock(reason: Exclude<StarterBlockReason, null>):
   return `${none} New ones come ${nextFreeBuildsAt()}. ${wayOn}`;
 }
 
-export interface UnsentPrompt {
+export interface PromptDraft {
   readonly text: string;
-  readonly projectId?: string;
   readonly attachments?: readonly ImageAttachment[];
+}
+
+export interface UnsentPrompt extends PromptDraft {
+  readonly projectId?: string;
 }
 
 export type StarterBlockReason = "limit_reached" | "pool_exhausted" | "disabled" | null;
@@ -469,6 +472,7 @@ export interface PlatformStore {
     attachments?: readonly ImageAttachment[],
     overrideChatIntent?: ChatIntent,
   ) => Promise<void>;
+  readonly keepDraft: (draft: PromptDraft | null) => void;
   readonly enhancePrompt: (prompt: string) => Promise<EnhancePromptResponse | null>;
   readonly stopStreaming: () => void;
   readonly triggerRepair: (errorTrace: string, attempt?: number) => Promise<void>;

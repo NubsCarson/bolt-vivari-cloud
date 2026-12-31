@@ -9,6 +9,8 @@ import { beginProjectWork, clearOpenProject } from "./project-work.ts";
 import {
   DEFAULT_REPAIR,
   DEFAULT_SNAPSHOT_HISTORY,
+  findShownProjectId,
+  type PromptDraft,
   type StoreKernel,
   type StudioTab,
   type UnsentPrompt,
@@ -66,6 +68,14 @@ export function createOpenProjectActions(
   onWorkspaceOpened?: (workspaceId: string) => Promise<void>,
 ) {
   let opening: AbortController | null = null;
+  const drafts = new Map<string, UnsentPrompt>();
+
+  const keepDraft = (draft: PromptDraft | null): void => {
+    const projectId = findShownProjectId(kernel.getState());
+    if (projectId === undefined) return;
+    if (draft) drafts.set(projectId, { ...draft, projectId });
+    else drafts.delete(projectId);
+  };
 
   const loadProject = (workspaceId: string) =>
     Promise.all([
@@ -81,6 +91,8 @@ export function createOpenProjectActions(
     opening?.abort();
     const { activeWorkspace, autoRepair, busyChat, projectNotOpened, route } = kernel.getState();
     const isOpen = activeWorkspace?.id === workspaceId;
+    const draft = drafts.get(workspaceId);
+    if (isOpen && draft) kernel.setState({ unsentPrompt: draft });
     if (initialTab) kernel.setState({ activeTab: initialTab });
     if (isOpen && (busyChat || autoRepair.active)) {
       kernel.transitionToStudio(workspaceId, busyChat ? "STUDIO_BUILDING" : "AUTO_REPAIRING");
@@ -108,14 +120,15 @@ export function createOpenProjectActions(
       if (work.signal.aborted) return;
       const { cloud, selectedFilePath, unsentPrompt } = kernel.getState();
       const keepsSelection = isOpen && selectedFilePath !== null && Object.hasOwn(files, selectedFilePath);
-      const stoppedPrompt = readRunningPrompt(workspaceId);
+      const runningPrompt = readRunningPrompt(workspaceId);
       forgetRunningPrompt(workspaceId);
+      const stoppedPrompt =
+        promptToSendAgain(workspaceId, detail.messages) ??
+        (runningPrompt ? { text: runningPrompt, projectId: workspaceId } : null);
       kernel.setState({
         activeWorkspace: detail.workspace,
         messages: detail.messages,
-        unsentPrompt:
-          promptToSendAgain(workspaceId, detail.messages) ??
-          (stoppedPrompt ? { text: stoppedPrompt, projectId: workspaceId } : unsentPrompt),
+        unsentPrompt: stoppedPrompt ? (drafts.get(workspaceId) ?? stoppedPrompt) : unsentPrompt,
         files,
         envVars: controller.getEnvVars(),
         fileTree: buildLocalFileTree(files),
@@ -158,6 +171,7 @@ export function createOpenProjectActions(
   return {
     openWorkspace: (workspaceId: string): Promise<void> => openWorkspaceTab(workspaceId),
     openWorkspaceTab,
+    keepDraft,
     stopOpening: () => opening?.abort(),
   };
 }

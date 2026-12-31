@@ -820,7 +820,7 @@ export function createWorkspaceParityActions(
     }
   };
 
-  const { openWorkspace, openWorkspaceTab, stopOpening } = createOpenProjectActions(
+  const { openWorkspace, openWorkspaceTab, keepDraft, stopOpening } = createOpenProjectActions(
     api,
     kernel,
     ensureWorkspacePreviewRunning,
@@ -844,6 +844,7 @@ export function createWorkspaceParityActions(
   return {
     openWorkspace,
     openWorkspaceTab,
+    keepDraft,
     stopOpening,
     refreshSnapshots,
     inspectSnapshot,

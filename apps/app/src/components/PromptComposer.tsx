@@ -19,7 +19,7 @@ import {
   PUTER_MODEL_PRESETS,
 } from "../lib/puter-ai.ts";
 import type { LaneSelection, PuterAuthState } from "../state/platform-store.ts";
-import type { UnsentPrompt } from "../state/types.ts";
+import type { PromptDraft, UnsentPrompt } from "../state/types.ts";
 
 export interface PromptComposerProps {
   readonly lane: LaneSelection;
@@ -44,6 +44,7 @@ export interface PromptComposerProps {
   readonly selectedElement?: VivariSelectedElement | null;
   readonly onClearSelectedElement?: () => void;
   readonly unsentPrompt?: UnsentPrompt | null;
+  readonly onDraftChange?: (draft: PromptDraft | null) => void;
   readonly onLaneChange: (lane: LaneSelection) => void;
   readonly onSubmit: (prompt: string, attachments?: readonly ImageAttachment[]) => void;
   readonly onEnhance?: (prompt: string) => Promise<EnhancePromptResponse | null>;
@@ -687,6 +688,25 @@ function useUnsentPrompt(
   setAttachments(unsentPrompt.attachments ?? []);
 }
 
+function useDraft(
+  unsentPrompt: UnsentPrompt | null,
+  onDraftChange: ((draft: PromptDraft | null) => void) | undefined,
+) {
+  const [draft, setDraft] = useState("");
+  const [attachments, setAttachments] = useState<readonly ImageAttachment[]>([]);
+  useUnsentPrompt(unsentPrompt, draft, setDraft, setAttachments);
+  const writeDraft = (text: string) => {
+    setDraft(text);
+    onDraftChange?.({ text, attachments });
+  };
+  const clearDraft = () => {
+    setDraft("");
+    setAttachments([]);
+    onDraftChange?.(null);
+  };
+  return { attachments, clearDraft, draft, setAttachments, writeDraft };
+}
+
 export function PromptComposer({
   lane,
   tier,
@@ -710,20 +730,19 @@ export function PromptComposer({
   selectedElement = null,
   onClearSelectedElement,
   unsentPrompt = null,
+  onDraftChange,
   onLaneChange,
   onSubmit,
   onEnhance,
   onStop,
 }: PromptComposerProps) {
-  const [draft, setDraft] = useState("");
-  const [attachments, setAttachments] = useState<readonly ImageAttachment[]>([]);
+  const { attachments, clearDraft, draft, setAttachments, writeDraft } = useDraft(unsentPrompt, onDraftChange);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [dismissedMentionDraft, setDismissedMentionDraft] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const canUseReasoning = tier === "scale";
-  useUnsentPrompt(unsentPrompt, draft, setDraft, setAttachments);
 
   const addImageFiles = async (fileList: FileList | readonly File[]) => {
     const incoming = Array.from(fileList);
@@ -778,8 +797,7 @@ export function PromptComposer({
     const outgoingPrompt = selectedElement
       ? `[Target element: ${selectedElement.selector} (<${selectedElement.tagName}>)${snippet ? ` "${snippet}"` : ""}]\n\n${clean}`
       : clean;
-    setDraft("");
-    setAttachments([]);
+    clearDraft();
     setAttachmentError(null);
     if (selectedElement) {
       onClearSelectedElement?.();
@@ -791,7 +809,7 @@ export function PromptComposer({
     if (!onEnhance || disabled || busy || busyEnhance || draft.trim().length === 0) return;
     const res = await onEnhance(draft);
     if (res?.enhancedPrompt) {
-      setDraft(res.enhancedPrompt);
+      writeDraft(res.enhancedPrompt);
     }
   };
 
@@ -810,7 +828,7 @@ export function PromptComposer({
   const applyInlineMention = (filePath: string) => {
     if (!onAddContextFile) return;
     onAddContextFile(filePath);
-    setDraft((prev) => prev.replace(/(?:^|\s)@[a-zA-Z0-9_./-]*$/, " ").trimStart());
+    writeDraft(draft.replace(/(?:^|\s)@[a-zA-Z0-9_./-]*$/, " ").trimStart());
     setMentionIndex(0);
     setDismissedMentionDraft(null);
   };
@@ -869,7 +887,7 @@ export function PromptComposer({
         rows={compact ? 2 : 3}
         disabled={disabled} readOnly={busy}
         onChange={(event) => {
-          setDraft(event.target.value);
+          writeDraft(event.target.value);
           setMentionIndex(0);
           setDismissedMentionDraft(null);
         }}

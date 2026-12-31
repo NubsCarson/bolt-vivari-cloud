@@ -771,6 +771,7 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
             unsentPrompt={findUnsentPrompt(snapshot)}
             onLaneChange={(lane) => store.setLane(lane)}
             onSubmit={(prompt, attachments) => void store.sendPrompt(prompt, false, attachments)}
+            onDraftChange={(draft) => store.keepDraft(draft)}
             onEnhance={auth.authenticated ? (prompt) => store.enhancePrompt(prompt) : undefined}
             onStop={snapshot.busyChat ? () => store.stopStreaming() : undefined}
           />
