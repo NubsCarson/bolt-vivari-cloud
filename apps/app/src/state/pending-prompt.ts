@@ -1,6 +1,10 @@
+import { findShownProjectId, type PromptDraft, type StoreKernel, type UnsentPrompt } from "./types.ts";
+
 const PENDING_PROMPT_STORAGE_KEY = "vibecel_pending_prompt";
 const RUNNING_PROMPT_PREFIX = "vibecel_running_prompt_";
 const PENDING_PROMPT_TTL_MS = 5 * 60 * 1000;
+
+const drafts = new WeakMap<StoreKernel, Map<string, UnsentPrompt>>();
 
 interface PendingPromptRecord {
   readonly prompt: string;
@@ -83,4 +87,24 @@ export function forgetRunningPrompt(projectId: string): void {
   } catch {
     return;
   }
+}
+
+export function keepDraft(kernel: StoreKernel, draft: PromptDraft | null): void {
+  const projectId = findShownProjectId(kernel.getState());
+  if (projectId === undefined) return;
+  const kept = drafts.get(kernel) ?? new Map<string, UnsentPrompt>();
+  drafts.set(kernel, kept);
+  if (draft) kept.set(projectId, { ...draft, projectId });
+  else kept.delete(projectId);
+}
+
+export function findDraft(kernel: StoreKernel, projectId: string): UnsentPrompt | undefined {
+  return drafts.get(kernel)?.get(projectId);
+}
+
+export function forgetSentDrafts(kernel: StoreKernel, projectId: string, sentText: string): void {
+  const kept = drafts.get(kernel);
+  kept?.forEach((draft, id) => {
+    if (id === projectId || draft.text.trim() === sentText) kept.delete(id);
+  });
 }

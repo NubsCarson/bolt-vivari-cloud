@@ -3,13 +3,12 @@ import { ApiHttpError, type PlatformApiClient } from "../api/client.ts";
 import { loadLockedFiles } from "../lib/project-import.ts";
 import { buildLocalFileTree, type VivariStudioController } from "../vivari/bridge.ts";
 import { toFileOps } from "./ai-work.ts";
-import { forgetRunningPrompt, readRunningPrompt } from "./pending-prompt.ts";
+import { findDraft, forgetRunningPrompt, keepDraft, readRunningPrompt } from "./pending-prompt.ts";
 import { NO_CHANGES, applyChanges, isEmptyChange, mergeChanges, type FileChanges } from "./project-saves.ts";
 import { beginProjectWork, clearOpenProject } from "./project-work.ts";
 import {
   DEFAULT_REPAIR,
   DEFAULT_SNAPSHOT_HISTORY,
-  findShownProjectId,
   type PromptDraft,
   type StoreKernel,
   type StudioTab,
@@ -68,14 +67,6 @@ export function createOpenProjectActions(
   onWorkspaceOpened?: (workspaceId: string) => Promise<void>,
 ) {
   let opening: AbortController | null = null;
-  const drafts = new Map<string, UnsentPrompt>();
-
-  const keepDraft = (draft: PromptDraft | null): void => {
-    const projectId = findShownProjectId(kernel.getState());
-    if (projectId === undefined) return;
-    if (draft) drafts.set(projectId, { ...draft, projectId });
-    else drafts.delete(projectId);
-  };
 
   const loadProject = (workspaceId: string) =>
     Promise.all([
@@ -89,10 +80,10 @@ export function createOpenProjectActions(
 
   const openWorkspaceTab = async (workspaceId: string, initialTab?: StudioTab): Promise<void> => {
     opening?.abort();
-    const { activeWorkspace, autoRepair, busyChat, projectNotOpened, route } = kernel.getState();
+    const { activeWorkspace, autoRepair, busyChat, messages, projectNotOpened, route } = kernel.getState();
     const isOpen = activeWorkspace?.id === workspaceId;
-    const draft = drafts.get(workspaceId);
-    if (isOpen && draft) kernel.setState({ unsentPrompt: draft });
+    const draft = findDraft(kernel, workspaceId);
+    if (isOpen && draft && messages.at(-1)?.role === "user") kernel.setState({ unsentPrompt: draft });
     if (initialTab) kernel.setState({ activeTab: initialTab });
     if (isOpen && (busyChat || autoRepair.active)) {
       kernel.transitionToStudio(workspaceId, busyChat ? "STUDIO_BUILDING" : "AUTO_REPAIRING");
@@ -128,7 +119,7 @@ export function createOpenProjectActions(
       kernel.setState({
         activeWorkspace: detail.workspace,
         messages: detail.messages,
-        unsentPrompt: stoppedPrompt ? (drafts.get(workspaceId) ?? stoppedPrompt) : unsentPrompt,
+        unsentPrompt: stoppedPrompt ? (findDraft(kernel, workspaceId) ?? stoppedPrompt) : unsentPrompt,
         files,
         envVars: controller.getEnvVars(),
         fileTree: buildLocalFileTree(files),
@@ -171,7 +162,7 @@ export function createOpenProjectActions(
   return {
     openWorkspace: (workspaceId: string): Promise<void> => openWorkspaceTab(workspaceId),
     openWorkspaceTab,
-    keepDraft,
+    keepDraft: (draft: PromptDraft | null): void => keepDraft(kernel, draft),
     stopOpening: () => opening?.abort(),
   };
 }

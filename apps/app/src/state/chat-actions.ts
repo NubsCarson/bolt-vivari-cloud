@@ -47,7 +47,13 @@ import {
   type AiWork,
   type CommandResult,
 } from "./ai-work.ts";
-import { clearPendingPrompt, forgetRunningPrompt, keepRunningPrompt, savePendingPrompt } from "./pending-prompt.ts";
+import {
+  clearPendingPrompt,
+  forgetRunningPrompt,
+  forgetSentDrafts,
+  keepRunningPrompt,
+  savePendingPrompt,
+} from "./pending-prompt.ts";
 import { showNewestVersion, withoutEnvValues } from "./project-saves.ts";
 import {
   beginProjectWork,
@@ -1030,6 +1036,7 @@ async function runPromptTurn(
       priorMessages,
     };
 
+    forgetSentDrafts(kernel, workspace.id, prompt);
     kernel.setState({
       busyChat: true,
       urgentAlert: null,

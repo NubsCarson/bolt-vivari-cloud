@@ -640,4 +640,44 @@ describe("a text written in place of a stopped request", () => {
     await goHomeAndBack(page);
     expect(box(page)).toBe("Make it blue");
   });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("does not come back once it was sent, also when it was sent in another project", async () => {
+    const messages = [message("m-1", "user", "A shop"), message("m-2", "assistant", "Here it is.")];
+    const bakery = { ...SHOP, id: "ws-2", title: "Bakery" };
+    for (const isStopped of [false, true]) {
+      const page = await openPage({ projects: [{ ...SHOP, messages }, bakery], open: "ws-1" });
+      if (isStopped) {
+        await run(() => page.store.sendPrompt("Make the title green", true));
+        await press(page, "Stop generation");
+      }
+      await write(page, "Make it blue");
+      await openProject(page.store, "ws-2");
+      expect(box(page)).toBe("Make it blue");
+      await run(() => enter(page));
+      await page.answer({ type: "token", delta: "Done." }, { type: "done", finishReason: "stop", messageId: "m-9" });
+      expect(sent(page, "/ws-2/chat")).toHaveLength(1);
+      const left = isStopped ? "Make the title green" : "";
+      await openProject(page.store, "ws-1");
+      expect(box(page)).toBe(left);
+      await goHomeAndBack(page);
+      expect(box(page)).toBe(left);
+      await closePages();
+    }
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("is never an idea from before that request", async () => {
+    const messages = [message("m-1", "user", "A shop"), message("m-2", "assistant", "Here it is.")];
+    const page = await openPage({ projects: [{ ...SHOP, messages }, CLOCK], open: "ws-1" });
+    await write(page, "an old idea");
+    await run(() => page.store.returnHome());
+    await openProject(page.store, "ws-2");
+    await openProject(page.store, "ws-1");
+    expect(box(page)).toBe("");
+    await run(() => page.store.sendPrompt("Finish it", true));
+    await press(page, "Stop generation");
+    await goHomeAndBack(page);
+    expect(box(page)).toBe("Finish it");
+  });
 });
