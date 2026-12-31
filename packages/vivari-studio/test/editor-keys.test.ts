@@ -4,10 +4,10 @@ import { EditorView } from "@codemirror/view";
 import { expect, onTestFinished, test } from "vitest";
 import { mountCodeEditor } from "../src/editor.ts";
 
-function openEditor(content: string, readOnly = false) {
+function openEditor(content: string, readOnly = false, filePath = "src/styles.css") {
   const container = document.body.appendChild(document.createElement("div"));
   const typed: string[] = [];
-  const editor = mountCodeEditor(container, { filePath: "src/styles.css", content, readOnly, onChange: (next) => typed.push(next) });
+  const editor = mountCodeEditor(container, { filePath, content, readOnly, onChange: (next) => typed.push(next) });
   const view = EditorView.findFromDOM(container);
   if (!view) throw new Error("The editor did not open.");
   onTestFinished(() => { editor.dispose(); container.remove(); });
@@ -16,7 +16,15 @@ function openEditor(content: string, readOnly = false) {
     const event = new KeyboardEvent("keydown", { key, keyCode, shiftKey, bubbles: true, cancelable: true });
     return !view.contentDOM.dispatchEvent(event);
   };
-  return { editor, view, typed, press };
+  const type = (text: string): void => {
+    for (const letter of text) {
+      const { head } = view.state.selection.main;
+      const insert = () => view.state.update({ changes: { from: head, insert: letter }, selection: { anchor: head + 1 } });
+      const isHandled = view.state.facet(EditorView.inputHandler).some((handle) => handle(view, head, head, letter, insert));
+      if (!isHandled) view.dispatch(insert());
+    }
+  };
+  return { editor, view, typed, press, type };
 }
 
 test("Tab indents the line and Shift Tab takes it back, and Escape then Tab leaves the editor", () => {
@@ -45,4 +53,19 @@ test("the editor shows the line a search result names, and stays inside a shorte
   expect(cursorLine()).toBe(200);
   editor.showLine(0);
   expect(cursorLine()).toBe(1);
+});
+
+test("a tag that is typed whole stays as it was typed", () => {
+  const lines = "const tag = <p>Hi <b>there</b></p>;\nconst part = <><br /></>;";
+  for (const [path, text] of [
+    ["src/App.tsx", lines],
+    ["src/App.jsx", lines],
+    ["index.html", "<ul>\n<li>One</li>\n</ul>"],
+    ["logo.svg", "<svg><text>Hi</text></svg>"],
+  ] as const) {
+    const { view, type } = openEditor("", false, path);
+    type(text);
+    expect(view.state.doc.toString()).toBe(text);
+    expect(view.contentDOM.querySelectorAll(".cm-line span").length).toBeGreaterThan(0);
+  }
 });

@@ -1,7 +1,7 @@
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { css } from "@codemirror/lang-css";
 import { html } from "@codemirror/lang-html";
-import { javascript } from "@codemirror/lang-javascript";
+import { javascript, jsxLanguage, tsxLanguage } from "@codemirror/lang-javascript";
 import { json } from "@codemirror/lang-json";
 import { defaultHighlightStyle, HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
@@ -26,13 +26,13 @@ export interface MountedCodeEditor {
 function languageExtensionFor(filePath: string): Extension {
   const lower = filePath.toLowerCase();
   if (lower.endsWith(".tsx")) {
-    return javascript({ typescript: true, jsx: true });
+    return tsxLanguage;
   }
   if (lower.endsWith(".ts") || lower.endsWith(".mts") || lower.endsWith(".cts")) {
     return javascript({ typescript: true, jsx: false });
   }
   if (lower.endsWith(".jsx")) {
-    return javascript({ typescript: false, jsx: true });
+    return jsxLanguage;
   }
   if (lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs")) {
     return javascript({ typescript: false, jsx: false });
@@ -41,7 +41,7 @@ function languageExtensionFor(filePath: string): Extension {
     return css();
   }
   if (lower.endsWith(".html") || lower.endsWith(".htm") || lower.endsWith(".svg")) {
-    return html();
+    return html({ autoCloseTags: false });
   }
   if (lower.endsWith(".json")) {
     return json();
