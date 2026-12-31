@@ -21,8 +21,9 @@ import {
   X,
 } from "lucide-react";
 import type { VivariFileNode } from "@repo/contracts";
-import { Badge, Button, Input, Textarea } from "@repo/ui";
-import { createEditorBinding } from "../vivari/editor-binding.ts";
+import { Badge, Button, focusField, Input, Textarea } from "@repo/ui";
+import { listFileNames } from "../lib/project-import.ts";
+import { createEditorBinding, type EditorBinding } from "../vivari/editor-binding.ts";
 
 export interface StudioCodeViewProps {
   readonly fileTree: readonly VivariFileNode[];
@@ -31,6 +32,8 @@ export interface StudioCodeViewProps {
   readonly lockedFiles?: readonly string[];
   readonly selectedFilePath: string | null;
   readonly theme: "light" | "dark";
+  readonly visible?: boolean;
+  readonly openEditor?: (filePath: string, theme: "light" | "dark") => LineEditor;
   readonly onSelectFile: (path: string) => void;
   readonly onChangeContent: (path: string, content: string) => Promise<void> | void;
   readonly onCreateFile?: (path: string, content?: string) => void;
@@ -54,8 +57,36 @@ interface ContentSearchMatch {
   readonly preview: string;
 }
 
+type LineEditor = EditorBinding & { readonly showLine?: (line: number) => void };
+
+interface UploadReport {
+  readonly skipped: readonly string[];
+  readonly existing: readonly { readonly path: string; readonly text: string }[];
+}
+
 const MAX_UPLOAD_BYTES = 512 * 1024;
 const MAX_SEARCH_MATCHES = 80;
+
+function cleanFilePath(rawPath: string): string {
+  return rawPath
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/\/{2,}/g, "/")
+    .replace(/^(?:\.?\/)+/, "")
+    .replace(/\/$/, "");
+}
+
+function isPathTaken(files: Readonly<Record<string, string>>, path: string): boolean {
+  return Object.keys(files).some((existing) => existing === path || existing.startsWith(`${path}/`));
+}
+
+function focusFileName(node: HTMLInputElement | null): void {
+  if (!node) return;
+  const start = node.value.lastIndexOf("/") + 1;
+  const dot = node.value.lastIndexOf(".");
+  node.focus();
+  node.setSelectionRange(start, dot > start ? dot : node.value.length);
+}
 
 function filterTreeNodes(
   nodes: readonly VivariFileNode[],
@@ -238,6 +269,113 @@ function downloadSingleFile(filePath: string, content: string): void {
   URL.revokeObjectURL(url);
 }
 
+function FileRow({
+  node,
+  depth,
+  isSelected,
+  isLocked,
+  onSelectFile,
+  onToggleLock,
+  onStartRename,
+  onDeleteFile,
+}: {
+  readonly node: VivariFileNode;
+  readonly depth: number;
+  readonly isSelected: boolean;
+  readonly isLocked: boolean;
+  readonly onSelectFile: (path: string) => void;
+  readonly onToggleLock: (path: string) => void;
+  readonly onStartRename?: (path: string) => void;
+  readonly onDeleteFile?: (path: string) => void;
+}) {
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+
+  return (
+    <li>
+      <div
+        className={
+          isSelected
+            ? "group flex w-full items-center gap-0.5 rounded-md bg-accent pr-1 text-accent-foreground"
+            : "group flex w-full items-center gap-0.5 rounded-md pr-1 text-foreground hover:bg-muted"
+        }
+      >
+        <button
+          type="button"
+          onClick={() => onSelectFile(node.path)}
+          style={{ paddingInlineStart: `${depth * 12 + 8}px` }}
+          className="flex min-w-0 flex-1 items-center gap-1.5 py-1 pr-1 text-left text-xs font-medium"
+        >
+          <FileCode2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <span className="truncate">{node.name}</span>
+        </button>
+        <button
+          type="button"
+          aria-label={isLocked ? `Unlock ${node.path}` : `Lock ${node.path}`}
+          title={isLocked ? "Unlock file" : "Lock file against AI & edits"}
+          onClick={() => onToggleLock(node.path)}
+          className={`inline-flex size-5 shrink-0 items-center justify-center rounded transition-opacity hover:bg-background/80 hover:text-foreground focus-visible:opacity-100 pointer-coarse:size-7 ${
+            isLocked
+              ? "text-foreground opacity-100"
+              : "text-muted-foreground opacity-100 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100"
+          }`}
+        >
+          {isLocked ? (
+            <Lock className="size-3" aria-hidden="true" />
+          ) : (
+            <Unlock className="size-3" aria-hidden="true" />
+          )}
+        </button>
+        {onStartRename && !confirmingDelete && (
+          <button
+            type="button"
+            disabled={isLocked}
+            aria-label={`Rename ${node.path}`}
+            title={isLocked ? "Unlock file before renaming" : `Rename ${node.path}`}
+            onClick={() => onStartRename(node.path)}
+            className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-background/80 hover:text-foreground focus-visible:opacity-100 disabled:pointer-events-none disabled:opacity-30 pointer-coarse:size-7 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100"
+          >
+            <Pencil className="size-3" aria-hidden="true" />
+          </button>
+        )}
+        {onDeleteFile && confirmingDelete && (
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmingDelete(false);
+                onDeleteFile(node.path);
+              }}
+              className="shrink-0 rounded px-1.5 py-0.5 text-xs font-medium text-destructive hover:bg-destructive/15"
+            >
+              Delete?
+            </button>
+            <button
+              type="button"
+              aria-label="Cancel delete"
+              onClick={() => setConfirmingDelete(false)}
+              className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground pointer-coarse:size-7"
+            >
+              <X className="size-3" aria-hidden="true" />
+            </button>
+          </>
+        )}
+        {onDeleteFile && !confirmingDelete && (
+          <button
+            type="button"
+            disabled={isLocked}
+            aria-label={`Delete ${node.path}`}
+            title={isLocked ? "Unlock file before deleting" : `Delete ${node.path}`}
+            onClick={() => setConfirmingDelete(true)}
+            className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-background/80 hover:text-destructive focus-visible:opacity-100 disabled:pointer-events-none disabled:opacity-30 pointer-coarse:size-7 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100"
+          >
+            <Trash2 className="size-3" aria-hidden="true" />
+          </button>
+        )}
+      </div>
+    </li>
+  );
+}
+
 function FileTreeBranch({
   nodes,
   selectedFilePath,
@@ -246,6 +384,7 @@ function FileTreeBranch({
   forceExpanded,
   renamingPath,
   renameDraft,
+  renameError,
   depth,
   onToggleFolder,
   onSelectFile,
@@ -263,6 +402,7 @@ function FileTreeBranch({
   readonly forceExpanded: boolean;
   readonly renamingPath: string | null;
   readonly renameDraft: string;
+  readonly renameError: string | null;
   readonly depth: number;
   readonly onToggleFolder: (path: string) => void;
   readonly onSelectFile: (path: string) => void;
@@ -313,6 +453,7 @@ function FileTreeBranch({
                     forceExpanded={forceExpanded}
                     renamingPath={renamingPath}
                     renameDraft={renameDraft}
+                    renameError={renameError}
                     depth={depth + 1}
                     onToggleFolder={onToggleFolder}
                     onSelectFile={onSelectFile}
@@ -340,6 +481,8 @@ function FileTreeBranch({
                 }}
               >
                 <Input
+                  ref={focusFileName}
+                  invalid={renameError !== null}
                   id={`studio-rename-file-${node.path.replace(/[^a-zA-Z0-9_-]/g, "_")}`}
                   name="renameFilePath"
                   aria-label={`Rename ${node.path}`}
@@ -370,71 +513,27 @@ function FileTreeBranch({
                   <X className="size-3" aria-hidden="true" />
                 </Button>
               </form>
+              {renameError && (
+                <p role="alert" className="px-1 pt-1 text-xs break-words text-destructive">
+                  {renameError}
+                </p>
+              )}
             </li>
           );
         }
 
         return (
-          <li key={node.path}>
-            <div
-              className={
-                isSelected
-                  ? "group flex w-full items-center gap-0.5 rounded-md bg-accent pr-1 text-accent-foreground"
-                  : "group flex w-full items-center gap-0.5 rounded-md pr-1 text-foreground hover:bg-muted"
-              }
-            >
-              <button
-                type="button"
-                onClick={() => onSelectFile(node.path)}
-                style={{ paddingInlineStart: `${depth * 12 + 8}px` }}
-                className="flex min-w-0 flex-1 items-center gap-1.5 py-1 pr-1 text-left text-xs font-medium"
-              >
-                <FileCode2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                <span className="truncate">{node.name}</span>
-              </button>
-              <button
-                type="button"
-                aria-label={isLocked ? `Unlock ${node.path}` : `Lock ${node.path}`}
-                title={isLocked ? "Unlock file" : "Lock file against AI & edits"}
-                onClick={() => onToggleLock(node.path)}
-                className={`inline-flex size-5 shrink-0 items-center justify-center rounded transition-opacity hover:bg-background/80 hover:text-foreground focus-visible:opacity-100 ${
-                  isLocked
-                    ? "text-foreground opacity-100"
-                    : "text-muted-foreground opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
-                }`}
-              >
-                {isLocked ? (
-                  <Lock className="size-3" aria-hidden="true" />
-                ) : (
-                  <Unlock className="size-3" aria-hidden="true" />
-                )}
-              </button>
-              {onStartRename && (
-                <button
-                  type="button"
-                  disabled={isLocked}
-                  aria-label={`Rename ${node.path}`}
-                  title={isLocked ? "Unlock file before renaming" : `Rename ${node.path}`}
-                  onClick={() => onStartRename(node.path)}
-                  className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-background/80 hover:text-foreground focus-visible:opacity-100 disabled:pointer-events-none disabled:opacity-30 sm:opacity-0 sm:group-hover:opacity-100"
-                >
-                  <Pencil className="size-3" aria-hidden="true" />
-                </button>
-              )}
-              {onDeleteFile && (
-                <button
-                  type="button"
-                  disabled={isLocked}
-                  aria-label={`Delete ${node.path}`}
-                  title={isLocked ? "Unlock file before deleting" : `Delete ${node.path}`}
-                  onClick={() => onDeleteFile(node.path)}
-                  className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-background/80 hover:text-destructive focus-visible:opacity-100 disabled:pointer-events-none disabled:opacity-30 sm:opacity-0 sm:group-hover:opacity-100"
-                >
-                  <Trash2 className="size-3" aria-hidden="true" />
-                </button>
-              )}
-            </div>
-          </li>
+          <FileRow
+            key={node.path}
+            node={node}
+            depth={depth}
+            isSelected={isSelected}
+            isLocked={isLocked}
+            onSelectFile={onSelectFile}
+            onToggleLock={onToggleLock}
+            onStartRename={onStartRename}
+            onDeleteFile={onDeleteFile}
+          />
         );
       })}
     </ul>
@@ -503,15 +602,19 @@ function CodeMirrorHost({
   content,
   theme,
   readOnly,
+  openEditor,
+  takeWantedLine,
   onChange,
 }: {
   readonly filePath: string;
   readonly content: string;
   readonly theme: "light" | "dark";
   readonly readOnly: boolean;
+  readonly openEditor: NonNullable<StudioCodeViewProps["openEditor"]>;
+  readonly takeWantedLine: (path: string) => number | null;
   readonly onChange: (nextValue: string) => Promise<void> | void;
 }) {
-  const [editor] = useState(() => createEditorBinding(filePath, theme));
+  const [editor] = useState(() => openEditor(filePath, theme));
   if (readOnly) {
     return (
       <div
@@ -550,7 +653,10 @@ function CodeMirrorHost({
   return (
     <div
       ref={(node) => {
-        if (node) editor.show(content, onChange);
+        if (!node) return;
+        editor.show(content, onChange);
+        const line = takeWantedLine(filePath);
+        if (line !== null) editor.showLine?.(line);
       }}
       className="contents"
     >
@@ -631,7 +737,7 @@ function CodeSearchResultsList({
 }: {
   readonly contentQuery: string;
   readonly matches: readonly ContentSearchMatch[];
-  readonly onSelectFile: (path: string) => void;
+  readonly onSelectFile: (path: string, line: number) => void;
 }) {
   if (contentQuery.trim().length === 0) {
     return (
@@ -649,7 +755,7 @@ function CodeSearchResultsList({
         <li key={match.key}>
           <button
             type="button"
-            onClick={() => onSelectFile(match.path)}
+            onClick={() => onSelectFile(match.path, match.lineNumber)}
             className="flex w-full flex-col gap-0.5 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent"
           >
             <span className="truncate font-mono font-medium text-foreground">
@@ -734,6 +840,45 @@ function SidebarCreateToolbar({
   );
 }
 
+function UploadReportNotice({
+  report,
+  onReplace,
+  onClose,
+}: {
+  readonly report: UploadReport;
+  readonly onReplace: () => void;
+  readonly onClose: () => void;
+}) {
+  const { skipped, existing } = report;
+  const asks = existing.length > 0;
+  return (
+    <div role="alert" className="flex flex-col gap-1.5 text-xs break-words text-foreground">
+      {skipped.length > 0 && (
+        <p>
+          {listFileNames(skipped)} {skipped.length === 1 ? "was" : "were"} not added. Only text files up to 512 KB
+          can be added here.
+        </p>
+      )}
+      {asks && (
+        <p>
+          {listFileNames(existing.map((file) => file.path))} {existing.length === 1 ? "is" : "are"} already in this
+          project. Replace {existing.length === 1 ? "it" : "them"}?
+        </p>
+      )}
+      <div className="flex gap-1.5">
+        {asks && (
+          <Button type="button" variant="outline" size="sm" onClick={onReplace} className="h-6 px-2 text-xs">
+            Replace
+          </Button>
+        )}
+        <Button type="button" variant="ghost" size="sm" onClick={onClose} className="h-6 px-2 text-xs">
+          {asks ? "Keep old" : "OK"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function CodeFilesSidebar({
   visibleTree,
   files,
@@ -745,9 +890,12 @@ function CodeFilesSidebar({
   contentQuery,
   createKind,
   newItemPath,
+  newItemError,
+  uploadReport,
   collapsedFolders,
   renamingPath,
   renameDraft,
+  renameError,
   uploadInputRef,
   onSidebarModeChange,
   onFilterChange,
@@ -756,6 +904,8 @@ function CodeFilesSidebar({
   onNewItemPathChange,
   onSubmitNewItem,
   onImportFiles,
+  onReplaceExisting,
+  onCloseUploadReport,
   onToggleFolder,
   onSelectFile,
   onToggleLock,
@@ -776,9 +926,12 @@ function CodeFilesSidebar({
   readonly contentQuery: string;
   readonly createKind: "file" | "folder" | null;
   readonly newItemPath: string;
+  readonly newItemError: string | null;
+  readonly uploadReport: UploadReport | null;
   readonly collapsedFolders: Readonly<Record<string, boolean>>;
   readonly renamingPath: string | null;
   readonly renameDraft: string;
+  readonly renameError: string | null;
   readonly uploadInputRef: React.RefObject<HTMLInputElement | null>;
   readonly onSidebarModeChange: (mode: "files" | "search") => void;
   readonly onFilterChange: (value: string) => void;
@@ -787,8 +940,10 @@ function CodeFilesSidebar({
   readonly onNewItemPathChange: (value: string) => void;
   readonly onSubmitNewItem: () => void;
   readonly onImportFiles: (fileList: FileList) => void;
+  readonly onReplaceExisting: () => void;
+  readonly onCloseUploadReport: () => void;
   readonly onToggleFolder: (path: string) => void;
-  readonly onSelectFile: (path: string) => void;
+  readonly onSelectFile: (path: string, line?: number) => void;
   readonly onToggleLock: (path: string) => void;
   readonly onStartRename?: (path: string) => void;
   readonly onRenameDraftChange: (value: string) => void;
@@ -886,6 +1041,7 @@ function CodeFilesSidebar({
 
         {sidebarMode === "files" && createKind && canCreate && (
           <form
+            key={createKind}
             className="flex items-center gap-1"
             onSubmit={(event) => {
               event.preventDefault();
@@ -893,6 +1049,8 @@ function CodeFilesSidebar({
             }}
           >
             <Input
+              ref={focusField}
+              invalid={newItemError !== null}
               id="studio-new-file-path"
               name="newFilePath"
               aria-label={createKind === "folder" ? "New folder path" : "New file path"}
@@ -914,6 +1072,18 @@ function CodeFilesSidebar({
               Add
             </Button>
           </form>
+        )}
+        {newItemError && (
+          <p role="alert" className="text-xs break-words text-destructive">
+            {newItemError}
+          </p>
+        )}
+        {uploadReport && (
+          <UploadReportNotice
+            report={uploadReport}
+            onReplace={onReplaceExisting}
+            onClose={onCloseUploadReport}
+          />
         )}
       </div>
 
@@ -941,6 +1111,7 @@ function CodeFilesSidebar({
             forceExpanded={filterQuery.trim().length > 0}
             renamingPath={renamingPath}
             renameDraft={renameDraft}
+            renameError={renameError}
             depth={0}
             onToggleFolder={onToggleFolder}
             onSelectFile={onSelectFile}
@@ -1079,6 +1250,42 @@ function CodeEditorHeader({
   );
 }
 
+function useUploads(
+  files: Readonly<Record<string, string>>,
+  addFile: (path: string, text: string) => void,
+) {
+  const [report, setReport] = useState<UploadReport | null>(null);
+
+  const importFiles = async (fileList: FileList) => {
+    const skipped: string[] = [];
+    const existing: { readonly path: string; readonly text: string }[] = [];
+    for (const file of Array.from(fileList)) {
+      const path = cleanFilePath(file.name);
+      const text = file.size <= MAX_UPLOAD_BYTES ? await file.text().catch(() => null) : null;
+      if (!path || text === null || text.includes("\0")) skipped.push(file.name);
+      else if (Object.hasOwn(files, path)) existing.push({ path, text });
+      else addFile(path, text);
+    }
+    setReport(skipped.length > 0 || existing.length > 0 ? { skipped, existing } : null);
+  };
+
+  const replaceExisting = () => {
+    for (const { path, text } of report?.existing ?? []) addFile(path, text);
+    setReport(null);
+  };
+
+  return { report, importFiles, replaceExisting, close: () => setReport(null) };
+}
+
+function useEditorId(files: Readonly<Record<string, string>>, path: string | null, editing: boolean): number {
+  const [last, setLast] = useState({ editing, files, id: 0 });
+  if (last.editing !== editing) {
+    const changedUnseen = editing && path !== null && last.files[path] !== files[path];
+    setLast({ editing, files, id: last.id + (changedUnseen ? 1 : 0) });
+  }
+  return last.id;
+}
+
 export function StudioCodeView({
   fileTree,
   files,
@@ -1086,6 +1293,8 @@ export function StudioCodeView({
   lockedFiles: controlledLockedFiles,
   selectedFilePath,
   theme,
+  visible = true,
+  openEditor = createEditorBinding,
   onSelectFile,
   onChangeContent,
   onCreateFile,
@@ -1098,9 +1307,11 @@ export function StudioCodeView({
   const [contentQuery, setContentQuery] = useState("");
   const [createKind, setCreateKind] = useState<"file" | "folder" | null>(null);
   const [newItemPath, setNewItemPath] = useState("");
+  const [newItemError, setNewItemError] = useState<string | null>(null);
   const [collapsedFolders, setCollapsedFolders] = useState<Readonly<Record<string, boolean>>>({});
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  const [renameError, setRenameError] = useState<string | null>(null);
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
   const [openTabs, setOpenTabs] = useState<readonly string[]>(() =>
     selectedFilePath ? [selectedFilePath] : [],
@@ -1109,6 +1320,7 @@ export function StudioCodeView({
   const [localLockedFiles, setLocalLockedFiles] = useState<readonly string[]>([]);
   const [capturedBaselines, setCapturedBaselines] = useState<Readonly<Record<string, string>>>({});
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const wantedLineRef = useRef<{ readonly path: string; readonly line: number } | null>(null);
 
   const lockedList = controlledLockedFiles ?? localLockedFiles;
   const lockedSet = new Set(lockedList);
@@ -1124,14 +1336,35 @@ export function StudioCodeView({
       ? [...existingTabs, activePath]
       : existingTabs;
 
+  const editorId = useEditorId(files, activePath, visible && viewMode === "code");
+
   const baselineText = activePath
     ? (baselineFiles?.[activePath] ?? capturedBaselines[activePath] ?? activeContent)
     : "";
 
-  const selectAndOpenFile = (path: string) => {
-    setCopiedPath(null);
+  const openTab = (path: string) =>
     setOpenTabs((prev) => (prev.includes(path) ? prev : [...prev, path]));
+
+  const uploads = useUploads(files, (path, text) => {
+    onCreateFile?.(path, text);
+    openTab(path);
+  });
+
+  const selectAndOpenFile = (path: string, line?: number) => {
+    setCopiedPath(null);
+    openTab(path);
+    if (line !== undefined) {
+      wantedLineRef.current = { path, line };
+      setViewMode("code");
+    }
     onSelectFile(path);
+  };
+
+  const takeWantedLine = (path: string): number | null => {
+    if (wantedLineRef.current?.path !== path) return null;
+    const { line } = wantedLineRef.current;
+    wantedLineRef.current = null;
+    return line;
   };
 
   const closeTab = (path: string) => {
@@ -1164,39 +1397,35 @@ export function StudioCodeView({
   };
 
   const submitNewItem = () => {
-    const clean = newItemPath.trim().replace(/^\/+/, "").replace(/\/+$/, "");
+    const clean = cleanFilePath(newItemPath);
     if (!clean || !onCreateFile) return;
+    if (isPathTaken(files, clean)) {
+      setNewItemError(`${clean} already exists. Choose another name.`);
+      return;
+    }
     const targetPath = createKind === "folder" ? `${clean}/index.ts` : clean;
     onCreateFile(targetPath, "");
-    setOpenTabs((prev) => (prev.includes(targetPath) ? prev : [...prev, targetPath]));
+    openTab(targetPath);
     setNewItemPath("");
     setCreateKind(null);
   };
 
-  const commitRename = (oldPath: string) => {
-    const clean = renameDraft.trim().replace(/^\/+/, "");
+  const closeRename = () => {
     setRenamingPath(null);
     setRenameDraft("");
+    setRenameError(null);
+  };
+
+  const commitRename = (oldPath: string) => {
+    const clean = cleanFilePath(renameDraft);
+    if (clean && clean !== oldPath && isPathTaken(files, clean)) {
+      setRenameError(`${clean} already exists. Choose another name.`);
+      return;
+    }
+    closeRename();
     if (!clean || clean === oldPath || !onRenameFile) return;
     onRenameFile(oldPath, clean);
     setOpenTabs((prev) => prev.map((tab) => (tab === oldPath ? clean : tab)));
-  };
-
-  const handleImportFiles = async (fileList: FileList) => {
-    if (!onCreateFile) return;
-    for (const file of Array.from(fileList)) {
-      if (file.size > MAX_UPLOAD_BYTES) continue;
-      try {
-        const text = await file.text();
-        if (text.includes("\0")) continue;
-        const cleanName = file.name.trim().replace(/^\/+/, "");
-        if (!cleanName) continue;
-        onCreateFile(cleanName, text);
-        setOpenTabs((prev) => (prev.includes(cleanName) ? prev : [...prev, cleanName]));
-      } catch {
-        continue;
-      }
-    }
   };
 
   const copyActiveFile = () => {
@@ -1208,7 +1437,7 @@ export function StudioCodeView({
   };
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-1 overflow-hidden rounded-xl border border-border bg-card sm:grid-cols-[240px_1fr]">
+    <div className="grid h-full min-h-0 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] overflow-hidden rounded-xl border border-border bg-card sm:grid-cols-[240px_1fr] sm:grid-rows-[minmax(0,1fr)]">
       <CodeFilesSidebar
         visibleTree={visibleTree}
         files={files}
@@ -1220,9 +1449,12 @@ export function StudioCodeView({
         contentQuery={contentQuery}
         createKind={createKind}
         newItemPath={newItemPath}
+        newItemError={newItemError}
+        uploadReport={uploads.report}
         collapsedFolders={collapsedFolders}
         renamingPath={renamingPath}
         renameDraft={renameDraft}
+        renameError={renameError}
         uploadInputRef={uploadInputRef}
         onSidebarModeChange={setSidebarMode}
         onFilterChange={setFilterQuery}
@@ -1230,10 +1462,16 @@ export function StudioCodeView({
         onSetCreateKind={(kind) => {
           setCreateKind(kind);
           setNewItemPath("");
+          setNewItemError(null);
         }}
-        onNewItemPathChange={setNewItemPath}
+        onNewItemPathChange={(value) => {
+          setNewItemPath(value);
+          setNewItemError(null);
+        }}
         onSubmitNewItem={submitNewItem}
-        onImportFiles={(list) => void handleImportFiles(list)}
+        onImportFiles={(list) => void uploads.importFiles(list)}
+        onReplaceExisting={uploads.replaceExisting}
+        onCloseUploadReport={uploads.close}
         onToggleFolder={(path) =>
           setCollapsedFolders((prev) => ({ ...prev, [path]: !prev[path] }))
         }
@@ -1244,15 +1482,16 @@ export function StudioCodeView({
             ? (path) => {
                 setRenamingPath(path);
                 setRenameDraft(path);
+                setRenameError(null);
               }
             : undefined
         }
-        onRenameDraftChange={setRenameDraft}
-        onCommitRename={commitRename}
-        onCancelRename={() => {
-          setRenamingPath(null);
-          setRenameDraft("");
+        onRenameDraftChange={(value) => {
+          setRenameDraft(value);
+          setRenameError(null);
         }}
+        onCommitRename={commitRename}
+        onCancelRename={closeRename}
         onDeleteFile={
           onDeleteFile
             ? (path) => {
@@ -1289,19 +1528,22 @@ export function StudioCodeView({
           onCopy={copyActiveFile}
         />
 
+        {activePath && visible && viewMode === "diff" && (
+          <CodeDiffView beforeText={baselineText} afterText={activeContent} />
+        )}
         {activePath ? (
-          viewMode === "diff" ? (
-            <CodeDiffView beforeText={baselineText} afterText={activeContent} />
-          ) : (
+          <div className={viewMode === "diff" ? "hidden" : "contents"}>
             <CodeMirrorHost
-              key={`${activePath}:${theme}:${isActiveLocked ? "locked" : "editable"}`}
+              key={`${activePath}:${theme}:${isActiveLocked ? "locked" : "editable"}:${String(editorId)}`}
               filePath={activePath}
               content={activeContent}
               theme={theme}
               readOnly={isActiveLocked}
+              openEditor={openEditor}
+              takeWantedLine={takeWantedLine}
               onChange={(nextValue) => handleEditorChange(activePath, nextValue)}
             />
-          )
+          </div>
         ) : (
           <div className="flex flex-1 items-center justify-center p-6 text-xs text-muted-foreground">
             Send a prompt to generate project files.
