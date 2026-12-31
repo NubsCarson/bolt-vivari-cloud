@@ -7,6 +7,7 @@ import {
   type WorkspaceSnapshotSummary,
 } from "@repo/contracts";
 import { ApiHttpError, type PlatformApiClient, UnreachableError, outlivesPage } from "../api/client.ts";
+import { listFileNames } from "../lib/project-import.ts";
 import type { PlatformSnapshot, StoreKernel } from "./types.ts";
 
 type Files = Readonly<Record<string, string>>;
@@ -134,16 +135,26 @@ function summarize(saved: WorkspaceSnapshot, shown: readonly WorkspaceSnapshotSu
   };
 }
 
+type Plan = Pick<PlatformSnapshot, "auth" | "billing">;
+
+function countKeptVersions({ auth, billing }: Plan): number {
+  return KEPT_VERSIONS_BY_TIER[billing?.summary.tier ?? auth.billing?.tier ?? "free"];
+}
+
 export function keptVersions(
-  { auth, billing }: Pick<PlatformSnapshot, "auth" | "billing">,
+  plan: Plan,
   newestFirst: readonly WorkspaceSnapshotSummary[],
 ): readonly WorkspaceSnapshotSummary[] {
-  const tier = billing?.summary.tier ?? auth.billing?.tier ?? "free";
   const older = newestFirst.slice(2);
   const named = older.filter((version) => !AUTOMATIC_LABEL.test(version.label));
   const unnamed = older.filter((version) => AUTOMATIC_LABEL.test(version.label));
-  const kept = [...newestFirst.slice(0, 2), ...named, ...unnamed].slice(0, KEPT_VERSIONS_BY_TIER[tier]);
+  const kept = [...newestFirst.slice(0, 2), ...named, ...unnamed].slice(0, countKeptVersions(plan));
   return newestFirst.filter((version) => kept.includes(version));
+}
+
+function describeRemovedNames(plan: Plan, removed: readonly WorkspaceSnapshotSummary[]): string {
+  const names = listFileNames(removed.map(({ label }) => `"${label}"`));
+  return `Removed from the version list: ${names}. Your plan keeps ${String(countKeptVersions(plan))} versions: the newest two, then the ones you named.`;
 }
 
 export function showNewestVersion(kernel: SavesKernel, newest: WorkspaceSnapshotSummary): void {
@@ -153,9 +164,12 @@ export function showNewestVersion(kernel: SavesKernel, newest: WorkspaceSnapshot
   const older = snapshotHistory.snapshots
     .filter((item) => item.id !== newest.id)
     .map((item) => ({ ...item, isLatest: false }));
+  const snapshots = keptVersions(state, [{ ...newest, isLatest: true }, ...older]);
+  const removedNames = older.filter((item) => !AUTOMATIC_LABEL.test(item.label) && !snapshots.includes(item));
   kernel.setState({
     activeWorkspace: { ...activeWorkspace, lastSnapshotId: newest.id },
-    snapshotHistory: { ...snapshotHistory, snapshots: keptVersions(state, [{ ...newest, isLatest: true }, ...older]) },
+    snapshotHistory: { ...snapshotHistory, snapshots },
+    ...(removedNames.length > 0 ? { urgentAlert: describeRemovedNames(state, removedNames) } : {}),
   });
 }
 

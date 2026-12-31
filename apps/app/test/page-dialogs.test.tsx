@@ -177,6 +177,48 @@ describe("dialogs and names", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("says so when a save, a checkpoint or going back removes a version with a name, and only then", async () => {
+    const newest = { id: "v6", workspaceId: "ws-1", version: 6, label: "Rewind", fileCount: 3, createdAt: 2, isLatest: true };
+    const run = (work: () => Promise<void>) =>
+      act(async () => {
+        void work();
+        await settle();
+      });
+    const alertText = (page: OpenPage) => page.store.getSnapshot().urgentAlert;
+    const ways: Readonly<Record<string, (page: OpenPage) => Promise<void>>> = {
+      typing: (page) => page.store.updateFileContent("src/App.tsx", "typed"),
+      checkpoint: (page) => page.store.createCheckpoint("fifth"),
+      rewind: (page) => page.store.rewindWorkspace({ snapshotId: "second" }),
+      restore: (page) => page.store.restoreSnapshot("second"),
+    };
+    const openWith = async (versions: readonly string[], tier: "free" | "pro") => {
+      const page = await openPage({ projects: [{ ...SHOP, versions }], open: "ws-1", tier });
+      page.service.reply = ({ path }) =>
+        /\/(?:rewind|restore)$/.test(path)
+          ? Promise.resolve(Response.json({ workspace: page.store.getSnapshot().activeWorkspace, messages: [], files: APP_FILES, snapshot: newest }))
+          : null;
+      return page;
+    };
+    for (const [name, way] of Object.entries(ways)) {
+      const full = await openWith(["v5", "fourth", "third", "second", "first"], "free");
+      await run(() => way(full));
+      expect([name, alertText(full)]).toEqual([
+        name,
+        'Removed from the version list: "first". Your plan keeps 5 versions: the newest two, then the ones you named.',
+      ]);
+      await closePages();
+
+      const roomLeft = await openWith(["v5", "v4", "third", "second", "first"], "free");
+      await run(() => way(roomLeft));
+      expect([name, alertText(roomLeft)]).toEqual([name, null]);
+      await closePages();
+    }
+    const pro = await openWith(["v5", "fourth", "third", "second", "first"], "pro");
+    await run(() => pro.store.updateFileContent("src/App.tsx", "typed"));
+    expect(alertText(pro)).toBeNull();
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("says that Env values stay in this browser, and which 5 versions Free keeps", async () => {
     const free = await openPage({ projects: [SHOP], open: "ws-1", tier: "free" });
     await press(free, "Version history");

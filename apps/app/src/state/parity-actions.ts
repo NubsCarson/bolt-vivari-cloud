@@ -403,6 +403,7 @@ function createHistoryActions(
     const state = kernel.getState();
     const workspaceId = state.activeWorkspace?.id;
     if (!workspaceId || !api.createCheckpoint) return;
+    kernel.setState({ urgentAlert: null });
     try {
       if (await kernel.saves.flush(workspaceId)) return;
       const freeMode = resolveFreeWriteMode(state);
@@ -415,10 +416,7 @@ function createHistoryActions(
         ...(freeMode === "starter" ? { freeStarter: true } : {}),
       });
       if (kernel.getState().activeWorkspace?.id === workspaceId) showNewestVersion(kernel, res.snapshot);
-      kernel.setState({
-        urgentAlert: null,
-        announcement: `Saved checkpoint ${res.snapshot.label}.`,
-      });
+      kernel.setState({ announcement: `Saved checkpoint ${res.snapshot.label}.` });
     } catch (err) {
       kernel.setState({
         urgentAlert: err instanceof Error ? err.message : "Could not save checkpoint.",
@@ -447,6 +445,7 @@ function createHistoryActions(
         await controller.restoreSnapshot(res.files, { preserveEnvVars: true, reloadPreview: true });
         nextFiles = (await controller.exportSnapshot()).files;
       }
+      if (res.snapshot) showNewestVersion(kernel, res.snapshot);
       const fallbackSnapshots = res.snapshot ? [res.snapshot] : kernel.getState().snapshotHistory.snapshots;
       const nextList = api.listSnapshots
         ? (await api.listSnapshots(workspaceId).catch(() => null))?.snapshots ?? fallbackSnapshots
@@ -773,6 +772,7 @@ export function createWorkspaceParityActions(
       const controller = await kernel.ensureStudioController();
       await controller.restoreSnapshot(restored.files, { preserveEnvVars: true, reloadPreview: true });
       const exported = await controller.exportSnapshot();
+      showNewestVersion(kernel, restored.snapshot);
       const nextList = api.listSnapshots
         ? (await api.listSnapshots(workspaceId).catch(() => null))?.snapshots ?? [restored.snapshot]
         : [restored.snapshot];
