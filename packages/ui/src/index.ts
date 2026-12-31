@@ -1,4 +1,5 @@
 export * from "./lib/cn.ts";
+export * from "./lib/focus-field.ts";
 export * from "./components/Alert.tsx";
 export * from "./components/Badge.tsx";
 export * from "./components/Button.tsx";

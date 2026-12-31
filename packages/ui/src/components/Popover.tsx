@@ -157,7 +157,7 @@ export function Popover({
           {...({ popover: "auto" } as Record<string, string>)}
           data-obsidian="glass"
           className={cn(
-            "fixed inset-auto m-0 w-64 rounded-xl border border-border bg-popover p-2 text-popover-foreground shadow-menu",
+            "fixed inset-auto m-0 max-h-[calc(100dvh-1rem)] w-64 overflow-y-auto rounded-xl border border-border bg-popover p-2 text-popover-foreground shadow-menu",
             contentClassName,
           )}
         >
@@ -169,7 +169,7 @@ export function Popover({
             id={panelId}
             data-obsidian="glass"
             className={cn(
-              "absolute top-full right-0 z-50 mt-2 w-64 rounded-xl border border-border bg-popover p-2 text-popover-foreground shadow-menu",
+              "absolute top-full right-0 z-50 mt-2 max-h-[calc(100dvh-1rem)] w-64 overflow-y-auto rounded-xl border border-border bg-popover p-2 text-popover-foreground shadow-menu",
               contentClassName,
             )}
           >

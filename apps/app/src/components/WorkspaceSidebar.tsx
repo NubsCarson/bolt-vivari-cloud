@@ -11,7 +11,7 @@ import {
   X,
 } from "lucide-react";
 import type { Workspace } from "@repo/contracts";
-import { Button, Input } from "@repo/ui";
+import { Button, focusField, Input } from "@repo/ui";
 import type { PlatformSnapshot, PlatformStore } from "../state/platform-store.ts";
 
 export interface WorkspaceSidebarProps {
@@ -108,10 +108,12 @@ function SidebarWorkspaceRow({
           }}
         >
           <Input
+            ref={focusField}
             id={`sidebar-rename-${workspace.id}`}
             name="sidebarWorkspaceTitle"
             aria-label={`Rename ${workspace.title}`}
             value={renameDraft}
+            maxLength={120}
             onChange={(event) => onRenameDraftChange(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Escape") onCancelRename();
@@ -188,7 +190,7 @@ function SidebarWorkspaceRow({
             className={`inline-flex size-5 items-center justify-center rounded transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 ${
               workspace.pinned
                 ? "text-foreground opacity-100"
-                : "text-muted-foreground opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+                : "text-muted-foreground opacity-100 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100"
             }`}
           >
             <Star
@@ -201,7 +203,7 @@ function SidebarWorkspaceRow({
             aria-label={`Rename ${workspace.title}`}
             title="Rename"
             onClick={onStartRename}
-            className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+            className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100"
           >
             <Pencil className="size-3" aria-hidden="true" />
           </button>
@@ -210,7 +212,7 @@ function SidebarWorkspaceRow({
             aria-label={`Duplicate ${workspace.title}`}
             title="Duplicate"
             onClick={onDuplicate}
-            className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+            className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100"
           >
             <Copy className="size-3" aria-hidden="true" />
           </button>
@@ -219,7 +221,7 @@ function SidebarWorkspaceRow({
             aria-label={`Delete ${workspace.title}`}
             title="Delete"
             onClick={onRequestDelete}
-            className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-destructive focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+            className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-destructive focus-visible:opacity-100 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100"
           >
             <Trash2 className="size-3" aria-hidden="true" />
           </button>
