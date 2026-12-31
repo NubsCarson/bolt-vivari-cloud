@@ -116,7 +116,7 @@ describe("what the page says about the app and the AI", () => {
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("says that a message without an answer was stopped, but never while the AI works on it", async () => {
-    const stopped = "This was stopped before it was finished. Send it again.";
+    const stopped = "There is no answer yet. If nothing is running, send it again.";
     const page = await openPage({
       projects: [
         { ...SHOP, messages: [message("m-1", "user", "A shop"), message("m-2", "assistant", "Here it is."), message("m-3", "user", "Make it green")] },

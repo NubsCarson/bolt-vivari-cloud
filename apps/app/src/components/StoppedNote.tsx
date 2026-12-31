@@ -7,7 +7,7 @@ export function StoppedNote({ snapshot }: { readonly snapshot: PlatformSnapshot 
   if (working || snapshot.messages.at(-1)?.role !== "user") return null;
   return (
     <p className="text-xs text-muted-foreground">
-      This was stopped before it was finished. Send it again.
+      There is no answer yet. If nothing is running, send it again.
     </p>
   );
 }

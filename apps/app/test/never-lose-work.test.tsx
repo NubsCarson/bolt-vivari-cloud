@@ -30,6 +30,11 @@ const run = (work: () => unknown) =>
     void work();
     await settle();
   });
+const leaving = () => {
+  const event = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(event);
+  return event.defaultPrevented;
+};
 const press = (page: OpenPage, name: string) =>
   run(() => {
     const found = [...page.container.querySelectorAll("button")].find(
@@ -94,11 +99,6 @@ describe("code that a person typed", () => {
       page.service.reply = OFFLINE;
       return run(() => page.store.updateFileContent("src/App.tsx", "typed offline"));
     };
-    const leaving = () => {
-      const event = new Event("beforeunload", { cancelable: true });
-      window.dispatchEvent(event);
-      return event.defaultPrevented;
-    };
     expect(leaving()).toBe(false);
     await goOffline();
     expect(alertText(page)).toBe(
@@ -137,6 +137,35 @@ describe("code that a person typed", () => {
     expect(reloaded.store.getSnapshot().files["src/App.tsx"]).toBe("last words");
     expect(savedFiles(reloaded)["src/App.tsx"]).toBe("last words");
     expect(saves(reloaded)).toHaveLength(1);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("asks before the page closes only when something would be lost", async () => {
+    const page = await openPage({ projects: [SHOP], open: "ws-1" });
+    let answer = Promise.withResolvers<Response>();
+    page.service.reply = (request) => (isSave(request) ? answer.promise : null);
+    const arrives = () => run(() => answer.resolve(Response.json({ snapshot: { id: "by-hand", fileCount: 3, createdAt: 1 } })));
+    await run(() => page.store.updateFileContent("src/App.tsx", "short"));
+    expect(leaving()).toBe(false);
+    await arrives();
+    answer = Promise.withResolvers<Response>();
+    await run(() => page.store.updateFileContent("src/App.tsx", "x".repeat(31_000)));
+    expect(leaving()).toBe(true);
+    await arrives();
+    expect(leaving()).toBe(false);
+
+    const tooLarge = "This project is larger than 512 KB. That is the most the Free plan can save.";
+    page.service.reply = ({ method, path }) =>
+      path.endsWith("/restore")
+        ? Promise.resolve(Response.json({ workspace: { id: "ws-1", mode: "studio" }, snapshot: { id: "v1", label: "v1" }, files: APP_FILES }))
+        : method === "POST"
+          ? Promise.resolve(Response.json({ error: tooLarge }, { status: 413 }))
+          : null;
+    await run(() => page.store.createFile("big.txt", "x".repeat(600_000)));
+    expect([alertText(page), leaving()]).toEqual([`Your last changes are not saved yet. ${tooLarge}`, true]);
+    await run(() => page.store.restoreSnapshot("v1"));
+    expect(page.store.getSnapshot().files).toEqual(APP_FILES);
+    expect([alertText(page), leaving()]).toEqual([null, false]);
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
@@ -264,6 +293,47 @@ describe("files, commands and Env values", () => {
     expect(sent(page, "/checkpoints")).toHaveLength(1);
     expect(page.requests.filter(({ body }) => body.includes("word") || body.includes(".env"))).toEqual([]);
   });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("removes a deleted .env.local from the saved project too, without sending its values", async () => {
+    const files = { ...APP_FILES, ".env.local": "SECRET=old" };
+    const page = await openPage({ projects: [{ ...SHOP, files }], open: "ws-1" });
+    await run(() => page.store.deleteFile(".env.local"));
+    expect(saves(page)).toEqual([{ files: {}, deletedPaths: [".env.local"], onlyChanges: true, handEdit: true }]);
+    await openProject(page.store, "ws-1");
+    expect(page.store.getSnapshot().files).toEqual(APP_FILES);
+    expect(page.store.getSnapshot().envVars).toEqual({});
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("saves a checkpoint of the newest saved files, also while the AI writes, and not when typed code is not saved", async () => {
+    const page = await openPage({ projects: [SHOP], open: "ws-1" });
+    await run(() => page.store.sendPrompt("Add a menu", true));
+    await page.answer({ type: "file_op", op: "write", path: "src/App.tsx", content: "half" });
+    await run(() => page.store.createCheckpoint("before the menu"));
+    const checkpoints = () => sent(page, "/checkpoints").map(({ body }) => JSON.parse(body) as object);
+    expect(checkpoints()).toEqual([{ label: "before the menu", files: {}, onlyChanges: true }]);
+    expect(page.store.getSnapshot().announcement).toBe("Saved checkpoint before the menu.");
+
+    page.service.reply = (request) => (isSave(request) ? OFFLINE() : null);
+    await run(() => page.store.updateFileContent("src/styles.css", "typed"));
+    await run(() => page.store.createCheckpoint("too early"));
+    expect(checkpoints()).toHaveLength(1);
+    expect(alertText(page)).toContain("Your last changes are not saved yet.");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("names the files that a GitHub import left out before the app starts, and not in another project", async () => {
+    const page = await openPage({ projects: [SHOP] });
+    const repo = { title: "Site", files: { "package.json": '{"scripts":{"dev":"vite"}}' }, leftOut: ["src/logo.png"] };
+    page.service.reply = ({ path }) => (path === "/api/import/github" ? Promise.resolve(Response.json(repo)) : null);
+    await run(() => page.store.importProjectFromGitHub("o/r"));
+    expect(alertText(page)).toContain("Left out: src/logo.png. The app may not work without it.");
+    await openProject(page.store, "ws-1");
+    await run(() => page.commands.forEach((command) => command.finish(0)));
+    expect(page.store.getSnapshot().activeWorkspace?.id).toBe("ws-1");
+    expect(alertText(page)).toBeNull();
+  });
 });
 
 describe("opening, stopping and signing out", () => {
@@ -327,7 +397,7 @@ describe("opening, stopping and signing out", () => {
     expect(box(page)).toBe("");
     await openProject(page.store, "ws-1");
     expect(box(page)).toBe("Make the title green");
-    expect(chat(page)).toContain("This was stopped before it was finished. Send it again.");
+    expect(chat(page)).toContain("There is no answer yet. If nothing is running, send it again.");
 
     await run(() => page.store.sendPrompt("Make the title green", true));
     expect(page.store.getSnapshot().messages.map(({ content }) => content.text)).toEqual(["Make the title green"]);

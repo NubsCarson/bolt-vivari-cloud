@@ -8,7 +8,6 @@ import {
   changesBetween,
   isEmptyChange,
   showNewestVersion,
-  withoutEnvValues,
   type FileChanges,
 } from "./project-saves.ts";
 import { beginProjectWork, clearOpenProject, resolveDevServerCommand } from "./project-work.ts";
@@ -409,14 +408,13 @@ function createHistoryActions(
     const workspaceId = state.activeWorkspace?.id;
     if (!workspaceId || !api.createCheckpoint) return;
     try {
-      await kernel.saves.flush(workspaceId);
-      const controller = kernel.getStudioController();
-      const exported = controller ? await controller.exportSnapshot() : { files: state.files };
+      if (await kernel.saves.flush(workspaceId)) return;
       const freeMode = resolveFreeWriteMode(state);
       const label = rawLabel?.trim();
       const res = await api.createCheckpoint(workspaceId, {
         ...(label ? { label } : {}),
-        files: withoutEnvValues(exported.files),
+        files: {},
+        onlyChanges: true,
         ...(freeMode ? { freeMode } : {}),
         ...(freeMode === "starter" ? { freeStarter: true } : {}),
       });
@@ -531,9 +529,10 @@ function createImportExportActions(
     files: Readonly<Record<string, string>>,
   ) => Promise<void>,
 ) {
-  const importProjectFiles = async (
+  const importFiles = async (
     title: string,
     importedFiles: Readonly<Record<string, string>>,
+    leftOut: readonly string[],
   ): Promise<boolean> => {
     if (Object.keys(importedFiles).length === 0) {
       kernel.setState({ urgentAlert: "No supported text files were found to import." });
@@ -580,7 +579,12 @@ function createImportExportActions(
         lockedFiles: [],
         contextFiles: [],
         openModal: null,
-        urgentAlert: null,
+        urgentAlert:
+          leftOut.length > 0
+            ? `Left out: ${listFileNames(leftOut)}. The app may not work without ${
+                leftOut.length === 1 ? "it" : "them"
+              }. Only text files up to 200 KB can be imported.`
+            : null,
         announcement: isPlainPage
           ? `Imported ${cleanTitle}. Added package.json, so the page can start here.`
           : `Imported ${cleanTitle} (${Object.keys(files).length} files).`,
@@ -611,15 +615,7 @@ function createImportExportActions(
         repoUrl: cleanUrl,
         ...(branch?.trim() ? { branch: branch.trim() } : {}),
       });
-      const imported = await importProjectFiles(res.title, res.files);
-      if (imported && res.leftOut.length > 0) {
-        kernel.setState({
-          urgentAlert: `Left out: ${listFileNames(res.leftOut)}. The app may not work without ${
-            res.leftOut.length === 1 ? "it" : "them"
-          }. Only text files up to 200 KB can be imported.`,
-        });
-      }
-      return imported;
+      return await importFiles(res.title, res.files, res.leftOut);
     } catch (err) {
       kernel.setState({
         urgentAlert: err instanceof Error ? err.message : "Could not import GitHub repository.",
@@ -676,7 +672,7 @@ function createImportExportActions(
   };
 
   return {
-    importProjectFiles,
+    importProjectFiles: (title: string, files: Readonly<Record<string, string>>) => importFiles(title, files, []),
     importProjectFromGitHub,
     exportProjectZipById,
     restartDevServer,
