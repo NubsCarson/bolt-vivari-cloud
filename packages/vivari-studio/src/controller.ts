@@ -190,6 +190,8 @@ interface TrackedProcess {
   readonly id: string;
   readonly command: string;
   readonly proc: VivariRuntimeProcess;
+  readonly cwd: string | undefined;
+  readonly envVars: Readonly<Record<string, string>>;
   output: string;
   exitCode: number | null;
   running: boolean;
@@ -644,11 +646,12 @@ async function runShellInCore(
       )
     : null;
 
+  const envVars = core.customEnvVars;
   let proc: VivariRuntimeProcess;
   try {
     proc = await activeRuntime.spawn("sh", ["-c", command], {
       ...(shellOptions.cwd ? { cwd: shellOptions.cwd } : {}),
-      env: { ...core.customEnvVars, ...shellOptions.env },
+      env: { ...envVars, ...shellOptions.env },
       ...(shellOptions.signal ? { signal: shellOptions.signal } : {}),
     });
   } catch (error) {
@@ -659,7 +662,16 @@ async function runShellInCore(
     throw error;
   }
 
-  const record: TrackedProcess = { id: processId, command, proc, output: "", exitCode: null, running: true };
+  const record: TrackedProcess = {
+    id: processId,
+    command,
+    proc,
+    cwd: shellOptions.cwd,
+    envVars,
+    output: "",
+    exitCode: null,
+    running: true,
+  };
   core.processes.set(processId, record);
   emitSnapshot(core, { activeProcesses: buildActiveProcesses(core) });
 
@@ -732,6 +744,24 @@ async function restartDevServerInCore(
   return runShellInCore(core, targetCommand, {
     ...options,
     waitForServerReady: options?.waitForServerReady ?? true,
+  });
+}
+
+async function showEnvVarsInApp(core: ControllerCoreState): Promise<void> {
+  const outdated = [...core.processes.values()].find(
+    (rec) =>
+      rec.running &&
+      isLikelyDevServerCommand(rec.command) &&
+      Object.entries(rec.envVars).some(([key, value]) => core.customEnvVars[key] !== value),
+  );
+  if (!outdated) {
+    reloadActivePreviewInCore(core);
+    return;
+  }
+  await restartDevServerInCore(core, outdated.command, {
+    background: true,
+    waitForServerReady: false,
+    ...(outdated.cwd ? { cwd: outdated.cwd } : {}),
   });
 }
 
@@ -1044,8 +1074,9 @@ export function createVivariStudioController(options: VivariStudioControllerOpti
   ): Promise<void> => {
     const preserveEnv = restoreOptions?.preserveEnvVars ?? true;
     const nextFiles: Record<string, string> = { ...files };
-    if (preserveEnv && !(".env.local" in nextFiles) && Object.keys(core.customEnvVars).length > 0) {
-      nextFiles[".env.local"] = formatEnvFile(core.customEnvVars);
+    const currentEnv = core.snapshot.files[".env.local"];
+    if (preserveEnv && !(".env.local" in nextFiles) && currentEnv !== undefined) {
+      nextFiles[".env.local"] = currentEnv;
     }
     await mountFiles(nextFiles, { replace: true, reloadPreview: restoreOptions?.reloadPreview ?? true });
   };
@@ -1062,11 +1093,8 @@ export function createVivariStudioController(options: VivariStudioControllerOpti
       }
     }
     const nextEnv = envOptions?.replace ? sanitized : { ...core.customEnvVars, ...sanitized };
-    core.customEnvVars = nextEnv;
     await writeFile(".env.local", formatEnvFile(nextEnv));
-    if (envOptions?.reloadPreview ?? true) {
-      reloadActivePreviewInCore(core);
-    }
+    if (envOptions?.reloadPreview ?? true) await showEnvVarsInApp(core);
   };
 
   return {

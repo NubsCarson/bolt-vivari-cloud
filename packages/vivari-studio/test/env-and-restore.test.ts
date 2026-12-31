@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+import { loadEnv } from "vite";
 import { describe, expect, test } from "vitest";
 import {
   createVivariStudioController,
@@ -5,6 +8,7 @@ import {
   parseEnvFile,
   type VivariWorkspaceRuntime,
 } from "../src/index.ts";
+import { createFolderRuntime, createProjectFolder } from "./folder-runtime.ts";
 
 function createTestRuntime(): {
   readonly runtime: VivariWorkspaceRuntime;
@@ -113,6 +117,48 @@ describe("VivariStudioController env sync and snapshot remount", () => {
     expect(formatEnvFile({})).toBe("");
   });
 
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  test("Vite and the Env box both read back exactly what was typed", () => {
+    const typed: Readonly<Record<string, string>> = {
+      VITE_DOLLAR: "pa$word",
+      VITE_BRACED: "$HOME ${VITE_DOLLAR} $$ $5",
+      VITE_QUOTED: 'cost$five and "quoted"',
+      VITE_JSON: '{"key":"a\\nb","price":"$1"}',
+      VITE_PRETTY_JSON: '{\n  "key": "it is # 1"\n}',
+      VITE_PATH: "C:\\new\\temp\\",
+      VITE_ESCAPED_DOLLAR: "a\\$b",
+      VITE_LINES: "first\nsecond # not a note\n",
+      VITE_KEY_LINES: '-----BEGIN "x"-----\nline#1\n-----END-----\n',
+      VITE_APOSTROPHE: `it's "fine" # really`,
+      VITE_ALL_MARKS: "Don't use \"this\" or `that` \\ $now",
+      VITE_HASH: "#fff",
+      VITE_SPACES: "  both ends  ",
+      VITE_QUOTE_FIRST: '"',
+      VITE_EMPTY: "",
+      VITE_URL: "https://user:p%40ss@example.com/?a=b&c=$d#top",
+    };
+    const root = createProjectFolder({ ".env.local": formatEnvFile(typed) });
+    expect(loadEnv("development", root)).toMatchObject(typed);
+    expect(parseEnvFile(fs.readFileSync(path.join(root, ".env.local"), "utf8"))).toEqual(typed);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  test("files saved the old way and files typed by hand still read, and a value nobody can write is refused", async () => {
+    const old = { A: "pa$word", B: 'say "hi"', C: "C:\\new", D: "one\ntwo", E: "a\\$b", F: "", G: "it's `x`" };
+    expect(parseEnvFile(Object.entries(old).map(([key, value]) => `${key}=${JSON.stringify(value)}`).join("\n"))).toEqual(old);
+    expect(parseEnvFile("# note\r\nA=abc # note\r\nB = 'x' # note\nC=#fff\nD=\nE=\"open\nnot a line\nF=`q`")).toEqual({
+      A: "abc", B: "x", C: "#fff", D: "", E: '"open', F: "q",
+    });
+
+    const controller = createVivariStudioController();
+    await controller.setEnvVars({ KEPT: "yes" });
+    await expect(controller.setEnvVars({ MIXED: "it's \"a\"\n`b`" })).rejects.toThrow("MIXED was not saved.");
+    expect(controller.getEnvVars()).toEqual({ KEPT: "yes" });
+    await controller.setEnvVars({ PASSWORD: "pa$word" });
+    await controller.restoreSnapshot({ "src/App.tsx": "v1" });
+    expect(controller.getEnvVars()).toEqual({ KEPT: "yes", PASSWORD: "pa$word" });
+  });
+
   test("setEnvVars supports merge and replace modes while bumping active preview reloadNonce", async () => {
     const testEnv = createTestRuntime();
     const controller = createVivariStudioController({
@@ -144,6 +190,30 @@ describe("VivariStudioController env sync and snapshot remount", () => {
     expect(testEnv.files.get(".env.local")).toBe('ONLY_NEW="yes"\n');
     expect(controller.getSnapshot().activePreview?.reloadNonce).toBe(2);
 
+    controller.dispose();
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  test("a changed value reaches an app that was started with the old one, and a new value only reloads the preview", async () => {
+    const root = createProjectFolder({ "node_modules/.bin/vite": '#!/bin/sh\necho "serving $VITE_PW"\nexec sleep 30\n' });
+    fs.chmodSync(path.join(root, "node_modules/.bin/vite"), 0o755);
+    const runtime = createFolderRuntime(root);
+    const controller = createVivariStudioController({ bootRuntime: () => Promise.resolve(runtime) });
+    await controller.boot();
+    await controller.setEnvVars({ VITE_PW: "one" });
+    const first = await controller.runShell("vite", { background: true });
+    runtime.announceServer(5173);
+    const servers = () => controller.getSnapshot().activeProcesses.filter((entry) => entry.isDevServer);
+    const printed = () => controller.getSnapshot().terminalChunks.map((chunk) => chunk.data).join("");
+    await expect.poll(printed).toContain("serving one");
+
+    await controller.setEnvVars({ VITE_OTHER: "new" });
+    expect(servers().map((entry) => [entry.id, entry.running])).toEqual([[first.processId, true]]);
+    expect(controller.getSnapshot().activePreview?.reloadNonce).toBe(1);
+
+    await controller.setEnvVars({ VITE_PW: "two" });
+    expect(servers().map((entry) => entry.running)).toEqual([false, true]);
+    await expect.poll(printed).toContain("serving two");
     controller.dispose();
   });
 

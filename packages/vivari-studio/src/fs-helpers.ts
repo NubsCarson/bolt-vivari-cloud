@@ -204,6 +204,29 @@ export function applyTextPatch(content: string, patch: FilePatchInput): string {
   return content.slice(0, firstIndex) + patch.newText + content.slice(firstIndex + patch.oldText.length);
 }
 
+const PLAIN_ENV_VALUE = /^[^\s'"`#](?:[^#\n\u2028\u2029]*[^\s#])?$/;
+const ENV_ENTRY =
+  /^[ \t]*([^\s=#][^=\n]*?)[ \t]*=[ \t]*(?:(?:"((?:\\.|[^"\\])*)"|'([^']*)'|`([^`]*)`)[ \t]*(?:#.*)?|(.*?)(?:[ \t]+#.*)?)[ \t]*$/gm;
+
+function formatEnvValue(key: string, value: string): string {
+  const text = value.replace(/\r\n?/g, "\n").replaceAll("$", "\\$");
+  if (!/["\\]/.test(value)) return `"${text.replaceAll("\n", "\\n")}"`;
+  if (PLAIN_ENV_VALUE.test(text)) return text;
+  const quote = ["'", "`"].find((mark) => !text.includes(mark));
+  if (!quote) {
+    throw new Error(`${key} was not saved. Its value has both ' and \` in it. Take one of them out and save again.`);
+  }
+  return `${quote}${text}${quote}`;
+}
+
+function readDoubleQuoted(raw: string): string {
+  try {
+    return String(JSON.parse(`"${raw}"`));
+  } catch {
+    return raw.replaceAll("\\n", "\n").replaceAll("\\$", "$");
+  }
+}
+
 export function formatEnvFile(vars: Readonly<Record<string, string>>): string {
   const entries = Object.entries(vars)
     .map(([key, value]) => [key.trim(), value] as const)
@@ -212,37 +235,16 @@ export function formatEnvFile(vars: Readonly<Record<string, string>>): string {
   if (entries.length === 0) {
     return "";
   }
-  return `${entries.map(([key, value]) => `${key}=${JSON.stringify(value)}`).join("\n")}\n`;
+  return `${entries.map(([key, value]) => `${key}=${formatEnvValue(key, value)}`).join("\n")}\n`;
 }
 
 export function parseEnvFile(content: string): Readonly<Record<string, string>> {
   const parsed: Record<string, string> = {};
-  for (const rawLine of content.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#")) {
-      continue;
-    }
-    const eqIndex = line.indexOf("=");
-    if (eqIndex <= 0) {
-      continue;
-    }
-    const key = line.slice(0, eqIndex).trim();
-    const rawValue = line.slice(eqIndex + 1).trim();
-    if (!key) {
-      continue;
-    }
-    if (rawValue.startsWith('"') && rawValue.endsWith('"')) {
-      try {
-        const decoded: unknown = JSON.parse(rawValue);
-        parsed[key] = typeof decoded === "string" ? decoded : rawValue.slice(1, -1);
-      } catch {
-        parsed[key] = rawValue.slice(1, -1);
-      }
-    } else if (rawValue.startsWith("'") && rawValue.endsWith("'")) {
-      parsed[key] = rawValue.slice(1, -1);
-    } else {
-      parsed[key] = rawValue;
-    }
+  for (const [, key = "", double, ...others] of content.replace(/\r\n?/g, "\n").matchAll(ENV_ENTRY)) {
+    parsed[key] =
+      double === undefined
+        ? (others.find((text) => text !== undefined) ?? "").replaceAll("\\$", "$")
+        : readDoubleQuoted(double);
   }
   return parsed;
 }

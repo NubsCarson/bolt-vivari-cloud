@@ -8,12 +8,15 @@ import os from "node:os";
 import path from "node:path";
 import type { Readable } from "node:stream";
 import { text as readText } from "node:stream/consumers";
+import { parseEnv } from "node:util";
+import vm from "node:vm";
 import { chromium } from "playwright";
 import { buildTokenProject } from "vibestack/design/project";
 import { describe, expect, test, vi } from "vitest";
 import { commands, defineCommand, runCli, type CliIo } from "../src/index.ts";
 import { runDoctorCloudWithOptions } from "../src/commands/doctor-cloud.ts";
 import { auditProductionEnvConfig } from "../src/commands/predeploy-check.ts";
+import { patchProcessWorkerSource } from "../src/commands/prepare-vivari.ts";
 import {
   runSetupStripeWithOptions,
   STRIPE_DASHBOARD_API_KEYS_URL,
@@ -967,6 +970,19 @@ describe("project CLI", () => {
     } finally {
       fs.rmSync(scratch, { recursive: true, force: true });
     }
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  test("the prepared runtime reads env files the way Node does, which Vite 8 needs to start", () => {
+    const worker = "function installWebGlobals(g) {}\nglobalThis.binding = { isInsideNodeModules: () => false, };\n";
+    const sandbox: { binding?: { readonly parseEnv: typeof parseEnv } } = {};
+    vm.runInNewContext(patchProcessWorkerSource(worker).content, sandbox);
+    const file = [
+      "# note", "", "PLAIN=a b # note", 'DOUBLE="one\\ntwo \\$x" # note', `SINGLE='{"a":"b\\n"}'`, "BACK=`it's\nin \"two\" lines`",
+      "EMPTY=", "  SPACED = x ", "export SHARED=yes", "PATH_VALUE=C:\\dir\\", "URL=https://a.b/?c=d",
+    ].join("\r\n");
+    expect({ ...sandbox.binding?.parseEnv(file) }).toEqual({ ...parseEnv(file) });
+    expect(() => patchProcessWorkerSource("function installWebGlobals(g) {}")).toThrow("util binding");
   });
 
   test("doctor-cloud reports Vivari readiness and cloud env booleans without leaking values", async () => {

@@ -18,6 +18,15 @@ const NPM_PACK_REL = "vendor/npm-pack.bin";
 const SW_INJECTION_POINT = "const tag =\n    flag +";
 const WORKER_GLOBALS_ANCHOR = "function installWebGlobals(g) {";
 const WORKER_PATCH_MARKER = "bolt.vivari.requestBodyShimInstalled";
+const WORKER_UTIL_ANCHOR = "isInsideNodeModules: () => false,";
+const WORKER_ENV_READER = String.raw`parseEnv: (content) => {
+				const values = {};
+				const entry = /^\s*(?:export\s+)?([\w.-]+)\s*=[ \t]*(?:"([^"]*)"|'([^']*)'|\x60([^\x60]*)\x60|([^#\n]*))[ \t]*(?:#.*)?$/gm;
+				for (const [, key, double, single, back, plain] of content.replace(/\r/g, "").matchAll(entry)) {
+					values[key] = double !== undefined ? double.replaceAll("\\n", "\n") : single ?? back ?? plain.trim();
+				}
+				return values;
+			},`;
 
 export interface PrepareVivariFlags {
   readonly app?: string;
@@ -106,9 +115,12 @@ export function patchProcessWorkerSource(source: string): { readonly content: st
   if (index < 0) {
     throw new Error("Could not locate installWebGlobals(g) in Vivari process-worker bundle.");
   }
+  if (source.split(WORKER_UTIL_ANCHOR).length !== 2) {
+    throw new Error("Could not locate the util binding in Vivari process-worker bundle.");
+  }
   const insertAt = index + WORKER_GLOBALS_ANCHOR.length;
   const content = `${source.slice(0, insertAt)}\n${buildWorkerRequestShimSnippet()}${source.slice(insertAt)}`;
-  return { content, patched: true };
+  return { content: content.replace(WORKER_UTIL_ANCHOR, () => `${WORKER_UTIL_ANCHOR}\n\t\t\t${WORKER_ENV_READER}`), patched: true };
 }
 
 export function injectInspectorIntoPreviewSw(swSource: string, inspectorSource: string): string {
