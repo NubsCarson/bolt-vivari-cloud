@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildInitialStarterFiles, type WorkspaceSseEvent } from "@repo/contracts";
+import { buildInitialStarterFiles, type ChatMessage, type WorkspaceSseEvent } from "@repo/contracts";
 import {
   buildPuterAuthBridgeUrl,
   getPuterUser,
@@ -16,6 +16,7 @@ import {
   buildPuterRepairSystemPrompt,
   createBrowserActionParser,
 } from "../src/lib/studio-protocol.ts";
+import { message } from "./open-page.tsx";
 
 async function* chunksFromStrings(parts: readonly string[]): AsyncGenerator<{ readonly type: "text"; readonly text: string }> {
   for (const text of parts) {
@@ -256,6 +257,26 @@ describe("puter-ai client wrapper & URL sanitization", () => {
     await expect(answer(() => Promise.reject(new TypeError("Failed to fetch")))).rejects.toThrow(
       "Could not reach Puter. Check your internet and try again.",
     );
+
+    const say = (role: "user" | "assistant", content: ChatMessage["content"]): ChatMessage => ({ ...message("m", role, ""), content });
+    const history = [
+      say("user", { text: "Make the heading gold" }),
+      say("assistant", { text: "\n\n", fileOps: [{ op: "write", path: "index.html", content: "gold" }] }),
+    ];
+    let sent: unknown;
+    const chat: PuterSdkClient["ai"]["chat"] = (messages) => {
+      sent = messages;
+      return Promise.resolve(chunksFromStrings(["It costs 5."]));
+    };
+    await collectEvents(
+      streamPuterStudioTurn({ prompt: "What does it cost?", preset: "puter_auto", mode: "studio", history, sdk: { ...sdk, ai: { chat } } }),
+    );
+    expect(sent).toEqual([
+      expect.objectContaining({ role: "system" }),
+      { role: "user", content: "Make the heading gold" },
+      { role: "assistant", content: "Done. Changed files: index.html." },
+      { role: "user", content: "What does it cost?" },
+    ]);
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"

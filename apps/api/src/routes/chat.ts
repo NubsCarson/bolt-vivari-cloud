@@ -34,6 +34,7 @@ import {
   describeTooLongText,
   hasPaidAi,
   isUntouchedStarter,
+  textForAi,
   type AgentByokCredentials,
   type AgentMessage,
   type AgentRuntimeAdapter,
@@ -922,7 +923,7 @@ function toAgentHistory(
     if (msg.role === "user" || msg.role === "assistant" || msg.role === "system") {
       history.push({
         role: msg.role,
-        content: msg.content.text,
+        content: textForAi(msg),
       });
     }
   }

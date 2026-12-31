@@ -90,6 +90,13 @@ export function isUnansweredPrompt(
   return last?.role === "user" && last.content.text === prompt;
 }
 
+export function textForAi({ content, role }: Pick<ChatMessage, "content" | "role">): string {
+  const paths = (content.fileOps ?? []).map(({ path }) => path);
+  if (role !== "assistant" || content.text.trim() || paths.length === 0) return content.text;
+  const end = content.finishReason === "length" ? "Stopped before the end." : "Done.";
+  return `${end} Changed files: ${paths.join(", ")}.`;
+}
+
 export interface SnapshotManifestEntry {
   readonly sha256: string;
   readonly size: number;

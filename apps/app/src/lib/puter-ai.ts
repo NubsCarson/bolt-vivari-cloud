@@ -1,11 +1,12 @@
-import type {
-  ChatIntent,
-  ChatMessage,
-  ModelLane,
-  PersonalContextProfile,
-  WorkspaceMode,
-  WorkspaceSseEvent,
-  WorkspaceSummaryInput,
+import {
+  textForAi,
+  type ChatIntent,
+  type ChatMessage,
+  type ModelLane,
+  type PersonalContextProfile,
+  type WorkspaceMode,
+  type WorkspaceSseEvent,
+  type WorkspaceSummaryInput,
 } from "@repo/contracts";
 import { UnreachableError } from "../api/client.ts";
 import {
@@ -367,7 +368,7 @@ function buildWireMessages(
   for (let i = recent.length - 1; i >= 0; i -= 1) {
     const msg = recent[i];
     if (!msg || (msg.role !== "user" && msg.role !== "assistant")) continue;
-    const text = msg.content.text?.trim() ?? "";
+    const text = textForAi(msg).trim();
     if (!text) continue;
     const remaining = MAX_HISTORY_CHARS - usedChars;
     if (remaining <= 0) break;
