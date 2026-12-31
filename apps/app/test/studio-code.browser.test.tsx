@@ -83,6 +83,46 @@ describe("the Code tab after a look at something else", () => {
     expect(app.container.textContent).toContain("+1 -1");
   });
 
+  it("lets no letter land in another line or bring the old file back when the AI changes the file someone types in", async () => {
+    const code = ["const a = 1;", "", "const b = 2;", "export const App = () => <h1>Shop</h1>;"].join("\n");
+    const app = await openPage({ projects: [{ ...SHOP, files: { ...APP_FILES, "src/App.tsx": code } }], open: "ws-1" });
+    await openCode(app);
+    await act(async () => {
+      void app.store.sendPrompt("Change the title", true);
+      await settle();
+    });
+    const slow = Promise.withResolvers<undefined>();
+    app.service.reply = ({ method, path }) =>
+      method === "POST" && path.endsWith("/snapshots")
+        ? slow.promise.then(() => Response.json({ snapshot: { id: "by-hand", fileCount: 3, createdAt: 1 } }))
+        : null;
+    await typeAtStart(app, "{ArrowDown}// my note");
+    const typed = code.replace("\n\n", "\n// my note\n");
+    expect(savedApp(app)).toBe(typed);
+
+    const byAi = code.replace("Shop", "Shop by the AI");
+    await app.answer({ type: "file_op", op: "write", path: "src/App.tsx", content: byAi });
+    await userEvent.keyboard(" goes on");
+    expect([shownText(app), savedApp(app)]).toEqual([typed, typed]);
+    await act(async () => {
+      slow.resolve(undefined);
+      await settle();
+    });
+    await userEvent.keyboard(" and on");
+    await act(settle);
+    expect([shownText(app), savedApp(app)]).toEqual([byAi, byAi]);
+    expect(document.activeElement).not.toBe(editor(app));
+    expect(app.container.textContent).toContain("The AI replaced src/App.tsx, which you just changed. Your text is in the version list.");
+
+    await typeAtStart(app, "{ArrowDown}// again");
+    const again = byAi.replace("\n\n", "\n// again\n");
+    expect(savedApp(app)).toBe(again);
+    await app.answer({ type: "file_op", op: "write", path: "src/App.tsx", content: again.replace("a = 1", "a = 12345") });
+    await userEvent.keyboard("!");
+    await act(settle);
+    expect(savedApp(app)).toBe(again.replace("a = 1", "a = 12345").replace("// again", "// again!"));
+  });
+
   it("starts clean in another project", async () => {
     const app = await openPage({ projects: [SHOP, BAKERY], open: "ws-1" });
     await openCode(app);

@@ -23,6 +23,7 @@ export interface AiWork {
   readonly replaced: Set<string>;
   written: FileChanges;
   byCommands: FileChanges;
+  notice: string | null;
   readonly stopWatching: () => void;
 }
 
@@ -52,6 +53,7 @@ export function beginAiWork(kernel: StoreKernel, projectId: string, signal: Abor
     replaced: new Set(),
     written: NO_CHANGES,
     byCommands: NO_CHANGES,
+    notice: null,
     stopWatching,
   };
 }
@@ -77,18 +79,26 @@ function takeOver(
 export async function writeForAi(kernel: StoreKernel, work: AiWork, op: ChatFileAction): Promise<boolean> {
   const { projectId, signal, typed } = work;
   const controller = await kernel.ensureStudioController();
-  if (typed.has(op.path) && kernel.saves.isUnsaved(projectId, op.path)) {
-    if ((await kernel.saves.flush(projectId)) !== null) return false;
+  kernel.setState({ fileTakenByAi: op.path });
+  try {
+    if (typed.has(op.path) && kernel.saves.isUnsaved(projectId, op.path)) {
+      const problem = await kernel.saves.flush(projectId);
+      if (problem !== null) {
+        kernel.setState({ urgentAlert: `${problem} So the AI's change to ${op.path} was left out.` });
+        return false;
+      }
+    }
+    if (signal.aborted) return false;
+    if (typed.has(op.path)) {
+      work.notice = `The AI ${op.op === "delete" ? "deleted" : "replaced"} ${op.path}, which you just changed. Your text is in the version list.`;
+      kernel.setState({ urgentAlert: work.notice });
+    }
+    takeOver(kernel, work, kernel.getState().files, changesByFileOps([op]));
+    await controller.applyFileOps([op]);
+    return true;
+  } finally {
+    kernel.setState({ fileTakenByAi: null });
   }
-  if (signal.aborted) return false;
-  if (typed.has(op.path)) {
-    kernel.setState({
-      urgentAlert: `The AI replaced ${op.path}, which you just changed. Your text is in the version list.`,
-    });
-  }
-  takeOver(kernel, work, kernel.getState().files, changesByFileOps([op]));
-  await controller.applyFileOps([op]);
-  return true;
 }
 
 interface WatchedCommand {
@@ -148,7 +158,9 @@ function textBefore(work: AiWork, paths: readonly string[]): FileChanges {
 export function giveBackTyped(kernel: StoreKernel, work: AiWork): void {
   const typed = textBefore(work, [...work.replaced].filter((path) => !work.typed.has(path)));
   work.replaced.clear();
-  if (!isEmptyChange(typed)) kernel.saves.record(work.projectId, typed);
+  if (isEmptyChange(typed)) return;
+  kernel.saves.record(work.projectId, typed);
+  if (kernel.getState().urgentAlert === work.notice) kernel.setState({ urgentAlert: null });
 }
 
 export async function undoAiWork(kernel: StoreKernel, work: AiWork): Promise<void> {

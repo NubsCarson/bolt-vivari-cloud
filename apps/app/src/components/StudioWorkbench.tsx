@@ -1054,6 +1054,7 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
               baselineFiles={baselineFiles}
               lockedFiles={snapshot.lockedFiles}
               selectedFilePath={selectedFilePath}
+              fileTakenByAi={snapshot.fileTakenByAi}
               theme={resolvedTheme}
               onSelectFile={(path) => store.selectFile(path)}
               onChangeContent={(path, content) => store.updateFileContent(path, content)}

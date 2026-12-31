@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
 import { EditorView } from "@codemirror/view";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { mountCodeEditor } from "../src/editor.ts";
 
 function openEditor(content: string, readOnly = false) {
@@ -45,4 +45,40 @@ test("the editor shows the line a search result names, and stays inside a shorte
   expect(cursorLine()).toBe(200);
   editor.showLine(0);
   expect(cursorLine()).toBe(1);
+});
+
+test("a new text of the file keeps the cursor in its line, and takes it out of the editor when that line is replaced", () => {
+  const { editor, view, typed } = openEditor("one\ntwo\nthree\nfour");
+  const leave = vi.spyOn(view.contentDOM, "blur");
+  const cursorLine = () => view.state.doc.lineAt(view.state.selection.main.head).text;
+  editor.showLine(3);
+  editor.setDocument("src/styles.css", "ONE\nand a half\ntwo\nthree\nfour");
+  expect(cursorLine()).toBe("three");
+  expect(leave).not.toHaveBeenCalled();
+  editor.setDocument("src/styles.css", "ONE\nand a half\ntwo\n3\nfour");
+  expect(view.state.doc.toString()).toBe("ONE\nand a half\ntwo\n3\nfour");
+  expect(leave).toHaveBeenCalledOnce();
+  expect(typed).toEqual([]);
+});
+
+test("a file with Windows line ends stays as it is when it is shown again", () => {
+  const { editor, view } = openEditor("one\r\ntwo");
+  const leave = vi.spyOn(view.contentDOM, "blur");
+  editor.showLine(2);
+  editor.setDocument("src/styles.css", "one\r\ntwo");
+  editor.setDocument("src/styles.css", "one\r\ntwo");
+  expect(view.state.doc.toString()).toBe("one\ntwo");
+  expect(view.state.selection.main.head).toBe(4);
+  expect(leave).not.toHaveBeenCalled();
+});
+
+test("takes no keys while the file is taken, and takes them again after that", () => {
+  const { editor, view, typed, press } = openEditor("a {}");
+  editor.setReadOnly(true);
+  press("Tab");
+  editor.setDocument("src/styles.css", "b {}");
+  expect([view.state.doc.toString(), typed]).toEqual(["b {}", []]);
+  editor.setReadOnly(false);
+  press("Tab");
+  expect(typed).toEqual(["  b {}"]);
 });

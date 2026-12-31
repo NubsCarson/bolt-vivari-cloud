@@ -31,6 +31,7 @@ export interface StudioCodeViewProps {
   readonly baselineFiles?: Readonly<Record<string, string>>;
   readonly lockedFiles?: readonly string[];
   readonly selectedFilePath: string | null;
+  readonly fileTakenByAi?: string | null;
   readonly theme: "light" | "dark";
   readonly visible?: boolean;
   readonly openEditor?: (filePath: string, theme: "light" | "dark") => EditorBinding;
@@ -600,6 +601,7 @@ function CodeMirrorHost({
   content,
   theme,
   readOnly,
+  isTakenByAi,
   openEditor,
   takeWantedLine,
   onChange,
@@ -608,6 +610,7 @@ function CodeMirrorHost({
   readonly content: string;
   readonly theme: "light" | "dark";
   readonly readOnly: boolean;
+  readonly isTakenByAi: boolean;
   readonly openEditor: NonNullable<StudioCodeViewProps["openEditor"]>;
   readonly takeWantedLine: (path: string) => number | null;
   readonly onChange: (nextValue: string) => Promise<void> | void;
@@ -642,6 +645,7 @@ function CodeMirrorHost({
         name="codeEditor"
         aria-label={`Code editor for ${filePath}`}
         value={content}
+        readOnly={isTakenByAi}
         onChange={(event) => void onChange(event.target.value)}
         className="h-full min-h-0 flex-1 resize-none overflow-y-auto overscroll-contain rounded-none border-none font-mono text-xs"
       />
@@ -652,7 +656,7 @@ function CodeMirrorHost({
     <div
       ref={(node) => {
         if (!node) return;
-        editor.show(content, onChange);
+        editor.show(content, onChange, isTakenByAi);
         const line = takeWantedLine(filePath);
         if (line !== null) editor.showLine(line);
       }}
@@ -1290,6 +1294,7 @@ export function StudioCodeView({
   baselineFiles,
   lockedFiles: controlledLockedFiles,
   selectedFilePath,
+  fileTakenByAi = null,
   theme,
   visible = true,
   openEditor = createEditorBinding,
@@ -1537,6 +1542,7 @@ export function StudioCodeView({
               content={activeContent}
               theme={theme}
               readOnly={isActiveLocked}
+              isTakenByAi={fileTakenByAi === activePath}
               openEditor={openEditor}
               takeWantedLine={takeWantedLine}
               onChange={(nextValue) => handleEditorChange(activePath, nextValue)}

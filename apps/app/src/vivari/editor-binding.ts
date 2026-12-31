@@ -4,7 +4,7 @@ type SaveText = (next: string) => Promise<void> | void;
 
 export interface EditorBinding {
   readonly attach: (container: HTMLElement | null) => (() => void) | undefined;
-  readonly show: (content: string, save: SaveText) => void;
+  readonly show: (content: string, save: SaveText, isTakenByAi?: boolean) => void;
   readonly showLine: (line: number) => void;
 }
 
@@ -16,10 +16,12 @@ export function createEditorBinding(
   let latest: { readonly content: string; readonly save: SaveText } | null = null;
   let mounted: MountedCodeEditor | null = null;
   let lineToShow: number | null = null;
+  let isTaken = false;
   let saving = 0;
   const typed = new Set<string>();
 
   const save = async (next: string): Promise<void> => {
+    if (saving === 0 && latest) typed.add(latest.content);
     saving += 1;
     typed.add(next);
     try {
@@ -46,6 +48,7 @@ export function createEditorBinding(
             theme,
             onChange: (next) => void save(next),
           });
+          mounted.setReadOnly(isTaken);
           if (lineToShow !== null) mounted.showLine(lineToShow);
           lineToShow = null;
         })
@@ -56,9 +59,11 @@ export function createEditorBinding(
         mounted = null;
       };
     },
-    show: (content, onSave) => {
+    show: (content, onSave, isTakenByAi = false) => {
       latest = { content, save: onSave };
-      if (saving === 0) mounted?.setDocument(filePath, content);
+      isTaken = isTakenByAi;
+      if (saving === 0 || !typed.has(content)) mounted?.setDocument(filePath, content);
+      mounted?.setReadOnly(isTaken);
     },
     showLine: (line) => {
       if (mounted) mounted.showLine(line);

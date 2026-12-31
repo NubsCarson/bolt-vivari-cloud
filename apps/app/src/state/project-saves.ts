@@ -242,7 +242,7 @@ export function createProjectSaves(api: PlatformApiClient, kernel: SavesKernel):
   };
 
   const clearFailure = (queue: ProjectQueue, announcement?: string): void => {
-    if (queue.failure && kernel.getState().urgentAlert === queue.failure.text) {
+    if (queue.failure && kernel.getState().urgentAlert?.startsWith(queue.failure.text)) {
       kernel.setState({ urgentAlert: null, ...(announcement ? { announcement } : {}) });
     }
     queue.failure = null;

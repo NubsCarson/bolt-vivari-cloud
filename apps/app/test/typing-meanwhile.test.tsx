@@ -111,6 +111,26 @@ describe("typing in a file that the AI writes", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("closes the file for typing from the moment its text is saved until the AI's text is there", async () => {
+    const page = await openPage({ projects: [SHOP], open: "ws-1" });
+    const taken = () => page.store.getSnapshot().fileTakenByAi;
+    await ask(page);
+    await type(page, "src/App.tsx", "typed");
+    const slow = Promise.withResolvers<Response>();
+    page.service.reply = (request) => (isSave(request) ? slow.promise : null);
+    await page.answer(byAi("src/App.tsx", "by the AI"));
+    expect([taken(), shown(page)["src/App.tsx"], alertText(page)]).toEqual(["src/App.tsx", "typed", null]);
+    page.service.reply = null;
+    await run(() => slow.resolve(Response.json({ snapshot: { id: "by-hand", fileCount: 3, createdAt: 1 } })));
+    expect([taken(), shown(page)["src/App.tsx"], alertText(page)]).toEqual([null, "by the AI", REPLACED]);
+
+    await type(page, "src/styles.css", "typed");
+    await page.answer({ type: "file_op", op: "delete", path: "src/styles.css" });
+    expect(alertText(page)).toBe("The AI deleted src/styles.css, which you just changed. Your text is in the version list.");
+    expect(taken()).toBeNull();
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("comes back after Stop and after an answer that broke off", async () => {
     for (const end of ["stop", "broken"]) {
       const page = await openPage({ projects: [SHOP], open: "ws-1" });
@@ -119,6 +139,7 @@ describe("typing in a file that the AI writes", () => {
       await page.answer(byAi("src/App.tsx", "half"), byAi("src/styles.css", "half"));
       if (end === "stop") await run(() => page.store.stopStreaming());
       else await page.answer({ type: "error", code: "X", message: "The AI stopped.", retryable: true }, DONE);
+      expect(alertText(page)).toBe(end === "stop" ? null : "The AI stopped.");
       expect(shown(page)).toEqual({ ...APP_FILES, "src/App.tsx": "typed" });
       expect(saved(page)).toEqual({ ...APP_FILES, "src/App.tsx": "typed" });
       await closePages();
@@ -156,10 +177,12 @@ describe("typing in a file that the AI writes", () => {
     await page.answer(byAi("src/App.tsx", "by the AI"), byAi("src/styles.css", "by the AI"));
     expect(shown(page)["src/App.tsx"]).toBe("typed");
     expect(alertText(page)).toContain("Your last changes are not saved yet.");
+    expect(alertText(page)).toContain("So the AI's change to src/App.tsx was left out.");
     page.service.reply = null;
     await type(page, "src/styles.css", "typed after it");
     await page.answer(SAVED, DONE);
     await run(() => passTime(SAVE_RETRY_MS));
+    expect(alertText(page)).toBeNull();
     expect(saved(page)).toMatchObject({ "src/App.tsx": "typed", "src/styles.css": "typed after it" });
     expect(shown(page)).toMatchObject(saved(page));
   });

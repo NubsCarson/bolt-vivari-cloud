@@ -330,6 +330,7 @@ export interface PlatformSnapshot {
   readonly envVars: Readonly<Record<string, string>>;
   readonly fileTree: readonly VivariFileNode[];
   readonly selectedFilePath: string | null;
+  readonly fileTakenByAi: string | null;
   readonly terminal: readonly VivariTerminalChunk[];
   readonly browserLogs: readonly VivariBrowserLogEntry[];
   readonly runningCommand: string | null;

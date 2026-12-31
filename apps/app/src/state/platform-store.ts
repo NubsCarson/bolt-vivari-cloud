@@ -194,6 +194,7 @@ function createInitialSnapshot(): PlatformSnapshot {
     envVars: {},
     fileTree: [],
     selectedFilePath: null,
+    fileTakenByAi: null,
     terminal: [],
     browserLogs: [],
     runningCommand: null,
