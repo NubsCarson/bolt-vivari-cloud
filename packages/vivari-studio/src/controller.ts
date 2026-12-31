@@ -44,7 +44,7 @@ import {
   sendPreviewTheme,
   type PreviewOriginOptions,
 } from "./preview-bridge.ts";
-import { clearProjectFolder, projectFilesFrom } from "./project-folder.ts";
+import { clearProjectFolder, keepNewerFiles, projectFilesFrom } from "./project-folder.ts";
 import {
   bootVivariRuntime,
   type VivariAdapterOptions,
@@ -614,10 +614,11 @@ function inFolderOrder<T>(core: ControllerCoreState, work: () => Promise<T>): Pr
 }
 
 async function noticeChangedFiles(core: ControllerCoreState): Promise<void> {
+  const atStart = core.snapshot.files;
   const exported = await core.runtime?.exportFiles().catch(() => null);
   if (!exported || core.disposed) return;
   const before = core.snapshot.files;
-  const files = projectFilesFrom(exported, before);
+  const files = keepNewerFiles(projectFilesFrom(exported, before), atStart, before);
   const paths = Object.keys(files);
   if (paths.length === Object.keys(before).length && paths.every((path) => files[path] === before[path])) return;
   if (files[".env.local"] !== before[".env.local"]) {

@@ -52,3 +52,15 @@ export function projectFilesFrom(
   }
   return found;
 }
+
+export function keepNewerFiles(
+  read: Readonly<Record<string, string>>,
+  atStart: Readonly<Record<string, string>>,
+  now: Readonly<Record<string, string>>,
+): Readonly<Record<string, string>> {
+  const isNewer = (path: string): boolean => now[path] !== atStart[path];
+  return Object.fromEntries([
+    ...Object.entries(read).filter(([path]) => !isNewer(path)),
+    ...Object.entries(now).filter(([path]) => isNewer(path)),
+  ]);
+}

@@ -118,6 +118,27 @@ describe("a project only holds its own files", () => {
 });
 
 describe("what a Console command does", () => {
+  test("a file that was typed in or deleted while the folder is read after a command keeps its newest text", async () => {
+    const { controller, runtime } = openTab(createProjectFolder());
+    const reading = Promise.withResolvers<undefined>();
+    const readFolder = runtime.exportFiles.bind(runtime);
+    await controller.boot();
+    await controller.mountFiles({ "src/App.tsx": "old", "src/gone.ts": "x" }, { replace: true });
+    runtime.exportFiles = async () => {
+      const read = await readFolder();
+      await reading.promise;
+      return read;
+    };
+    const command = controller.runShell("echo hi > made.txt");
+    await expect.poll(() => controller.getSnapshot().activeProcesses.at(-1)?.running).toBe(false);
+    await controller.writeFile("src/App.tsx", "old and typed");
+    await controller.deleteFile("src/gone.ts");
+    reading.resolve(undefined);
+    await command;
+    expect(controller.getSnapshot().files).toEqual({ "src/App.tsx": "old and typed", "made.txt": "hi\n" });
+    controller.dispose();
+  });
+
   test("new, changed and deleted files show up when the command ends, without pictures and built files", async () => {
     const root = createProjectFolder({ "node_modules/dayjs/index.js": "dayjs" });
     const { controller } = openTab(root);
