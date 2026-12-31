@@ -1,8 +1,10 @@
+import type { ExportResult } from "@vivari/core";
 import { VIVARI_REQUEST_SHIM_FILENAME } from "./constants.ts";
 import { isIgnoredWorkspacePath, parentDirectoryPath } from "./fs-helpers.ts";
 import type { VivariWorkspaceRuntime } from "./runtime-adapter.ts";
 
 const SHARED_NAMES = new Set(["node_modules", VIVARI_REQUEST_SHIM_FILENAME]);
+const BUILT_FOLDERS = new Set(["dist", "build", "coverage", ".nuxt", ".output", ".svelte-kit", ".cache", ".turbo", ".vercel"]);
 
 function foldersOf(paths: ReadonlySet<string>): ReadonlySet<string> {
   const folders = new Set<string>();
@@ -25,4 +27,28 @@ export async function clearProjectFolder(runtime: VivariWorkspaceRuntime, projec
     }
   };
   await clear("", await runtime.readdir("."));
+}
+
+function readText(contents: Uint8Array): string | null {
+  if (contents.includes(0)) return null;
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(contents);
+  } catch {
+    return null;
+  }
+}
+
+export function projectFilesFrom(
+  { files, truncated }: ExportResult,
+  known: Readonly<Record<string, string>>,
+): Readonly<Record<string, string>> {
+  const found: Record<string, string> = truncated ? { ...known } : {};
+  for (const { path, contents } of files) {
+    const before = Object.hasOwn(known, path) ? known[path] : undefined;
+    const wasBuilt = path.split("/").slice(0, -1).some((folder) => BUILT_FOLDERS.has(folder));
+    if (isIgnoredWorkspacePath(path) || (wasBuilt && before === undefined)) continue;
+    const text = readText(contents) ?? before;
+    if (text !== undefined) found[path] = text;
+  }
+  return found;
 }

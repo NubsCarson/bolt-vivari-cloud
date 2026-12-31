@@ -44,7 +44,7 @@ import {
   sendPreviewTheme,
   type PreviewOriginOptions,
 } from "./preview-bridge.ts";
-import { clearProjectFolder } from "./project-folder.ts";
+import { clearProjectFolder, projectFilesFrom } from "./project-folder.ts";
 import {
   bootVivariRuntime,
   type VivariAdapterOptions,
@@ -94,7 +94,7 @@ export interface RunShellOptions {
 }
 
 const DEV_SERVER_COMMAND_PATTERN =
-  /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|preview)\b|\b(?:vite|next\s+dev|astro\s+dev|nuxt\s+dev)\b/i;
+  /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|preview)\b|\b(?:next|astro|nuxt)\s+dev\b|(?<!\b(?:install|i|add|create|init|remove|uninstall)\b[^;&|]*)\bvite\b(?![.-]|(?:@\S+)?\s+(?:build|optimize)\b)/i;
 
 export function isLikelyDevServerCommand(command: string): boolean {
   return DEV_SERVER_COMMAND_PATTERN.test(command.trim());
@@ -606,6 +606,26 @@ function waitForServerReadyOrAbort(
   return { promise, cancel: cleanup };
 }
 
+function inFolderOrder(core: ControllerCoreState, work: () => Promise<void>): Promise<void> {
+  if (!core.runtime) return work();
+  const run = core.folderWork.then(work);
+  core.folderWork = run.catch(() => undefined);
+  return run;
+}
+
+async function noticeChangedFiles(core: ControllerCoreState): Promise<void> {
+  const exported = await core.runtime?.exportFiles().catch(() => null);
+  if (!exported || core.disposed) return;
+  const before = core.snapshot.files;
+  const files = projectFilesFrom(exported, before);
+  const paths = Object.keys(files);
+  if (paths.length === Object.keys(before).length && paths.every((path) => files[path] === before[path])) return;
+  if (files[".env.local"] !== before[".env.local"]) {
+    core.customEnvVars = { ...parseEnvFile(files[".env.local"] ?? "") };
+  }
+  emitSnapshot(core, { files, envVars: { ...core.customEnvVars } });
+}
+
 async function runShellInCore(
   core: ControllerCoreState,
   command: string,
@@ -722,10 +742,12 @@ async function runShellInCore(
     if (core.snapshot.runningCommand === command) {
       emitSnapshot(core, { runningCommand: null });
     }
+    if (!record.running) await inFolderOrder(core, () => noticeChangedFiles(core));
     return { processId, exitCode: record.exitCode, output: record.output, running: record.running };
   }
 
   await exitPromise;
+  await inFolderOrder(core, () => noticeChangedFiles(core));
   return { processId, exitCode: record.exitCode, output: record.output, running: false };
 }
 
@@ -940,13 +962,6 @@ function reloadActivePreviewInCore(core: ControllerCoreState, port?: number): vo
     lastError: null,
     reloadNonce: entry.reloadNonce + 1,
   }));
-}
-
-function inFolderOrder(core: ControllerCoreState, work: () => Promise<void>): Promise<void> {
-  if (!core.runtime) return work();
-  const run = core.folderWork.then(work);
-  core.folderWork = run.catch(() => undefined);
-  return run;
 }
 
 async function mountFilesInCore(
@@ -1180,12 +1195,7 @@ export function createVivariStudioController(options: VivariStudioControllerOpti
     exportSnapshot: async () => {
       if (!core.runtime) return { files: { ...core.snapshot.files } };
       const exported = await core.runtime.exportFiles();
-      const decoder = new TextDecoder("utf-8", { fatal: false });
-      const files: Record<string, string> = {};
-      for (const file of exported.files) {
-        if (!isIgnoredWorkspacePath(file.path)) files[file.path] = decoder.decode(file.contents);
-      }
-      return { files };
+      return { files: projectFilesFrom(exported, core.snapshot.files) };
     },
     exportZip: async () => {
       if (!core.runtime) return buildZipArchive(core.snapshot.files);

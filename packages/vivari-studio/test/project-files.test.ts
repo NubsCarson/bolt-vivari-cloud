@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
-import { createVivariStudioController } from "../src/index.ts";
+import { createVivariStudioController, isLikelyDevServerCommand } from "../src/index.ts";
 import { createFolderRuntime, createProjectFolder, listFolder } from "./folder-runtime.ts";
 
 const SHOP = {
@@ -109,5 +109,64 @@ describe("a project only holds its own files", () => {
     expect(listFolder(root)).toEqual([".vivari-request-shim.cjs", "second.ts"]);
     expect(controller.listFiles()).toEqual(["second.ts"]);
     controller.dispose();
+  });
+});
+
+describe("what a Console command does", () => {
+  test("new, changed and deleted files show up when the command ends, without pictures and built files", async () => {
+    const root = createProjectFolder({ "node_modules/dayjs/index.js": "dayjs" });
+    const { controller } = openTab(root);
+    await controller.boot();
+    const files = { "package.json": "{}", "old.txt": "old", "dist/kept.js": "saved with the project", ".env.local": 'A="1"\n' };
+    await controller.mountFiles(files, { replace: true });
+    const seen = controller.getSnapshot().files;
+    await controller.runShell("true");
+    expect(controller.getSnapshot().files).toBe(seen);
+
+    await controller.runShell(
+      "echo hi > made2.txt; echo '{\"dependencies\":{}}' > package.json; rm old.txt; mkdir -p dist src; echo big > dist/app.js; printf '\\211PNG\\000' > logo.png; echo B=2 >> .env.local",
+    );
+    const after = {
+      "package.json": '{"dependencies":{}}\n',
+      "made2.txt": "hi\n",
+      "dist/kept.js": "saved with the project",
+      ".env.local": 'A="1"\nB=2\n',
+    };
+    expect(controller.getSnapshot().files).toEqual(after);
+    expect(controller.getEnvVars()).toEqual({ A: "1", B: "2" });
+    expect(controller.getSnapshot().fileTree.map((node) => node.name)).toContain("made2.txt");
+    expect(await controller.exportSnapshot()).toEqual({ files: after });
+    expect(await zipText(controller.exportZip())).toContain("logo.png");
+    controller.dispose();
+  });
+
+  test("a command that waits for input can be stopped, and the running app stays", async () => {
+    const root = createProjectFolder({ "node_modules/.bin/vite": "#!/bin/sh\nexec sleep 30\n" });
+    fs.chmodSync(path.join(root, "node_modules/.bin/vite"), 0o755);
+    const { controller, runtime } = openTab(root);
+    await controller.boot();
+    await controller.runShell("vite", { background: true });
+    runtime.announceServer(5173);
+    const waiting = controller.runShell("echo asked > question.txt; cat");
+    const running = () => controller.getSnapshot().activeProcesses.filter((entry) => entry.running);
+    await expect.poll(() => running().map((entry) => [entry.command, entry.isDevServer])).toEqual([
+      ["vite", true],
+      ["echo asked > question.txt; cat", false],
+    ]);
+    await expect.poll(() => fs.existsSync(path.join(root, "question.txt"))).toBe(true);
+    const command = running().find((entry) => !entry.isDevServer);
+    expect(controller.stopProcess(command?.id ?? "")).toBe(true);
+    expect((await waiting).running).toBe(false);
+    expect(running().map((entry) => entry.command)).toEqual(["vite"]);
+    expect([controller.getSnapshot().runningCommand, controller.getSnapshot().activePreview?.ready]).toEqual([null, true]);
+    expect(controller.getSnapshot().files["question.txt"]).toBe("asked\n");
+    controller.dispose();
+  });
+
+  test("commands that only mention vite do not count as the running app", () => {
+    const servers = ["vite", "npx vite --host", "npx vite@5", "PORT=1 vite", "npm install && vite", "npm run dev", "next dev", "node_modules/.bin/vite"];
+    const others = ["npm create vite@latest", "npm install -D vite", "npm i vite-plugin-pwa", "npx vite build", "npx vite@5 build", "cat vite.config.ts", "npm run build", "node"];
+    expect(servers.filter((command) => !isLikelyDevServerCommand(command))).toEqual([]);
+    expect(others.filter(isLikelyDevServerCommand)).toEqual([]);
   });
 });
