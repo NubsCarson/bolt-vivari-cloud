@@ -86,7 +86,8 @@ export function formatRecentTerminalTail(
 }
 
 export function extractStudioError(
-  snapshot: Pick<PlatformSnapshot, "previewState" | "autoRepair" | "terminal">,
+  snapshot: Pick<PlatformSnapshot, "previewState" | "autoRepair" | "terminal"> &
+    Partial<Pick<PlatformSnapshot, "previewPassedAt">>,
 ): string | null {
   if (snapshot.previewState?.crashed && snapshot.previewState.lastError?.trim()) {
     return normalizeExcerpt(snapshot.previewState.lastError);
@@ -95,7 +96,8 @@ export function extractStudioError(
     return normalizeExcerpt(snapshot.autoRepair.manualError);
   }
 
-  const tailChunks = snapshot.terminal.slice(-TAIL_CHUNK_LIMIT);
+  const passedAt = snapshot.previewPassedAt ?? 0;
+  const tailChunks = snapshot.terminal.slice(-TAIL_CHUNK_LIMIT).filter((chunk) => chunk.timestamp > passedAt);
   let latestError: string | null = null;
 
   for (const chunk of tailChunks) {

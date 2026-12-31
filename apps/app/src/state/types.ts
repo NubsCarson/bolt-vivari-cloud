@@ -318,6 +318,7 @@ export interface PlatformSnapshot {
   readonly previews: readonly VivariPreviewState[];
   readonly activePreviewPort: number | null;
   readonly previewState: VivariPreviewState | null;
+  readonly previewPassedAt: number;
   readonly activePreviewUrl: string | null;
   readonly inspectorEnabled: boolean;
   readonly selectedElement: VivariSelectedElement | null;

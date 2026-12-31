@@ -255,6 +255,11 @@ describe("Studio IDE file/terminal actions, error detection, and production auth
       }),
     ).toBeNull();
 
+    const beforeAndAfterRepair = [{ stream: "stderr" as const, data: "SyntaxError: Unterminated string\n", timestamp: 5 }];
+    const repaired = { previewState: null, autoRepair: DEFAULT_REPAIR, terminal: beforeAndAfterRepair };
+    expect(extractStudioError({ ...repaired, previewPassedAt: 6 })).toBeNull();
+    expect(extractStudioError({ ...repaired, previewPassedAt: 4 })).toContain("Unterminated string");
+
     const longErr = extractStudioError({
       previewState: null,
       autoRepair: DEFAULT_REPAIR,
