@@ -1,6 +1,7 @@
 import type {
   ChatMessage,
   CreateCheckpointRequest,
+  CreateWorkspaceInput,
   Workspace,
   WorkspaceSnapshot,
   WorkspaceSnapshotPayload,
@@ -44,7 +45,7 @@ export interface SentRequest {
 
 export interface TestService {
   readonly projects: ReadonlyMap<string, ServedProject>;
-  reply: ((request: SentRequest) => Promise<Response> | null) | null;
+  reply: ((request: SentRequest) => Promise<Response | null> | null) | null;
 }
 
 interface ServedProject {
@@ -55,6 +56,7 @@ interface ServedProject {
 
 export interface TestFolder {
   readonly files: Map<string, string>;
+  booting: Promise<void>;
   mounting: Promise<void>;
   refusedCommand: string | null;
 }
@@ -143,7 +145,7 @@ function createSandbox() {
     for (const parent of parents) folders.add(parent);
     files.set(path, text);
   };
-  const state: TestFolder = { files, mounting: Promise.resolve(), refusedCommand: null };
+  const state: TestFolder = { files, booting: Promise.resolve(), mounting: Promise.resolve(), refusedCommand: null };
   const commands: RunningCommand[] = [];
   let onReady: ((port: number, url: string) => void) | null = null;
   let onClose: ((port: number) => void) | null = null;
@@ -239,8 +241,8 @@ export async function openPage(options: {
     }
     if (path === "/api/health") return Response.json({ ok: true, allowDemoMode: false, freePlatformStarterEnabled: true });
     if (path === "/api/workspaces" && init?.method === "POST") {
-      const { title, mode } = JSON.parse(body) as Pick<Workspace, "title" | "mode">;
-      projects.set("ws-new", { id: "ws-new", title, files: {}, messages: [] });
+      const { mode = "chat", seedPrompt, title = "New" } = JSON.parse(body) as CreateWorkspaceInput;
+      projects.set("ws-new", { id: "ws-new", title, files: {}, messages: seedPrompt ? [message("seed", "user", seedPrompt)] : [] });
       return Response.json(workspace("ws-new", title, mode));
     }
     if (path === "/api/workspaces") {
@@ -292,11 +294,12 @@ export async function openPage(options: {
       const { keepalive = false, method = "GET", signal = null } = init ?? {};
       const request = { path, method, body, keepalive, signal };
       requests.push(request);
-      return service.reply?.(request) ?? Promise.resolve(respond(path, body, init));
+      const reply = service.reply?.(request);
+      return reply ? reply.then((response) => response ?? respond(path, body, init)) : Promise.resolve(respond(path, body, init));
     }),
     {
       autoHydrate: options.loadsItself === true,
-      controllerFactory: () => createVivariStudioController({ bootRuntime: () => Promise.resolve(sandbox) }),
+      controllerFactory: () => createVivariStudioController({ bootRuntime: () => state.booting.then(() => sandbox) }),
     },
   );
   const container = document.body.appendChild(document.createElement("div"));

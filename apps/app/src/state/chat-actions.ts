@@ -5,6 +5,7 @@ import type {
   ChatMessage,
   ChatMessageContent,
   ChatShellAction,
+  CreateWorkspaceInput,
   EnhancePromptResponse,
   FreeStarterStatus,
   FreeWorkspaceMode,
@@ -51,6 +52,7 @@ import {
   clearPendingPrompt,
   forgetRunningPrompt,
   forgetSentDrafts,
+  keepForProject,
   keepRunningPrompt,
   savePendingPrompt,
 } from "./pending-prompt.ts";
@@ -76,8 +78,10 @@ import {
   isRealFreeTierAccount,
   usesExtraCredit,
   type PlatformSnapshot,
+  type PromptDraft,
   type StarterBlockReason,
   type StoreKernel,
+  type StudioTab,
   type UnsentPrompt,
 } from "./types.ts";
 
@@ -201,39 +205,67 @@ export function resolveTurnExecutionRoute(
   return { kind: "server_standard" };
 }
 
+function hasOpenedProject({ getState }: StoreKernel): boolean {
+  return getState().route.kind === "studio" || window.location.pathname.startsWith("/w/");
+}
+
+function leaveForLater(kernel: StoreKernel, { id, title }: Workspace, request: PromptDraft): void {
+  if (!kernel.getState().workspaces.some((item) => item.id === id)) return;
+  keepForProject(kernel, { ...request, projectId: id });
+  kernel.setState({
+    urgentAlert: `"${title}" is in your projects but is not built yet, because you opened another project. Open it and send your text.`,
+  });
+}
+
+// spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+async function makeProject(
+  api: PlatformApiClient,
+  kernel: StoreKernel,
+  input: CreateWorkspaceInput,
+  request: PromptDraft,
+  tab?: StudioTab,
+): Promise<Workspace | null> {
+  const workspace = await api.createWorkspace(input);
+  if (!kernel.getState().auth.authenticated) return null;
+  kernel.setState({
+    workspaces: [workspace, ...kernel.getState().workspaces.filter((item) => item.id !== workspace.id)],
+  });
+  if (!hasOpenedProject(kernel)) await clearOpenProject(kernel);
+  if (hasOpenedProject(kernel)) {
+    leaveForLater(kernel, workspace, request);
+    return null;
+  }
+  kernel.setState({ activeWorkspace: workspace, messages: [], ...(tab ? { activeTab: tab } : {}) });
+  if (input.mode !== "studio") return workspace;
+  kernel.transitionToStudio(workspace.id, "STUDIO_BOOTING");
+  await kernel.ensureStudioController();
+  if (kernel.getState().activeWorkspace?.id === workspace.id) return workspace;
+  leaveForLater(kernel, workspace, request);
+  return null;
+}
+
 async function ensureWorkspaceForPrompt(
   api: PlatformApiClient,
   kernel: StoreKernel,
-  prompt: string,
+  request: PromptDraft,
   forceStudio: boolean,
   freeMode?: FreeWorkspaceMode,
-): Promise<Workspace> {
-  const { activeWorkspace, route, workspaces } = kernel.getState();
+): Promise<Workspace | null> {
+  const { activeWorkspace, route } = kernel.getState();
   if (route.kind === "studio") {
     if (activeWorkspace?.id === route.workspaceId) return activeWorkspace;
     throw new Error("Wait for the selected workspace to open before sending a prompt.");
   }
   if (!forceStudio && activeWorkspace?.mode === "chat") return activeWorkspace;
-  const workspace = await api.createWorkspace({
-    title: prompt.slice(0, 60),
+  const { text } = request;
+  const input: CreateWorkspaceInput = {
+    title: text.slice(0, 60),
     mode: forceStudio ? "studio" : "chat",
-    ...(new TextEncoder().encode(JSON.stringify(prompt)).length <= MAX_SEED_PROMPT_BYTES
-      ? { seedPrompt: prompt }
-      : {}),
+    ...(new TextEncoder().encode(JSON.stringify(text)).length <= MAX_SEED_PROMPT_BYTES ? { seedPrompt: text } : {}),
     ...(freeMode ? { freeMode } : {}),
     ...(freeMode === "starter" ? { freeStarter: true } : {}),
-  });
-  await clearOpenProject(kernel);
-  kernel.setState({
-    workspaces: [workspace, ...workspaces.filter((w) => w.id !== workspace.id)],
-    activeWorkspace: workspace,
-    messages: [],
-  });
-  if (forceStudio) {
-    kernel.transitionToStudio(workspace.id, "STUDIO_BOOTING");
-    await kernel.ensureStudioController();
-  }
-  return workspace;
+  };
+  return makeProject(api, kernel, input, request);
 }
 
 function openStudioForBuild(kernel: StoreKernel, workspaceId: string): void {
@@ -272,13 +304,14 @@ function handleTurnError(
   prompt: string,
   forceStudio: boolean,
   attachments: readonly ImageAttachment[] | undefined,
-  projectId = findShownProjectId(kernel.getState()),
+  projectId: string | undefined,
 ): void {
   const unsentPrompt = toUnsentPrompt(prompt, attachments, projectId);
   const { activeWorkspace, route, viewState } = kernel.getState();
-  const readyView = route.kind === "studio" ? "STUDIO_READY" : viewState;
+  const isHere = projectId === findShownProjectId(kernel.getState());
+  const readyView = isHere && route.kind === "studio" ? "STUDIO_READY" : viewState;
   if (err instanceof Error && err.message.includes(SIGNED_OUT_ERROR)) {
-    savePendingPrompt(prompt, forceStudio, route.kind === "studio" ? activeWorkspace?.id : undefined);
+    savePendingPrompt(prompt, forceStudio, isHere && route.kind === "studio" ? activeWorkspace?.id : undefined);
   }
   if (err instanceof ApiHttpError) {
     const code = getApiErrorCode(err.payload);
@@ -899,6 +932,12 @@ async function endTurn(
   work.stopWatching();
 }
 
+function findPlaceOfRequest(kernel: StoreKernel, startedAt: PlatformSnapshot): string | undefined {
+  const shown = findShownProjectId(kernel.getState());
+  const wasThere = startedAt.workspaces.some(({ id }) => id === shown);
+  return wasThere ? findShownProjectId(startedAt) : shown;
+}
+
 const startingTurns = new WeakSet<StoreKernel>();
 
 function showSending(kernel: StoreKernel, prompt: string): () => void {
@@ -949,6 +988,8 @@ async function runPromptTurn(
   let stopShowingStart: (() => void) | null = null;
   let isAsked = false;
   let isAnswered = false;
+  let askedBy: string | undefined;
+  const startedAt = kernel.getState();
   const stopShowingPrompt = showSending(kernel, prompt);
   try {
     if (!kernel.getState().auth.authenticated) {
@@ -977,8 +1018,11 @@ async function runPromptTurn(
           ? "starter"
           : undefined;
 
-    const workspace = await ensureWorkspaceForPrompt(api, kernel, prompt, forceStudio, freeMode);
+    askedBy = kernel.getState().auth.user?.id;
+    const draft = { text: prompt, ...(safeAttachments ? { attachments: safeAttachments } : {}) };
+    const workspace = await ensureWorkspaceForPrompt(api, kernel, draft, forceStudio, freeMode);
     clearPendingPrompt();
+    if (!workspace) return;
     const { chatIntent, lockedFiles, messages, route: page, viewState } = kernel.getState();
     const isStudio = page.kind === "studio";
     const priorMessages = isUnansweredPrompt(messages, prompt) ? messages.slice(0, -1) : messages;
@@ -1094,14 +1138,16 @@ async function runPromptTurn(
       await startAndCheckApp(api, kernel, controller, running.install, signal, puterSdk);
     }
   } catch (err) {
-    if (turn?.signal.aborted) return;
+    const hasSignedOut = askedBy !== undefined && kernel.getState().auth.user?.id !== askedBy;
+    if (turn?.signal.aborted || hasSignedOut) return;
     if (isAnswered) {
       kernel.setState({ urgentAlert: err instanceof Error ? err.message : "The app could not start." });
       return;
     }
     if (isAsked && !(err instanceof ApiHttpError || err instanceof UnreachableError)) abort?.abort(PAGE_FAILED);
     if (turn) await undoAiWork(kernel, turn.work);
-    handleTurnError(err, kernel, prompt, forceStudio, safeAttachments, turn?.workspaceId);
+    const place = turn?.workspaceId ?? findPlaceOfRequest(kernel, startedAt);
+    handleTurnError(err, kernel, prompt, forceStudio, safeAttachments, place);
   } finally {
     stopShowingPrompt();
     stopShowingStart?.();
@@ -1244,25 +1290,15 @@ export function createChatAndRepairActions(
           : route.kind === "server_starter"
             ? "starter"
             : undefined;
-      const workspace = await api.createWorkspace({
+      const input: CreateWorkspaceInput = {
         title: suggestion.title,
         mode: "studio",
         suggestionId: suggestion.id,
         seedPrompt: suggestion.seedPrompt,
         ...(freeMode ? { freeMode } : {}),
         ...(freeMode === "starter" ? { freeStarter: true } : {}),
-      });
-      await clearOpenProject(kernel);
-      const current = kernel.getState();
-      kernel.setState({
-        workspaces: [workspace, ...current.workspaces.filter((w) => w.id !== workspace.id)],
-        activeWorkspace: workspace,
-        messages: [],
-        activeTab: "preview",
-        autoRepair: DEFAULT_REPAIR,
-      });
-      kernel.transitionToStudio(workspace.id, "STUDIO_BOOTING");
-      await kernel.ensureStudioController();
+      };
+      if (!(await makeProject(api, kernel, input, { text: suggestion.seedPrompt }, "preview"))) return;
       stopShowingPrompt();
       await sendPrompt(suggestion.seedPrompt, true);
     } catch (err) {

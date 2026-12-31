@@ -98,6 +98,12 @@ export function keepDraft(kernel: StoreKernel, draft: PromptDraft | null): void 
   else kept.delete(projectId);
 }
 
+export function keepForProject(kernel: StoreKernel, draft: UnsentPrompt & { readonly projectId: string }): void {
+  const kept = drafts.get(kernel) ?? new Map<string, UnsentPrompt>();
+  drafts.set(kernel, kept.set(draft.projectId, draft));
+  keepRunningPrompt(draft.projectId, draft.text);
+}
+
 export function findDraft(kernel: StoreKernel, projectId: string): UnsentPrompt | undefined {
   return drafts.get(kernel)?.get(projectId);
 }

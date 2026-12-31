@@ -656,6 +656,119 @@ describe("making a project on slow internet", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("stays in the project that was opened meanwhile, and the new one waits in the list with its text", async () => {
+    const idea = "a coin flip game";
+    const ways: Readonly<Record<string, (page: OpenPage) => unknown>> = {
+      Enter: enter,
+      template: (page) => page.store.sendPrompt(idea, true),
+    };
+    for (const [way, start] of Object.entries(ways)) {
+      const page = await openPage({ projects: [SHOP], tier: "free" });
+      const slow = Promise.withResolvers<null>();
+      page.service.reply = (request) => (isCreate(request) ? slow.promise : null);
+      await write(page, idea);
+      await run(() => start(page));
+      await run(() => page.store.openWorkspace("ws-1"));
+      await run(() => slow.resolve(null));
+      const { activeWorkspace, busyChat, files, route, startingPrompt, workspaces } = page.store.getSnapshot();
+      expect([way, route, activeWorkspace?.id]).toEqual([way, { kind: "studio", workspaceId: "ws-1" }, "ws-1"]);
+      expect([files, busyChat, startingPrompt]).toEqual([APP_FILES, false, null]);
+      expect(workspaces.map(({ id }) => id)).toEqual(["ws-new", "ws-1"]);
+      expect(sent(page, "/chat")).toHaveLength(0);
+      expect(alertText(page)).toBe(
+        `"${idea}" is in your projects but is not built yet, because you opened another project. Open it and send your text.`,
+      );
+
+      await openProject(page.store, "ws-new");
+      expect([box(page), alertText(page)]).toEqual([idea, null]);
+      await run(() => enter(page));
+      expect(sent(page, "/chat").map(({ path }) => path)).toEqual(["/api/workspaces/ws-new/chat"]);
+      expect(page.store.getSnapshot().messages.map(({ content }) => content.text)).toEqual([idea]);
+      await closePages();
+    }
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("does the same when another project is opened while the live preview of the new one starts", async () => {
+    const page = await openPage({ projects: [SHOP] });
+    const booting = Promise.withResolvers<undefined>();
+    page.sandbox.booting = booting.promise;
+    await run(() => page.store.sendPrompt("a coin flip game", true));
+    expect(page.store.getSnapshot().route).toEqual({ kind: "studio", workspaceId: "ws-new" });
+    await run(() => page.store.openWorkspace("ws-1"));
+    await run(() => booting.resolve(undefined));
+    expect(page.store.getSnapshot().activeWorkspace?.id).toBe("ws-1");
+    expect(page.store.getSnapshot().files).toEqual(APP_FILES);
+    expect(sent(page, "/chat")).toHaveLength(0);
+    expect(alertText(page)).toContain("is not built yet, because you opened another project.");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("does the same when it is made in the moment in which the page changes to the other project", async () => {
+    const page = await openPage({ projects: [SHOP] });
+    const slow = Promise.withResolvers<null>();
+    page.service.reply = (request) => (isCreate(request) ? slow.promise : null);
+    await write(page, "a coin flip game");
+    await run(() => enter(page));
+    const changing = Promise.withResolvers<undefined>();
+    Object.assign(document, {
+      startViewTransition: (update: () => void) => ({ finished: changing.promise.then(update) }),
+    });
+    await run(() => page.store.openWorkspace("ws-1"));
+    await run(() => slow.resolve(null));
+    await run(() => changing.resolve(undefined));
+    Reflect.deleteProperty(document, "startViewTransition");
+    expect(page.store.getSnapshot().route).toEqual({ kind: "studio", workspaceId: "ws-1" });
+    expect(page.store.getSnapshot().activeWorkspace?.id).toBe("ws-1");
+    expect(sent(page, "/chat")).toHaveLength(0);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("builds it as before after a look at another project, and gives the text back at home when it was not made", async () => {
+    for (const isMade of [true, false]) {
+      const page = await openPage({ projects: [SHOP] });
+      const slow = Promise.withResolvers<null>();
+      page.service.reply = (request) => (isCreate(request) ? slow.promise : null);
+      await write(page, "a coin flip game");
+      await run(() => enter(page));
+      await run(() => page.store.openWorkspace("ws-1"));
+      if (isMade) {
+        await run(() => page.store.returnHome());
+        await run(() => slow.resolve(null));
+        expect(sent(page, "/chat").map(({ path }) => path)).toEqual(["/api/workspaces/ws-new/chat"]);
+        expect(page.container.textContent).toContain("Working on it...");
+      } else {
+        await run(() => slow.reject(new TypeError("Failed to fetch")));
+        expect(alertText(page)).toContain("Could not reach Vibecel.");
+        expect(box(page)).toBe("");
+        expect(page.store.getSnapshot().activeWorkspace?.id).toBe("ws-1");
+        await run(() => page.store.returnHome());
+        expect(box(page)).toBe("a coin flip game");
+      }
+      await closePages();
+    }
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("shows nothing of it to the next person when somebody signed out before it was made", async () => {
+    for (const isMade of [true, false]) {
+      const page = await openPage({ projects: [SHOP] });
+      const slow = Promise.withResolvers<Response>();
+      page.service.reply = (request) => (isCreate(request) ? slow.promise : null);
+      await write(page, "a private idea");
+      await run(() => enter(page));
+      await run(() => page.store.logout());
+      const signedOut = "You are signed out. Sign in again to go on.";
+      await run(() => slow.resolve(isMade ? Response.json(MADE) : Response.json({ error: signedOut }, { status: 401 })));
+      const { activeWorkspace, unsentPrompt, workspaces } = page.store.getSnapshot();
+      expect([activeWorkspace, unsentPrompt, workspaces, box(page)]).toEqual([null, null, [], ""]);
+      expect(page.container.textContent).not.toContain("a private idea");
+      expect(sessionStorage.getItem("vibecel_pending_prompt")).toBeNull();
+      await closePages();
+    }
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("makes one copy after a double click on Fork, and another one when it is asked again later", async () => {
     const messages = [message("m-1", "user", "A shop"), message("m-2", "assistant", "Here it is.")];
     const page = await openPage({ projects: [{ ...SHOP, messages }, { ...CLOCK, messages }], open: "ws-1" });
