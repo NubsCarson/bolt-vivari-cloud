@@ -127,6 +127,32 @@ describe("dialogs and names", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("keeps the Env box open with what was typed when a value cannot be saved", async () => {
+    const page = await openPage({ projects: [SHOP], open: "ws-1" });
+    await act(async () => {
+      page.store.openModal("env");
+      await settle();
+    });
+    const field = (id: string) => page.container.querySelector<HTMLInputElement>(`#${id}`);
+    const save = () =>
+      act(async () => {
+        [...page.container.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Save to .env.local")?.click();
+        await settle();
+      });
+    await type(field("env-var-new-key"), "BOTH");
+    await type(field("env-var-new-value"), "a'b`c\"d#");
+    await save();
+    expect(page.store.getSnapshot().openModal).toBe("env");
+    expect(page.container.querySelector("dialog")?.textContent).toContain("BOTH was not saved.");
+    expect(field("env-var-value-BOTH")?.value).toBe("a'b`c\"d#");
+
+    await type(field("env-var-value-BOTH"), "simple");
+    await save();
+    expect(page.store.getSnapshot().openModal).toBeNull();
+    expect(page.store.getSnapshot().envVars).toEqual({ BOTH: "simple" });
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("says that Env values stay in this browser, and that Free keeps the last 5 versions", async () => {
     const free = await openPage({ projects: [SHOP], open: "ws-1", tier: "free" });
     await press(free, "Version history");

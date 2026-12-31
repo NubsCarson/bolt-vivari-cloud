@@ -792,7 +792,12 @@ describe("Hybrid Free AI & /auth/puter Bridge", () => {
         globalExhausted: false,
       },
     });
-    const puterSdk = makeMockPuterSdk({ signedIn: true, username: "free-dev" });
+    const answering = makeMockPuterSdk({ signedIn: true, username: "free-dev" });
+    let answers = true;
+    const puterSdk: PuterSdkClient = {
+      ...answering,
+      ai: { chat: (...request) => (answers ? answering.ai.chat(...request) : new Promise(() => undefined)) },
+    };
     const store = createPlatformStore(mock.api, {
       autoHydrate: false,
       controllerFactory: () => createTestStudioController(),
@@ -830,6 +835,17 @@ describe("Hybrid Free AI & /auth/puter Bridge", () => {
     expect(mock.snapshotCalls[0]?.payload).toMatchObject({ freeMode: "puter", onlyChanges: true });
     expect(mock.syncCalls[0]?.body.snapshotId).toBe("snap-1");
     expect(store.getSnapshot().messages.map(({ id }) => id)).not.toContainEqual(expect.stringMatching(/^local-/));
+
+    await act(() => store.triggerRepair("ReferenceError: x is not defined", 1));
+    expect(mock.snapshotCalls).toHaveLength(2);
+    expect(Object.keys(mock.snapshotCalls[1]?.payload.files ?? {})).toEqual(["src/App.tsx"]);
+
+    answers = false;
+    const silent = store.sendPrompt("Make it green", true);
+    await vi.waitFor(() => expect(store.getSnapshot().busyChat).toBe(true));
+    store.stopStreaming();
+    await silent;
+    expect(store.getSnapshot().unsentPrompt?.text).toBe("Make it green");
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"

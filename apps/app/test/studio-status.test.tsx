@@ -207,6 +207,21 @@ describe("what the page says about the app and the AI", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("counts named versions as kept longest, as the service does", async () => {
+    const answers = ["my name", "v3"].map((version) => message(`m-${version}`, "assistant", version, version));
+    const versions = ["v7", "v6", "v5", "v4", "v3", "Rewind", "my name"];
+    const page = await openPage({
+      projects: [{ ...SHOP, messages: answers, versions }],
+      tier: "free",
+      open: "ws-1",
+    });
+    const hasRewind = [...page.container.querySelectorAll("#studio-chat article")].map((answer) =>
+      answer.textContent?.includes("Rewind here"),
+    );
+    expect(hasRewind).toEqual([true, false]);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("offers to try again when a project does not open", async () => {
     const page = await openPage({ projects: [SHOP] });
     const failing = vi.spyOn(Response, "json").mockImplementation(() => {

@@ -13,6 +13,7 @@ import type {
   PlatformApiClient,
   VibeCloudConnectInput,
 } from "../api/client.ts";
+import { withoutEnvValues } from "./project-saves.ts";
 import {
   DEFAULT_VIBECLOUD_CAPABILITIES,
   type GitHubDeployState,
@@ -442,7 +443,7 @@ function createVibeCloudActions(
     });
     try {
       const controller = kernel.getStudioController();
-      const files = controller ? (await controller.exportSnapshot()).files : kernel.getState().files;
+      const files = withoutEnvValues(controller ? (await controller.exportSnapshot()).files : kernel.getState().files);
       const binding = kernel.getState().cloud.activeDbBinding;
       const vcState = kernel.getState().cloud.vibecloud;
       const shouldProvisionBackend =
@@ -649,7 +650,7 @@ function createGitHubActions(
     });
     try {
       const controller = kernel.getStudioController();
-      const files = controller ? (await controller.exportSnapshot()).files : kernel.getState().files;
+      const files = withoutEnvValues(controller ? (await controller.exportSnapshot()).files : kernel.getState().files);
       const result = await api.pushToGitHub({
         workspaceId,
         repoName,
@@ -839,7 +840,7 @@ function createCloudActions(api: PlatformApiClient, kernel: StoreKernel) {
     });
     try {
       const controller = kernel.getStudioController();
-      const files = controller ? (await controller.exportSnapshot()).files : kernel.getState().files;
+      const files = withoutEnvValues(controller ? (await controller.exportSnapshot()).files : kernel.getState().files);
       const env = {
         ...kernel.getState().envVars,
         ...(kernel.getState().cloud.activeDbBinding?.publicEnv ?? {}),

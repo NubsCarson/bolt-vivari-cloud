@@ -302,6 +302,19 @@ describe("opening, stopping and signing out", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("starts by itself when the page was loaded without internet", async () => {
+    history.replaceState({}, "", "/w/ws-1");
+    const page = await openPage({ projects: [SHOP], reply: OFFLINE });
+    expect(alertText(page)).toBe("Could not reach Vibecel. Check your internet and try again.");
+    expect(page.container.textContent).toContain("This project did not open");
+    page.service.reply = null;
+    await run(() => window.dispatchEvent(new Event("online")));
+    expect(page.store.getSnapshot().auth.authenticated).toBe(true);
+    expect(page.store.getSnapshot().activeWorkspace?.id).toBe("ws-1");
+    expect(alertText(page)).toBeNull();
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("puts a request without an answer back in the box, once, and leaves answered projects alone", async () => {
     const answered = [message("m-1", "user", "A clock"), message("m-2", "assistant", "Here it is.")];
     const page = await openPage({ projects: [SHOP, { ...CLOCK, messages: answered }], open: "ws-1" });
@@ -332,7 +345,10 @@ describe("opening, stopping and signing out", () => {
       { type: "shell_op", command: "npm install menu" },
     );
     expect(chat(page)).toContain("Editing 2 files...");
+    await run(() => page.store.reportPreviewCrash("Failed to resolve import ./Menu"));
     await press(page, "Stop generation");
+    await run(() => page.store.reportPreviewCrash("Failed to resolve import ./Menu"));
+    expect(sent(page, "/repair")).toHaveLength(0);
     expect(chat(page)).not.toContain("Applying changes");
     expect(page.store.getSnapshot().streamingDraft).toBeNull();
     expect(page.store.getSnapshot().files).toEqual(APP_FILES);

@@ -159,11 +159,12 @@ export async function openPage(options: {
   readonly projects?: readonly TestProject[];
   readonly tier?: "free" | "pro";
   readonly open?: string;
+  readonly reply?: TestService["reply"];
 }): Promise<OpenPage> {
   environment.IS_REACT_ACT_ENVIRONMENT = true;
   const projects = new Map((options.projects ?? []).map((project) => [project.id, { messages: [], ...project }]));
   const requests: SentRequest[] = [];
-  const service: TestService = { projects, reply: null };
+  const service: TestService = { projects, reply: options.reply ?? null };
   const { sandbox, folder, commands, serverReady } = createSandbox();
   let chat: ReadableStreamDefaultController<Uint8Array> | null = null;
 

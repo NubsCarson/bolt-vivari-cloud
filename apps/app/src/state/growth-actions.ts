@@ -14,7 +14,7 @@ import type {
 } from "@repo/contracts";
 import type { PlatformApiClient } from "../api/client.ts";
 import { buildLocalFileTree } from "../vivari/bridge.ts";
-import { changesByFileOps } from "./project-saves.ts";
+import { changesByFileOps, withoutEnvValues } from "./project-saves.ts";
 import { clearOpenProject } from "./project-work.ts";
 import type { StoreKernel } from "./types.ts";
 
@@ -42,10 +42,10 @@ async function resolveCurrentWorkspaceFiles(kernel: StoreKernel): Promise<Readon
   if (controller) {
     const exported = await controller.exportSnapshot();
     if (Object.keys(exported.files).length > 0) {
-      return exported.files;
+      return withoutEnvValues(exported.files);
     }
   }
-  return kernel.getState().files;
+  return withoutEnvValues(kernel.getState().files);
 }
 
 async function ensureWorkspaceForGoal(

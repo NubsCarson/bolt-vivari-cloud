@@ -337,6 +337,17 @@ function handleTurnError(
   });
 }
 
+async function* untilStopped<T>(events: AsyncIterable<T>, signal: AbortSignal): AsyncGenerator<T> {
+  const source = events[Symbol.asyncIterator]();
+  const stopped = Promise.withResolvers<IteratorResult<T, undefined>>();
+  signal.addEventListener("abort", () => stopped.resolve({ done: true, value: undefined }), { once: true });
+  for (;;) {
+    const next = await Promise.race([source.next(), stopped.promise]);
+    if (next.done || signal.aborted) return;
+    yield next.value;
+  }
+}
+
 interface RunningTurn {
   readonly workspaceId: string;
   readonly lane: ModelLane | null;
@@ -370,7 +381,10 @@ async function undoFiles(
       const content = filesBefore[path];
       return content === undefined ? { op: "delete", path } : { op: "write", path, content };
     });
-  if (undo.length > 0) await controller?.applyFileOps(undo);
+  if (undo.length === 0) return;
+  kernel.handEdits.started();
+  await controller?.applyFileOps(undo);
+  void kernel.handEdits.saved();
 }
 
 function showDraft(kernel: StoreKernel, turn: RunningTurn): void {
@@ -429,8 +443,7 @@ async function consumeChatEvents(
     openStudioForBuild(kernel, turn.workspaceId);
   };
 
-  for await (const event of events) {
-    if (turn.signal.aborted) return;
+  for await (const event of untilStopped(events, turn.signal)) {
     if (event.type === "token") {
       turn.text += event.delta;
       showDraft(kernel, turn);
@@ -542,6 +555,7 @@ async function runAutoRepair(
             relevantFiles,
             previewUrl: kernel.getState().activePreviewUrl ?? undefined,
             preset: route.preset,
+            signal: work.signal,
             sdk: puterSdk,
           })
         : api.streamRepair(workspace.id, {
@@ -553,8 +567,7 @@ async function runAutoRepair(
             ...(onFreeStarter ? { freeStarter: true } : {}),
           }, work.signal);
 
-    for await (const event of eventStream) {
-      if (work.signal.aborted) return;
+    for await (const event of untilStopped(eventStream, work.signal)) {
       if (event.type === "repair_plan") {
         diagnosis = event.diagnosis;
         kernel.setState({
@@ -579,6 +592,7 @@ async function runAutoRepair(
       }
     }
 
+    if (work.signal.aborted) return;
     if (onFreeStarter) void refreshStarterQuotaSilently(api, kernel);
     if (!finished) await undoFiles(kernel, filesBefore, written);
     else if (!savedByService) await kernel.saves.saveVersion(workspace.id, written);
@@ -1193,6 +1207,7 @@ export function createChatAndRepairActions(
   };
 
   const stopStreaming = () => {
+    handEdits.started();
     activeAbort?.abort(STOPPED_BY_PERSON);
     activeAbort = null;
     const { route, viewState } = kernel.getState();
@@ -1206,7 +1221,7 @@ export function createChatAndRepairActions(
 
   const reportPreviewCrash = (message: string) => {
     const current = kernel.getState();
-    if (current.autoRepair.active) return;
+    if (current.autoRepair.active || current.busyChat) return;
     if (handEdits.ownsCrash()) {
       void handEdits.crashed();
       return;
