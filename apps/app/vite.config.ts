@@ -1,4 +1,4 @@
-import { copyFileSync, createReadStream, existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
+import { copyFileSync, createReadStream, existsSync, mkdirSync, readdirSync, statSync, readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
@@ -133,6 +133,16 @@ function localVivariPreview(): Plugin {
   };
 }
 
+function requireCurrentPreviewScript(): void {
+  const prepared = path.resolve(import.meta.dirname, ".cache/vivari-preview/sw.js");
+  if (!existsSync(prepared)) return;
+  const script = readFileSync(path.resolve(import.meta.dirname, "public/inspector-script.js"), "utf8");
+  const embedded = JSON.stringify(script.replace(/<\/script/gi, "<\\/script")).slice(1, -1);
+  if (!readFileSync(prepared, "utf8").includes(embedded)) {
+    throw new Error("The preview still has an older inspector-script.js. Run `pnpm cli prepare-vivari --offline`, then build again.");
+  }
+}
+
 function localVivariAssets(): Plugin {
   let outDir = path.resolve(import.meta.dirname, "dist");
   return {
@@ -147,6 +157,7 @@ function localVivariAssets(): Plugin {
       server.middlewares.use(serveCachedVivariFile);
     },
     closeBundle() {
+      requireCurrentPreviewScript();
       const appPage = path.join(outDir, "index.html");
       if (existsSync(appPage)) {
         copyFileSync(appPage, path.join(outDir, "404.html"));
