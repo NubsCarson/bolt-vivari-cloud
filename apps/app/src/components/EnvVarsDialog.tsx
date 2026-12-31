@@ -81,6 +81,9 @@ export function EnvVarsDialog({ snapshot, store }: EnvVarsDialogProps) {
       className="w-[min(94vw,40rem)]"
     >
       <div className="flex flex-col gap-4">
+        <p className="text-xs text-muted-foreground">
+          These values stay in this browser. After you reload the page, enter them again.
+        </p>
         {rows.length === 0 ? (
           <p className="rounded-lg border border-border bg-muted/30 px-3.5 py-4 text-xs text-muted-foreground">
             No environment variables configured yet. Add a key below (for example{" "}
