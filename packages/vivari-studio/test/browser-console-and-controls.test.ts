@@ -303,6 +303,42 @@ describe("Browser console capture, cyclic serialization, and dev-server controls
     controller.dispose();
   });
 
+  test("the preview leaves an app without a dark mode light, and darkens one that has it", () => {
+    const source = fs.readFileSync(path.resolve(import.meta.dirname, "../../../apps/app/public/inspector-script.js"), "utf8");
+    const darkened = (meta: string | null, declared: string): string | undefined => {
+      const style: { colorScheme?: string } = {};
+      const listeners: Record<string, (event: unknown) => void> = {};
+      const parent = { postMessage() {} };
+      const sandbox: Record<string, unknown> = {
+        URL,
+        location: { href: "https://preview.vibecel.dev/preview/5173/" },
+        document: {
+          readyState: "complete",
+          documentElement: { style, setAttribute() {}, classList: { add() {}, remove() {} }, appendChild() {} },
+          body: { innerText: "App", querySelectorAll: () => [] },
+          querySelector: () => (meta === null ? null : { getAttribute: () => meta }),
+        },
+        getComputedStyle: () => ({ colorScheme: declared }),
+        parent,
+        addEventListener(type: string, listener: (event: unknown) => void) {
+          listeners[type] = listener;
+        },
+        removeEventListener() {},
+        fetch: () => Promise.reject(new Error("unused")),
+        console: { warn() {}, error() {} },
+      };
+      sandbox.globalThis = sandbox;
+      vm.runInNewContext(source, sandbox);
+      listeners.message?.({ source: parent, origin: "https://vibecel.dev", data: { type: "BOLT_PREVIEW_THEME", theme: "dark" } });
+      return style.colorScheme;
+    };
+
+    expect(darkened(null, "normal")).toBe("");
+    expect(darkened("light", "light")).toBe("");
+    expect(darkened("light dark", "normal")).toBe("dark");
+    expect(darkened(null, "light dark")).toBe("dark");
+  });
+
   test("inspector-script.js forwards console.warn, console.error (with cyclic objects), and failed fetch safely via postMessage", async () => {
     const scriptPath = path.resolve(import.meta.dirname, "../../../apps/app/public/inspector-script.js");
     const source = fs.readFileSync(scriptPath, "utf8");

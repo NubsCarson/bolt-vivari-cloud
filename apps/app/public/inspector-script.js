@@ -228,10 +228,17 @@
     };
   }
 
+  function hasOwnDarkMode() {
+    const meta = doc.querySelector('meta[name="color-scheme"]');
+    if (meta && /dark/.test(meta.getAttribute("content") || "")) return true;
+    return /dark/.test(win.getComputedStyle(doc.documentElement).colorScheme || "");
+  }
+
   function applyTheme(theme) {
     if (!doc || !doc.documentElement) return;
     const mode = theme === "dark" ? "dark" : "light";
-    doc.documentElement.style.colorScheme = mode;
+    doc.documentElement.style.colorScheme = "";
+    if (hasOwnDarkMode()) doc.documentElement.style.colorScheme = mode;
     doc.documentElement.setAttribute("data-theme", mode);
     if (mode === "dark") {
       doc.documentElement.classList.add("dark");
