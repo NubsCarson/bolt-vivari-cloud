@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import type { WorkspaceSnapshotPayload } from "@repo/contracts";
+import type { ContextProfileResponse, WorkspaceSnapshotPayload } from "@repo/contracts";
 import { act } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -581,6 +581,78 @@ describe("making a project on slow internet", () => {
     expect(created(page)).toBe(2);
     expect(sent(page, "/chat")).toHaveLength(1);
     expect(alertText(page)).toBeNull();
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("makes one project after a double click on a personal suggestion, and none for a template next to it", async () => {
+    const context: ContextProfileResponse = {
+      connected: true,
+      sourceMode: "manual",
+      profile: {
+        id: "pr-1",
+        userId: "u-1",
+        sourceMode: "manual",
+        profile: {
+          role: "Baker",
+          industry: "Food",
+          summary: "Runs a bakery.",
+          recurringWorkflows: [],
+          toolsUsed: [],
+          upcomingMilestones: [],
+          focusAreas: [],
+        },
+        sourceStats: { emailsAnalyzed: 0, calendarEventsAnalyzed: 0, lastWindowDays: 0, syncedAt: 1 },
+        syncedAt: 1,
+        expiresAt: null,
+      },
+      suggestions: [
+        {
+          id: "s-1",
+          userId: "u-1",
+          profileId: "pr-1",
+          status: "active",
+          createdAt: 1,
+          title: "Bread Orders",
+          summary: "Take orders for tomorrow.",
+          signalLabel: "Orders",
+          stackBadge: "React",
+          estimatedCredits: 1,
+          seedPrompt: "Build a list of bread orders",
+          rank: 1,
+        },
+      ],
+    };
+    const page = await openPage({
+      projects: [SHOP],
+      reply: ({ path }) => (path === "/api/context/profile" ? Promise.resolve(Response.json(context)) : null),
+    });
+    const card = () =>
+      [...page.container.querySelectorAll<HTMLButtonElement>('[data-card="suggestion"] button')].find((item) =>
+        item.textContent?.includes("Bread Orders"),
+      );
+    let slow = Promise.withResolvers<Response>();
+    page.service.reply = (request) => (isCreate(request) ? slow.promise : null);
+    await run(() => {
+      card()?.click();
+      card()?.click();
+      button(page, "Habit Dashboard")?.click();
+    });
+    expect(created(page)).toBe(1);
+    expect(card()?.disabled).toBe(true);
+    await run(() => slow.resolve(Response.json({ error: "Your Free plan holds 3 projects." }, { status: 403 })));
+    expect(alertText(page)).toBe("Your Free plan holds 3 projects.");
+    expect(card()?.disabled).toBe(false);
+
+    slow = Promise.withResolvers<Response>();
+    await run(() => {
+      card()?.click();
+      card()?.click();
+    });
+    await run(() => slow.resolve(Response.json({ ...MADE, mode: "studio" })));
+    expect(created(page)).toBe(2);
+    expect(sent(page, "/chat").map(({ body }) => (JSON.parse(body) as { readonly prompt: string }).prompt)).toEqual([
+      "Build a list of bread orders",
+    ]);
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
