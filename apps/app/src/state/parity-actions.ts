@@ -291,13 +291,15 @@ function createWorkspaceCrudActions(
     }
   };
 
+  let duplicating = false;
   const duplicateWorkspace = async (workspaceId: string): Promise<void> => {
-    if (!api.duplicateWorkspace) {
-      return;
-    }
+    if (duplicating || !api.duplicateWorkspace) return;
+    duplicating = true;
+    let copyId: string;
     try {
       if (await kernel.saves.flush(workspaceId)) return;
       const duplicated = await api.duplicateWorkspace(workspaceId);
+      copyId = duplicated.id;
       const cur = kernel.getState();
       kernel.setState({
         workspaces: [
@@ -307,12 +309,15 @@ function createWorkspaceCrudActions(
         urgentAlert: null,
         announcement: `Duplicated workspace as ${duplicated.title}.`,
       });
-      await openWorkspace(duplicated.id);
     } catch (err) {
       kernel.setState({
         urgentAlert: err instanceof Error ? err.message : "Could not duplicate workspace.",
       });
+      return;
+    } finally {
+      duplicating = false;
     }
+    await openWorkspace(copyId);
   };
 
   const deleteWorkspace = async (workspaceId: string): Promise<void> => {

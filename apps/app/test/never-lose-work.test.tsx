@@ -604,6 +604,33 @@ describe("making a project on slow internet", () => {
     await press(page, "Fork");
     expect(sent(page, "/fork")).toHaveLength(3);
   });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("makes one copy after a double click on Duplicate, and another one when it is asked again later", async () => {
+    const page = await openPage({ projects: [SHOP, CLOCK] });
+    let slow = Promise.withResolvers<Response>();
+    page.service.reply = ({ path }) => (path.endsWith("/duplicate") ? slow.promise : null);
+    const doubleClick = () =>
+      run(() => {
+        const duplicate = page.container.querySelector<HTMLButtonElement>('main button[aria-label="Duplicate Shop"]');
+        duplicate?.click();
+        duplicate?.click();
+      });
+    await doubleClick();
+    expect(sent(page, "/duplicate")).toHaveLength(1);
+    await run(() => slow.resolve(Response.json({ error: "Your Free plan holds 3 projects." }, { status: 403 })));
+    expect(alertText(page)).toBe("Your Free plan holds 3 projects.");
+
+    slow = Promise.withResolvers<Response>();
+    await doubleClick();
+    expect(sent(page, "/duplicate")).toHaveLength(2);
+    page.service.reply = ({ path }) =>
+      path.endsWith("/duplicate") ? slow.promise : path === "/api/workspaces/ws-2" ? new Promise(() => undefined) : null;
+    await run(() => slow.resolve(Response.json({ ...MADE, id: "ws-2", mode: "studio" })));
+    expect(page.store.getSnapshot().route).toEqual({ kind: "studio", workspaceId: "ws-2" });
+    await run(() => page.store.duplicateWorkspace("ws-1"));
+    expect(sent(page, "/duplicate")).toHaveLength(3);
+  });
 });
 
 describe("a text written in place of a stopped request", () => {
