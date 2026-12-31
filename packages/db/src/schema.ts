@@ -101,6 +101,8 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
     archive_blob_key TEXT NOT NULL,
     file_count INTEGER NOT NULL,
     label TEXT,
+    version_no INTEGER,
+    hand_edit INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_snapshots_ws_created ON workspace_snapshots (workspace_id, created_at DESC)`,
@@ -286,6 +288,8 @@ export function applySchema(db: DbStore): void {
   }
   ensureColumnExists(db, "workspaces", "pinned", "INTEGER NOT NULL DEFAULT 0");
   ensureColumnExists(db, "workspace_snapshots", "label", "TEXT");
+  ensureColumnExists(db, "workspace_snapshots", "version_no", "INTEGER");
+  ensureColumnExists(db, "workspace_snapshots", "hand_edit", "INTEGER NOT NULL DEFAULT 0");
   db.exec(
     "CREATE INDEX IF NOT EXISTS idx_workspaces_user_pinned_updated ON workspaces (user_id, pinned DESC, updated_at DESC)",
   );

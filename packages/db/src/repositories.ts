@@ -28,7 +28,7 @@ import type {
   WorkspaceRuntimeAdapterId,
   WorkspaceSnapshot,
 } from "@repo/contracts";
-import { isUnansweredFirstPrompt } from "@repo/contracts";
+import { isUnansweredPrompt } from "@repo/contracts";
 import { createGrowthRepositories, DEMO_PORTFOLIO_TEMPLATE_ID } from "./growth-repositories.ts";
 import type { DbStore } from "./store.ts";
 
@@ -125,6 +125,8 @@ interface WorkspaceSnapshotRow extends Record<string, unknown> {
   readonly archive_blob_key: string;
   readonly file_count: number;
   readonly label?: string | null;
+  readonly version_no?: number | null;
+  readonly hand_edit?: number;
   readonly created_at: number;
 }
 
@@ -267,6 +269,8 @@ function mapSnapshot(row: WorkspaceSnapshotRow): WorkspaceSnapshot {
     archiveBlobKey: row.archive_blob_key,
     fileCount: row.file_count,
     label: row.label ?? null,
+    version: row.version_no ?? null,
+    handEdit: row.hand_edit === 1,
     createdAt: row.created_at,
   };
 }
@@ -823,25 +827,44 @@ function createChatMessagesRepo(db: DbStore) {
     },
     // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
     appendPrompt(input: ChatMessageDraft): ChatMessage {
-      const stored = chatMessages.listByWorkspaceId(input.workspaceId, 2);
-      const [first] = stored;
-      if (!first || !isUnansweredFirstPrompt(stored, input.content.text)) {
+      const stored = chatMessages.listByWorkspaceId(input.workspaceId, 1);
+      const last = stored.at(-1);
+      if (!last || !isUnansweredPrompt(stored, input.content.text)) {
         return chatMessages.append(input);
       }
-      const content = { ...first.content, ...input.content };
-      const lane = input.lane ?? first.lane;
+      const content = { ...last.content, ...input.content };
+      const lane = input.lane ?? last.lane;
       db.execute("UPDATE chat_messages SET content_json = ?, lane = ? WHERE id = ?", [
         JSON.stringify(content),
         lane,
-        first.id,
+        last.id,
       ]);
       db.execute("UPDATE workspaces SET updated_at = ? WHERE id = ?", [Date.now(), input.workspaceId]);
-      return { ...first, content, lane };
+      return { ...last, content, lane };
     },
   };
   return chatMessages;
 }
 
+const NAMED_BY_PERSON = "(label IS NOT NULL AND label NOT IN ('Rewind', 'Checkpoint'))";
+
+export interface SnapshotSaveOptions {
+  readonly maxSnapshots?: number;
+  readonly label?: string | null;
+  readonly handEdit?: boolean;
+}
+
+function buildManifest(files: Readonly<Record<string, string>>): Record<string, SnapshotManifestEntry> {
+  const manifest: Record<string, SnapshotManifestEntry> = {};
+  for (const filePath of Object.keys(files).sort()) {
+    const content = files[filePath] ?? "";
+    const sha256 = createHash("sha256").update(content, "utf8").digest("hex");
+    manifest[filePath] = { sha256, size: Buffer.byteLength(content, "utf8") };
+  }
+  return manifest;
+}
+
+// spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
 function createSnapshotsRepo(
   db: DbStore,
   workspaces: ReturnType<typeof createWorkspacesRepo>,
@@ -854,9 +877,9 @@ function createSnapshotsRepo(
       `SELECT id, archive_blob_key
        FROM workspace_snapshots
        WHERE workspace_id = ?
-       ORDER BY created_at DESC, rowid DESC
+       ORDER BY id = ? DESC, ${NAMED_BY_PERSON} DESC, created_at DESC, rowid DESC
        LIMIT -1 OFFSET ?`,
-      [workspaceId, maxSnapshots],
+      [workspaceId, snapshots.getLatest(workspaceId)?.id ?? "", maxSnapshots],
     );
     if (staleRows.length === 0) {
       return 0;
@@ -873,37 +896,72 @@ function createSnapshotsRepo(
     return staleRows.length;
   };
 
+  const findReplaceableHandEdit = (
+    workspaceId: string,
+    options: SnapshotSaveOptions | undefined,
+  ): WorkspaceSnapshot | undefined => {
+    if (!options?.handEdit || options.label?.trim()) {
+      return undefined;
+    }
+    const newest = snapshots.getLatest(workspaceId);
+    if (!newest?.handEdit) {
+      return undefined;
+    }
+    const answer = db.queryOne<{ readonly id: string }>(
+      `SELECT id FROM chat_messages
+       WHERE workspace_id = ? AND created_at >= ? AND json_extract(content_json, '$.snapshotId') = ?
+       LIMIT 1`,
+      [workspaceId, newest.createdAt, newest.id],
+    );
+    return answer ? undefined : newest;
+  };
+
   const snapshots = {
     save(
       workspaceId: string,
       userId: string,
       files: Readonly<Record<string, string>>,
-      options?: { readonly maxSnapshots?: number; readonly label?: string | null },
+      options?: SnapshotSaveOptions,
     ): WorkspaceSnapshot | undefined {
       const workspace = workspaces.findByIdForUser(workspaceId, userId);
       if (!workspace) {
         return undefined;
       }
       const now = Date.now();
-      const id = `snap_${randomUUID()}`;
-      const blobKey = `blob_${workspaceId}_${id}`;
+      const manifest = buildManifest(files);
+      const fileCount = Object.keys(manifest).length;
       const cleanLabel = options?.label?.trim() ? options.label.trim().slice(0, 120) : null;
-      const manifest: Record<string, SnapshotManifestEntry> = {};
-      const keys = Object.keys(files).sort();
-      for (const filePath of keys) {
-        const content = files[filePath] ?? "";
-        const sha256 = createHash("sha256").update(content, "utf8").digest("hex");
-        manifest[filePath] = { sha256, size: Buffer.byteLength(content, "utf8") };
-      }
       return db.transaction(() => {
+        const replaced = findReplaceableHandEdit(workspaceId, options);
+        if (replaced) {
+          db.execute("UPDATE snapshot_blobs SET payload_json = ?, created_at = ? WHERE blob_key = ?", [
+            JSON.stringify(files),
+            now,
+            replaced.archiveBlobKey,
+          ]);
+          db.execute(
+            "UPDATE workspace_snapshots SET manifest_json = ?, file_count = ?, created_at = ? WHERE id = ?",
+            [JSON.stringify(manifest), fileCount, now, replaced.id],
+          );
+          db.execute("UPDATE workspaces SET updated_at = ? WHERE id = ? AND user_id = ?", [now, workspaceId, userId]);
+          return { ...replaced, manifest, fileCount, createdAt: now };
+        }
+        const id = `snap_${randomUUID()}`;
+        const blobKey = `blob_${workspaceId}_${id}`;
+        const handEdit = options?.handEdit === true && cleanLabel === null;
+        const numbers = db.queryOne<{ readonly top: number | null; readonly total: number }>(
+          "SELECT MAX(version_no) AS top, COUNT(*) AS total FROM workspace_snapshots WHERE workspace_id = ?",
+          [workspaceId],
+        );
+        const version = (numbers?.top ?? numbers?.total ?? 0) + 1;
         db.execute(
           "INSERT INTO snapshot_blobs (blob_key, payload_json, created_at) VALUES (?, ?, ?)",
           [blobKey, JSON.stringify(files), now],
         );
         db.execute(
-          `INSERT INTO workspace_snapshots (id, workspace_id, manifest_json, archive_blob_key, file_count, label, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [id, workspaceId, JSON.stringify(manifest), blobKey, keys.length, cleanLabel, now],
+          `INSERT INTO workspace_snapshots (id, workspace_id, manifest_json, archive_blob_key, file_count, label, version_no, hand_edit, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [id, workspaceId, JSON.stringify(manifest), blobKey, fileCount, cleanLabel, version, handEdit ? 1 : 0, now],
         );
         db.execute(
           "UPDATE workspaces SET last_snapshot_id = ?, updated_at = ? WHERE id = ? AND user_id = ?",
@@ -917,11 +975,34 @@ function createSnapshotsRepo(
           workspaceId,
           manifest,
           archiveBlobKey: blobKey,
-          fileCount: keys.length,
+          fileCount,
           label: cleanLabel,
+          version,
+          handEdit,
           createdAt: now,
         };
       });
+    },
+    bytesFreedBySave(workspaceId: string, options: SnapshotSaveOptions & { readonly maxSnapshots: number }): number {
+      const replaced = findReplaceableHandEdit(workspaceId, options);
+      const [goneRows, params] = replaced
+        ? ["WHERE id = ?", [replaced.id]]
+        : [
+            `WHERE workspace_id = ?
+             ORDER BY ${NAMED_BY_PERSON} DESC, created_at DESC, rowid DESC
+             LIMIT -1 OFFSET ?`,
+            [workspaceId, Math.max(0, options.maxSnapshots - 1)],
+          ];
+      const row = db.queryOne<{ readonly total: number | null }>(
+        `SELECT COALESCE(
+           SUM(LENGTH(CAST(sb.payload_json AS BLOB)) + LENGTH(CAST(ws.manifest_json AS BLOB))),
+           0
+         ) AS total
+         FROM (SELECT id, archive_blob_key, manifest_json FROM workspace_snapshots ${goneRows}) ws
+         LEFT JOIN snapshot_blobs sb ON sb.blob_key = ws.archive_blob_key`,
+        params,
+      );
+      return Number(row?.total ?? 0);
     },
     pruneToLimit(workspaceId: string, maxSnapshots: number): number {
       return db.transaction(() => pruneSnapshotsToLimit(workspaceId, maxSnapshots));
