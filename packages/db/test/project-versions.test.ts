@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { createDbRepositories, createNodeSqliteDbStore, type DbRepositories, type DbStore } from "../src/index.ts";
+import {
+  applySchema,
+  createDbRepositories,
+  createNodeSqliteDbStore,
+  type DbRepositories,
+  type DbStore,
+} from "../src/index.ts";
 
 let db: DbStore;
 let repos: DbRepositories;
@@ -50,6 +56,21 @@ describe("Saved versions and messages of a project", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  test("the version before the newest one stays too, however many versions have a name", () => {
+    save("base");
+    for (const label of ["a", "b", "c", "d"]) save(label, { label });
+    const before = save("dark red");
+    save("other button");
+    expect(labels()).toEqual(["b", "c", "d", "v6", "v7"]);
+    expect(repos.snapshots.getFilesBySnapshotId(before.id)).toEqual({ "src/App.tsx": "dark red" });
+
+    save("wide");
+    expect(labels()).toEqual(["b", "c", "d", "v7", "v8"]);
+    save("e", { label: "e" });
+    expect(labels()).toEqual(["b", "c", "d", "v8", "e"]);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   test("typing in the editor fills one version, which an answer, a named version or a normal save closes", () => {
     const built = save("built");
     const first = save("typed", { handEdit: true });
@@ -87,6 +108,11 @@ describe("Saved versions and messages of a project", () => {
     expect(freed(false)).toBeLessThan(600);
     expect(freed(true)).toBeGreaterThan(700);
     expect(freed(true)).toBeLessThan(1_000);
+    for (const label of ["a", "b", "c", "d"]) save(label === "a" ? "a".repeat(300) : label, { label });
+    save("n".repeat(1_000));
+    expect(labels()).toEqual(["a", "b", "c", "d", "v10"]);
+    expect(freed(false)).toBeGreaterThan(300);
+    expect(freed(false)).toBeLessThan(600);
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
@@ -110,5 +136,35 @@ describe("Saved versions and messages of a project", () => {
     db.execute("UPDATE workspace_snapshots SET version_no = NULL");
     expect(save("four").version).toBe(4);
     expect(save("five").version).toBe(5);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  test("versions saved before they had numbers get a fixed number at the next start, and every start after it changes nothing", () => {
+    for (const text of ["one", "two", "three", "four"]) save(text, text === "two" ? { label: "keep me" } : {});
+    const other = repos.workspaces.create({ userId, title: "Shop" }).id;
+    repos.snapshots.save(other, userId, { "index.html": "shop" });
+    db.exec("DROP INDEX IF EXISTS idx_snapshots_unnumbered");
+    db.exec("ALTER TABLE workspace_snapshots DROP COLUMN version_no");
+    db.exec("ALTER TABLE workspace_snapshots DROP COLUMN hand_edit");
+    const stored = db.query("SELECT id, workspace_id, manifest_json, label, created_at FROM workspace_snapshots");
+
+    applySchema(db);
+    expect(db.query("SELECT id, workspace_id, manifest_json, label, created_at FROM workspace_snapshots")).toEqual(stored);
+    expect(newestText()).toBe("four");
+    expect(repos.snapshots.listByWorkspaceId(other).map((item) => item.version)).toEqual([1]);
+    for (const text of ["five", "six"]) save(text);
+    expect(labels()).toEqual(["keep me", "v3", "v4", "v5", "v6"]);
+    applySchema(db);
+    expect(labels()).toEqual(["keep me", "v3", "v4", "v5", "v6"]);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  test("versions without a number between numbered ones never get a number twice", () => {
+    for (const text of ["one", "two", "three", "four", "five"]) save(text);
+    const numbers = () => repos.snapshots.listByWorkspaceId(projectId).map((item) => item.version);
+    db.execute("UPDATE workspace_snapshots SET version_no = NULL WHERE version_no <> 3");
+    applySchema(db);
+    expect(numbers()).toEqual([1, 2, 3, 6, 7]);
+    expect(save("six").version).toBe(8);
   });
 });
