@@ -58,7 +58,13 @@ import {
   startAppPreview,
   waitForRunningStart,
 } from "./project-work.ts";
-import { forgetSentDrafts, giveBackUnsent, keepForProject } from "./prompt-drafts.ts";
+import {
+  forgetArrivedText,
+  forgetSentDrafts,
+  giveBackUnsent,
+  keepForProject,
+  keepWhileSending,
+} from "./prompt-drafts.ts";
 import { formatRecentTerminalTail } from "./studio-errors.ts";
 import {
   DEFAULT_REPAIR,
@@ -986,6 +992,7 @@ async function runPromptTurn(
   let askedBy: string | undefined;
   let place = findShownProjectId(kernel.getState());
   const stopShowingPrompt = showSending(kernel, prompt);
+  keepWhileSending(kernel, place, prompt);
   try {
     if (!kernel.getState().auth.authenticated) {
       if (kernel.getState().health?.allowDemoMode === false) {
@@ -1015,6 +1022,7 @@ async function runPromptTurn(
     const draft = { text: prompt, ...(safeAttachments ? { attachments: safeAttachments } : {}) };
     const workspace = await ensureWorkspaceForPrompt(api, kernel, draft, forceStudio, freeMode, (projectId) => {
       place = projectId;
+      forgetArrivedText(kernel, prompt);
     });
     clearPendingPrompt();
     if (!workspace) return;
@@ -1086,6 +1094,7 @@ async function runPromptTurn(
       announcement: "Generating response.",
     });
     stopShowingPrompt();
+    keepWhileSending(kernel, workspace.id, prompt);
     showDraft(kernel, running);
     if (route.kind === "puter") keepRunningPrompt(workspace.id, prompt);
 
@@ -1100,6 +1109,7 @@ async function runPromptTurn(
 
     const answer = takeAnswer(running);
     isAnswered = answer !== null;
+    if (answer) forgetArrivedText(kernel, prompt);
     const studioNow = kernel.getState().route.kind === "studio";
     if (answer && running.fileOps.length > 0 && needsStart(kernel)) stopShowingStart = showStarting(kernel);
     kernel.setState({

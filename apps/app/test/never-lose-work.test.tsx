@@ -1067,6 +1067,45 @@ describe("a text in the message box that was not sent", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("is there again when the page was loaded again before the service got it, and not when the service got it", async () => {
+    const isMaking = ({ method, path }: SentRequest) => method === "POST" && path === "/api/workspaces";
+    const isAsking = ({ path }: SentRequest) => path.endsWith("/chat");
+    const ways = [
+      { way: "the project is being made", waits: isMaking, isLate: false },
+      { way: "the chat is being asked", open: "ws-1", waits: isAsking, isLate: false },
+      { way: "typed code is being saved", open: "ws-1", waits: isSave, isLate: false },
+      { way: "the project was made", waits: isAsking, isLate: true },
+      { way: "it was answered meanwhile", open: "ws-1", waits: isAsking, isLate: true },
+    ];
+    for (const { isLate, open, waits, way } of ways) {
+      let page = await openPage({ projects: [ANSWERED], open });
+      page.service.reply = (request) => (waits(request) ? new Promise(() => undefined) : null);
+      if (waits === isSave) await run(() => page.store.updateFileContent("src/App.tsx", "typed"));
+      await write(page, "a coin flip game");
+      await run(() => enter(page));
+      expect([way, box(page), page.requests.some(waits)]).toEqual([way, "", true]);
+      const shop = page.service.projects.get("ws-1");
+      const answered = [message("m-3", "user", "a coin flip game"), message("m-4", "assistant", "Heads.")];
+      if (shop && open && isLate) shop.messages = [...ASKED, ...answered];
+      page = await reloadPage(page);
+      expect([way, box(page)]).toEqual([way, isLate ? "" : "a coin flip game"]);
+      await closePages();
+    }
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("does not give way to a template that is started next to it", async () => {
+    let page = await openPage({ projects: [ANSWERED] });
+    await write(page, "an idea for later");
+    page.service.reply = ({ method, path }) =>
+      method === "POST" && path === "/api/workspaces" ? new Promise(() => undefined) : null;
+    await run(() => button(page, "Habit Dashboard")?.click());
+    expect(page.container.textContent).toContain("Working on it...");
+    page = await reloadPage(page);
+    expect(box(page)).toBe("an idea for later");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("is never shown to another person, and signing out clears it", async () => {
     const as = (id: string | null) => ({
       reply: ({ path }: SentRequest) =>

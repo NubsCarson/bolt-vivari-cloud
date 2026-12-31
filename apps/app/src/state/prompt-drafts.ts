@@ -176,6 +176,17 @@ export function giveBackUnsent(kernel: StoreKernel, unsent: UnsentPrompt): Unsen
   return {};
 }
 
+export function keepWhileSending(kernel: StoreKernel, projectId: string | undefined, text: string): void {
+  const { box, waiting } = draftsOf(kernel);
+  const place = projectId ?? HOME;
+  if (box.text.trim() || waiting.has(place)) return;
+  keep(kernel, { place, text }, false, kernel.getState().messages);
+}
+
+export function forgetArrivedText(kernel: StoreKernel, text: string): void {
+  dropSentText(draftsOf(kernel), text);
+}
+
 export function findDraft(kernel: StoreKernel, projectId: string): UnsentPrompt | undefined {
   return draftsOf(kernel).typed.get(projectId);
 }
