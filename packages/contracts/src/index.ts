@@ -5,5 +5,6 @@ export * from "./context.ts";
 export * from "./growth.ts";
 export * from "./managed-cloud.ts";
 export * from "./project-files.ts";
+export * from "./starter-project.ts";
 export * from "./vivari.ts";
 export * from "./workspace.ts";

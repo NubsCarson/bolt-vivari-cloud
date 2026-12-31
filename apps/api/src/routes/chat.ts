@@ -33,6 +33,7 @@ import {
   TOP_UP_PACKS,
   describeTooLongText,
   hasPaidAi,
+  isUntouchedStarter,
   type AgentByokCredentials,
   type AgentMessage,
   type AgentRuntimeAdapter,
@@ -60,7 +61,6 @@ import {
 } from "@repo/contracts";
 import { z } from "zod";
 import { signedOutResponse } from "../middleware/index.ts";
-import { isUntouchedStarter } from "./snapshot-utils.ts";
 
 export const MAX_AUTO_REPAIR_ATTEMPTS = 3;
 export const FREE_STREAM_TIMEOUT_MS = 150_000;

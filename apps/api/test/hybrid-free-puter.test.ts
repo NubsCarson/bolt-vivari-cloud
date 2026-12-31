@@ -827,6 +827,8 @@ describe("Hybrid Free AI: Free Platform Starter, Puter message sync, and statele
           shellOps: [{ command: "pnpm dev" }],
         },
         mode: "studio",
+        finishReason: "length",
+        unfinishedFile: "src/styles.css",
       });
       expect(syncRes.status).toBe(201);
       const synced = (await syncRes.json()) as {
@@ -844,6 +846,7 @@ describe("Hybrid Free AI: Free Platform Starter, Puter message sync, and statele
         modelId: "puter/gpt-4o-mini",
         creditsCharged: 0,
         costMicroUsd: 0,
+        content: { finishReason: "length", unfinishedFile: "src/styles.css" },
       });
 
       const detailRes = await authedRequest(app, cookie, `/api/workspaces/${ws.id}`);

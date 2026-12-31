@@ -7,6 +7,7 @@ const GITHUB_API_BASE_DEFAULT = "https://api.github.com";
 const GITHUB_RAW_BASE_DEFAULT = "https://raw.githubusercontent.com";
 const GITHUB_IMPORT_PATH = "/api/import/github";
 const MAX_IMPORT_FILES = 120;
+const MAX_LEFT_OUT_NAMES = 200;
 const MAX_SINGLE_FILE_BYTES = 200 * 1024;
 const MAX_LOCKFILE_BYTES = 200 * 1024;
 const MAX_IMPORT_BYTES_FREE = 512 * 1024;
@@ -233,6 +234,18 @@ function shouldSkipRepoPath(normalizedPath: string, sizeBytes: number): boolean 
   return false;
 }
 
+function isAppFile(path: string): boolean {
+  const segments = path.toLowerCase().split("/");
+  const basename = segments.at(-1) ?? "";
+  return (
+    !segments.some((segment) => SKIPPED_DIR_SEGMENTS.has(segment)) &&
+    !LOCKFILE_NAMES.has(basename) &&
+    basename !== ".ds_store" &&
+    basename !== ".env" &&
+    !basename.startsWith(".env.")
+  );
+}
+
 function fileImportPriority(filePath: string): number {
   const lower = filePath.toLowerCase();
   if (lower === "package.json" || lower === "index.html") {
@@ -284,11 +297,11 @@ async function downloadSelectedFiles(params: {
   readonly branch: string;
   readonly candidates: readonly { readonly path: string; readonly size: number }[];
   readonly maxTotalBytes: number;
-}): Promise<{ readonly files: Record<string, string>; readonly skippedCount: number }> {
+}): Promise<{ readonly files: Record<string, string>; readonly skipped: readonly string[] }> {
   const { fetchFn, rawBaseUrl, owner, repo, branch, candidates, maxTotalBytes } = params;
   const files: Record<string, string> = {};
   let totalBytes = 0;
-  let skippedCount = 0;
+  const skipped: string[] = [];
   const encodedBranch = encodeRawPath(branch);
 
   for (let start = 0; start < candidates.length; start += FETCH_CONCURRENCY) {
@@ -320,12 +333,12 @@ async function downloadSelectedFiles(params: {
 
     for (const item of results) {
       if (item.content === null) {
-        skippedCount += 1;
+        skipped.push(item.path);
         continue;
       }
       const byteLength = Buffer.byteLength(item.content, "utf8");
       if (totalBytes + byteLength > maxTotalBytes) {
-        skippedCount += 1;
+        skipped.push(item.path);
         continue;
       }
       files[item.path] = item.content;
@@ -333,7 +346,7 @@ async function downloadSelectedFiles(params: {
     }
   }
 
-  return { files, skippedCount };
+  return { files, skipped };
 }
 
 function mapGitHubErrorStatus(status: number, notFoundCode: string, notFoundError: string): Response {
@@ -488,7 +501,7 @@ export function createGitHubImportRoutes(deps: GitHubImportRouteDeps) {
         : [];
 
       const candidates: Array<{ readonly path: string; readonly size: number }> = [];
-      let skippedCount = 0;
+      const skipped: string[] = [];
 
       for (const entry of entries) {
         if (entry.type !== "blob" || typeof entry.path !== "string") {
@@ -497,7 +510,7 @@ export function createGitHubImportRoutes(deps: GitHubImportRouteDeps) {
         const safePath = validateRelativeWorkspacePath(entry.path);
         const entrySize = typeof entry.size === "number" && entry.size >= 0 ? entry.size : 0;
         if (!safePath || shouldSkipRepoPath(safePath, entrySize)) {
-          skippedCount += 1;
+          skipped.push(entry.path);
           continue;
         }
         candidates.push({ path: safePath, size: entrySize });
@@ -509,9 +522,7 @@ export function createGitHubImportRoutes(deps: GitHubImportRouteDeps) {
       });
 
       const cappedCandidates = candidates.slice(0, MAX_IMPORT_FILES);
-      if (candidates.length > MAX_IMPORT_FILES) {
-        skippedCount += candidates.length - MAX_IMPORT_FILES;
-      }
+      skipped.push(...candidates.slice(MAX_IMPORT_FILES).map((candidate) => candidate.path));
 
       const tier = deps.resolveUserTier(session.user.id);
       const maxTotalBytes = tier === "free" ? MAX_IMPORT_BYTES_FREE : MAX_IMPORT_BYTES_PAID;
@@ -536,6 +547,7 @@ export function createGitHubImportRoutes(deps: GitHubImportRouteDeps) {
         );
       }
 
+      skipped.push(...downloaded.skipped);
       const payload: ImportGitHubRepoResponse = {
         title: meta.name?.trim() || target.repo,
         owner: target.owner,
@@ -543,7 +555,8 @@ export function createGitHubImportRoutes(deps: GitHubImportRouteDeps) {
         branch,
         files: downloaded.files,
         fileCount,
-        skippedCount: skippedCount + downloaded.skippedCount,
+        skippedCount: skipped.length,
+        leftOut: skipped.filter(isAppFile).slice(0, MAX_LEFT_OUT_NAMES),
       };
       return jsonResponse(payload, 200);
     },

@@ -7,6 +7,8 @@ export type GoogleOAuthScope =
   | "https://www.googleapis.com/auth/gmail.readonly"
   | "https://www.googleapis.com/auth/calendar.readonly";
 
+export const SIGNED_OUT_ERROR = "You are signed out. Sign in again to go on.";
+
 export const GOOGLE_SIGNIN_SCOPES: readonly GoogleOAuthScope[] = [
   "openid",
   "email",

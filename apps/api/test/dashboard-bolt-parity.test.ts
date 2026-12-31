@@ -467,6 +467,7 @@ describe("Dashboard, Bolt parity, SSRF-safe GitHub import, and user-owned deploy
         readonly files: Readonly<Record<string, string>>;
         readonly fileCount: number;
         readonly skippedCount: number;
+        readonly leftOut: readonly string[];
       };
       expect(freeImported).toMatchObject({
         title: "demo-app",
@@ -488,6 +489,8 @@ describe("Dashboard, Bolt parity, SSRF-safe GitHub import, and user-owned deploy
       );
       expect(freeTotalBytes).toBeLessThanOrEqual(512 * 1024);
       expect(freeImported.skippedCount).toBeGreaterThanOrEqual(8);
+      expect(freeImported.leftOut).toEqual(expect.arrayContaining(["public/logo.png", "src/nullbyte.txt"]));
+      expect(freeImported.leftOut.filter((path) => /node_modules|\.env|package-lock/.test(path))).toEqual([]);
 
       const proImportRes = await authedRequest(app, proCookie, "/api/import/github", {
         repoUrl: "acme/demo-app",

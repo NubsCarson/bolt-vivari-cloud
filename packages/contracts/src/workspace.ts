@@ -228,6 +228,8 @@ export interface SyncWorkspaceMessagesRequest {
   readonly mode?: WorkspaceMode;
   readonly chatIntent?: ChatIntent;
   readonly snapshotId?: string;
+  readonly finishReason?: "length";
+  readonly unfinishedFile?: string;
 }
 
 export interface SyncWorkspaceMessagesResponse {
@@ -289,4 +291,5 @@ export interface ImportGitHubRepoResponse {
   readonly files: Readonly<Record<string, string>>;
   readonly fileCount: number;
   readonly skippedCount: number;
+  readonly leftOut: readonly string[];
 }

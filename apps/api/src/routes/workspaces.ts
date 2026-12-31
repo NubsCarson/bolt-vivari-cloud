@@ -2,6 +2,7 @@ import {
   MAX_PROMPT_CHARS,
   PAID_PLAN_REQUIRED_ERROR,
   TIER_DEFINITIONS,
+  buildInitialStarterFiles,
   hasPaidAi,
   type ChatFileAction,
   type ChatMessage,
@@ -25,7 +26,6 @@ import type { DbRepositories, DbStore } from "@repo/db";
 import { z } from "zod";
 import { jsonResponse, type AuthenticatedSession } from "../middleware/index.ts";
 import {
-  buildInitialStarterFiles,
   computeSnapshotFileDiffs,
   findSnapshotWithPosition,
   toSnapshotSummaries,
@@ -135,6 +135,8 @@ const syncWorkspaceMessagesSchema = z.object({
   mode: z.enum(["chat", "studio"]).optional(),
   chatIntent: z.enum(["build", "discuss"]).optional(),
   snapshotId: z.string().trim().min(1).max(120).optional(),
+  finishReason: z.literal("length").optional(),
+  unfinishedFile: z.string().min(1).max(512).optional(),
 });
 
 const WORKSPACE_MESSAGES_PATTERN = /^\/api\/workspaces\/([^/]+)\/messages$/;
@@ -777,7 +779,7 @@ async function handleSyncWorkspaceMessages(
       400,
     );
   }
-  const { userContent, assistantContent, modelLabel, actions, mode, chatIntent, snapshotId } =
+  const { userContent, assistantContent, modelLabel, actions, mode, chatIntent, snapshotId, finishReason, unfinishedFile } =
     parsed.data;
   const cleanFileOps: ChatFileAction[] = [];
   if (actions?.fileOps) {
@@ -811,6 +813,8 @@ async function handleSyncWorkspaceMessages(
     ...(cleanShellOps.length > 0 ? { shellOps: cleanShellOps } : {}),
     ...(chatIntent ? { chatIntent } : {}),
     ...(answeredVersionId ? { snapshotId: answeredVersionId } : {}),
+    ...(finishReason ? { finishReason } : {}),
+    ...(unfinishedFile ? { unfinishedFile } : {}),
   };
   const incomingBytes =
     Buffer.byteLength(JSON.stringify({ text: userContent }), "utf8") +

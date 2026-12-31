@@ -21,6 +21,7 @@ import {
 } from "@repo/context-engine";
 import {
   FREE_OPENROUTER_MODEL,
+  holdsAnApp,
   type AgentByokCredentials,
   type AgentRuntimeAdapter,
   type ByokProvider,
@@ -66,7 +67,7 @@ import { createCloudRoutes } from "./routes/cloud.ts";
 import { createContextRoutes } from "./routes/context.ts";
 import { createGitHubImportRoutes } from "./routes/github-import.ts";
 import { createGrowthRoutes, seedDemoPortfolioForUser } from "./routes/growth.ts";
-import { applyFileOpsToFiles, findSnapshotWithPosition, holdsAnApp } from "./routes/snapshot-utils.ts";
+import { applyFileOpsToFiles, findSnapshotWithPosition } from "./routes/snapshot-utils.ts";
 import {
   checkStorageQuotaForWrite,
   createWorkspaceRoutes,

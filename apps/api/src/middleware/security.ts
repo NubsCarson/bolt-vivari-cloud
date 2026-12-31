@@ -1,3 +1,5 @@
+import { SIGNED_OUT_ERROR } from "@repo/contracts";
+
 export const FETCH_METADATA_EXEMPT_PATHS: readonly string[] = [
   "/api/billing/webhooks/stripe",
   "/api/auth/google/callback",
@@ -30,7 +32,7 @@ export function jsonResponse(
 }
 
 export function signedOutResponse(): Response {
-  return jsonResponse({ code: "UNAUTHORIZED", error: "You are signed out. Sign in again to go on." }, 401);
+  return jsonResponse({ code: "UNAUTHORIZED", error: SIGNED_OUT_ERROR }, 401);
 }
 
 export function checkFetchMetadata(request: Request): Response | null {
