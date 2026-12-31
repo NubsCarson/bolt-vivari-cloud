@@ -41,6 +41,11 @@ describe("what the page says about an answer and when none can come", () => {
       { type: "done", finishReason: "length", unfinishedFile: "src/menu.css", messageId: "m-2" },
     );
     expect(chat(page)).toContain("The answer was too long and stopped before the end. src/menu.css is not written yet.");
+    for (const command of ["npm install", "npm run dev", "npm install"]) {
+      await run(() => page.commands.findLast((item) => item.command === command)?.finish(1));
+    }
+    expect(page.commands).toHaveLength(3);
+    expect(page.store.getSnapshot().autoRepair.manualError).toBeNull();
     await run(() => page.store.reportPreviewCrash("Failed to resolve import ./menu.css"));
     expect(sent(page, "/repair")).toHaveLength(0);
 

@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { VIVARI_SERVER_READY_TIMEOUT_MS } from "@repo/vivari-studio";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AppPhase, resolveAppPhase } from "../src/components/app-phase.ts";
@@ -121,6 +122,57 @@ describe("starting the app", () => {
     await finish(page, "npm install");
     expect(started(page).at(-1)).toBe("npm run dev");
     expect(page.store.getSnapshot().startingApp).toBe(true);
+  });
+
+  const askWhileNewAppStarts = async () => {
+    const page = await openPage({ projects: [{ ...SHOP, files: { "README.md": "empty" } }], open: "ws-1" });
+    await send(page, "A shop");
+    await page.answer({ type: "file_op", op: "write", path: "package.json", content: APP_FILES["package.json"] ?? "" }, DONE);
+    act(() => page.store.setChatIntent("discuss"));
+    await send(page, "What does it do?");
+    return page;
+  };
+
+  const answerQuestion = (page: OpenPage) =>
+    page.answer({ type: "token", delta: "It sells." }, { type: "done", finishReason: "stop", messageId: "m-4" });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("shows an error and Fix with AI when a new app cannot start while a question is asked, however the question ends", async () => {
+    const fail = (page: OpenPage) => finish(page, "npm run dev", 1);
+    const stop = (page: OpenPage) => press(page, "Stop generation");
+    const repairs = (page: OpenPage) => page.requests.filter(({ path }) => path.endsWith("/repair")).length;
+    for (const steps of [[fail, answerQuestion], [fail, stop], [stop, fail]]) {
+      const page = await askWhileNewAppStarts();
+      await finish(page, "npm install");
+      for (const step of steps) await step(page);
+      expect([repairs(page), resolveAppPhase(page.store.getSnapshot())]).toEqual([0, "broken"]);
+      await press(page, "Fix with AI");
+      expect(repairs(page)).toBe(1);
+      await closePages();
+    }
+
+    const page = await askWhileNewAppStarts();
+    await finish(page, "npm install");
+    await answerQuestion(page);
+    await fail(page);
+    expect(repairs(page)).toBe(1);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("shows no error when a question was asked and the app only starts slowly", async () => {
+    const slow = new AbortController();
+    const page = await askWhileNewAppStarts();
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = (ms) => (ms === VIVARI_SERVER_READY_TIMEOUT_MS ? slow.signal : timeout(ms));
+    await finish(page, "npm install");
+    await act(async () => {
+      slow.abort();
+      await settle();
+    });
+    await answerQuestion(page);
+    expect(resolveAppPhase(page.store.getSnapshot())).toBe("starting");
+    await serverReady(page);
+    expect(resolveAppPhase(page.store.getSnapshot())).toBe("running");
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"

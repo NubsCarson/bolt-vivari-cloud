@@ -651,19 +651,25 @@ async function startAndCheckApp(
     });
     return;
   }
+  const wasByHand = kernel.handEdits.ownsCrash();
   await startAppPreview(kernel, controller, { installed: install?.exitCode === 0, signal });
   if (signal.aborted || kernel.getState().route.kind !== "studio") return;
   const check = await controller.checkPreview();
-  const { autoRepair, busyChat, viewState } = kernel.getState();
+  const { activePreviewUrl, autoRepair, busyChat, viewState } = kernel.getState();
   if (signal.aborted || autoRepair.active) return;
   if (check.passed) {
     if (!autoRepair.manualError) return;
     kernel.setState({ viewState: busyChat ? viewState : "STUDIO_READY", autoRepair: DEFAULT_REPAIR });
     return;
   }
-  if (busyChat || check.errors.length === 0) return;
-  if (kernel.handEdits.ownsCrash()) void kernel.handEdits.crashed();
-  else void runAutoRepair(api, kernel, check.errors.join("\n"), 1, puterSdk);
+  const error = check.errors.join("\n");
+  if (!error) return;
+  const isServerThere =
+    activePreviewUrl !== null ||
+    controller.getSnapshot().activeProcesses.some(({ command, running }) => running && isDevServerCommand(command));
+  if (!busyChat && !kernel.handEdits.ownsCrash()) void runAutoRepair(api, kernel, error, 1, puterSdk);
+  else if (!isServerThere && !wasByHand) kernel.setState({ autoRepair: { ...autoRepair, manualError: error } });
+  else if (!busyChat) void kernel.handEdits.crashed();
 }
 
 function cannotSendYet(
