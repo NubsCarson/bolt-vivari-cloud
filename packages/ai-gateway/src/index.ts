@@ -33,11 +33,8 @@ export {
 } from "./models.ts";
 export {
   MAX_CONTEXT_FILES_COUNT,
-  MAX_CONTEXT_FILES_TOTAL_CHARS,
-  MAX_CONTEXT_FILE_CHARS,
   MAX_HISTORY_CHARS,
   MAX_LOCKED_FILES_COUNT,
-  MAX_REPAIR_FILES_CHARS,
   MAX_SYSTEM_HINTS_CHARS,
   boundAgentMessageHistory,
   buildChatSystemPrompt,

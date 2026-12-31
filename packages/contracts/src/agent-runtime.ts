@@ -21,6 +21,14 @@ export interface ImageAttachment {
   readonly dataUrl: string;
 }
 
+export const MAX_PROMPT_CHARS = 32_000;
+
+export const MAX_ENHANCE_PROMPT_CHARS = 8_000;
+
+export function describeTooLongText(length: number, limit: number): string {
+  return `Your text has ${length.toLocaleString("en-US")} characters. The limit is ${limit.toLocaleString("en-US")}.`;
+}
+
 export type ModelLane = "fast" | "frontier_code" | "reasoning";
 
 export type ChatIntent = "build" | "discuss";
@@ -96,6 +104,7 @@ export type AgentStreamEvent =
   | ({ readonly type: "usage" } & AgentUsageMetrics)
   | { readonly type: "status"; readonly message: string }
   | { readonly type: "error"; readonly code: string; readonly message: string; readonly retryable: boolean }
+  | { readonly type: "unfinished_file"; readonly path: string; readonly content: string }
   | { readonly type: "done"; readonly finishReason: "stop" | "length" | "tool" | "aborted" };
 
 export type WorkspaceSseEvent =
@@ -119,7 +128,12 @@ export type WorkspaceSseEvent =
   | { readonly type: "credits_updated"; readonly creditsCharged: number; readonly summary: CreditSummary }
   | { readonly type: "snapshot_saved"; readonly snapshot: WorkspaceSnapshotSummary }
   | { readonly type: "error"; readonly code: string; readonly message: string; readonly retryable: boolean }
-  | { readonly type: "done"; readonly finishReason: "stop" | "length" | "tool" | "aborted" };
+  | {
+      readonly type: "done";
+      readonly finishReason: "stop" | "length" | "tool" | "aborted";
+      readonly unfinishedFile?: string;
+      readonly messageId?: string;
+    };
 
 export interface ExtractContextProfileInput {
   readonly userId: string;

@@ -1,9 +1,8 @@
-import { FREE_OPENROUTER_MODEL, type ImageAttachment } from "@repo/contracts";
+import { FREE_OPENROUTER_MODEL, MAX_PROJECT_FILES_CHARS, type ImageAttachment } from "@repo/contracts";
 import { describe, expect, test } from "vitest";
 import {
   EnhancePromptError,
   MAX_HISTORY_CHARS,
-  MAX_REPAIR_FILES_CHARS,
   PlatformGatewayAdapter,
   QuoteValidationError,
   boundAgentMessageHistory,
@@ -547,6 +546,7 @@ describe("Upper-bound quoting, wire max_price, dispatch barriers, and prompt cap
     });
   });
 
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   test("protocol prompt-size caps bound history chars, strip historical images, and cap repair files", () => {
     const bounded = boundAgentMessageHistory([
       { role: "user", content: "A".repeat(30_000), attachments: [TINY_PNG] },
@@ -571,7 +571,7 @@ describe("Upper-bound quoting, wire max_price, dispatch barriers, and prompt cap
     expect(strippedEarlier[2]?.content).toBe("Current turn");
 
     const hugeFiles: Record<string, string> = {};
-    for (let i = 0; i < 12; i += 1) {
+    for (let i = 0; i < 24; i += 1) {
       hugeFiles[`src/File${String(i)}.tsx`] = "x".repeat(8000);
     }
     const repairPrompt = buildRepairSystemPrompt({
@@ -582,7 +582,29 @@ describe("Upper-bound quoting, wire max_price, dispatch barriers, and prompt cap
     });
     const marker = "Relevant workspace files:\n\n";
     const filesPart = repairPrompt.slice(repairPrompt.indexOf(marker) + marker.length);
-    expect(filesPart.length).toBeLessThanOrEqual(MAX_REPAIR_FILES_CHARS + 32);
+    expect(filesPart.length).toBeLessThanOrEqual(MAX_PROJECT_FILES_CHARS);
+    expect(filesPart.match(/x{8000}/g)).toHaveLength(11);
+    expect(filesPart.match(/--- FILE: /g)).toHaveLength(11);
+    expect(repairPrompt).toContain("Never write or replace a file you cannot see.");
+
+    const longApp = `export const App = () => null;${"/".repeat(20_000)}\n// end of App`;
+    const repairWithSecrets = buildRepairSystemPrompt({
+      workspaceId: "ws-cap",
+      attempt: 1,
+      errorTrace: "src/zebra/Broken.tsx:3 SyntaxError",
+      relevantFiles: {
+        ".env.local": "VITE_KEY=my-private-value",
+        "package-lock.json": '{"lockfileVersion":3}',
+        "src/App.tsx": longApp,
+        "src/zebra/Broken.tsx": "export const Broken = () => <",
+      },
+    });
+    expect(repairWithSecrets).toContain(longApp);
+    expect(repairWithSecrets).not.toContain("my-private-value");
+    expect(repairWithSecrets).not.toContain("lockfileVersion");
+    expect(repairWithSecrets.indexOf("--- FILE: src/zebra/Broken.tsx ---")).toBeLessThan(
+      repairWithSecrets.indexOf("--- FILE: src/App.tsx ---"),
+    );
   });
 
   test("quoteExactWirePayload preserves exact duplicate-image multiplicity matching dispatched OpenRouter image_url parts", async () => {
