@@ -403,6 +403,38 @@ describe("typing while an answer takes long", () => {
       await closePages();
     }
   });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("could not be saved before a repair: it does not win over the repaired file, and is not lost when the repair fails", async () => {
+    for (const way of ["repaired", "failed"]) {
+      const page = await openPage({ projects: [SHOP], open: "ws-1" });
+      const project = page.service.projects.get("ws-1");
+      if (!project) throw new Error("The project is there");
+      page.service.reply = (request) =>
+        isSave(request) ? Promise.resolve(Response.json({ error: "Vibecel is busy." }, { status: 503 })) : null;
+      await type(page, "src/App.tsx", "typed and broken");
+      await run(() => page.store.triggerRepair("Something broke", 1));
+      expect(sent(page, "/repair")).toHaveLength(1);
+      if (way === "repaired") {
+        const arrival = Promise.withResolvers<null>();
+        page.service.reply = (request) => (request.body.includes("typed and broken") ? arrival.promise : null);
+        const before = saves(page).length;
+        await wait(SAVE_RETRY_MS);
+        expect(saves(page)).toHaveLength(before + 1);
+        project.files = { ...project.files, "src/App.tsx": "repaired" };
+        await page.answer(byAi("src/App.tsx", "repaired"), SAVED, DONE);
+        await run(() => arrival.resolve(null));
+      } else {
+        await page.answer(byAi("src/App.tsx", "half"));
+        page.service.reply = null;
+        await page.answer({ type: "error", code: "X", message: "The AI stopped.", retryable: true }, DONE);
+      }
+      await wait(SAVE_RETRY_MS);
+      const winner = way === "repaired" ? "repaired" : "typed and broken";
+      expect([way, shown(page)["src/App.tsx"], saved(page)["src/App.tsx"]]).toEqual([way, winner, winner]);
+      await closePages();
+    }
+  });
 });
 
 describe("typing while the open project loads again", () => {

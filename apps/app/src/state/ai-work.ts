@@ -68,7 +68,7 @@ function takeOver(
   const paths = pathsOf(changes);
   if (paths.length === 0) return;
   for (const path of paths) {
-    if (work.typed.has(path)) work.replaced.add(path);
+    if (work.typed.has(path) || kernel.saves.isUnsaved(work.projectId, path)) work.replaced.add(path);
     if (work.typed.has(path) || !work.before.has(path)) work.before.set(path, before[path]);
   }
   kernel.saves.forget(work.projectId, paths);
