@@ -16,7 +16,7 @@ import { confirmTestPlan } from "./fixtures/settled-plan.ts";
 
 type SseEvent<Type extends WorkspaceSseEvent["type"]> = Extract<WorkspaceSseEvent, { readonly type: Type }>;
 
-const NOT_KEPT = "This version is no longer kept. Your plan keeps the last 5 versions.";
+const NOT_KEPT = "This version is no longer kept. Your plan keeps 5 versions: the newest two, then the ones you named.";
 const NOT_IN_COPY =
   "This copy does not hold the app as it was at this answer. Open the project it was copied from.";
 

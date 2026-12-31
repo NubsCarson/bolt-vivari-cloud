@@ -99,6 +99,8 @@ export const TIER_DEFINITIONS: Readonly<Record<SubscriptionTier, TierDefinition>
   },
 };
 
+export const KEPT_VERSIONS_BY_TIER: Readonly<Record<SubscriptionTier, number>> = { free: 5, pro: 25, scale: 50 };
+
 export const TOP_UP_PACKS: readonly TopUpPack[] = [
   {
     id: "pack_1000",

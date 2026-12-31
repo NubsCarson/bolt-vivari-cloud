@@ -207,9 +207,9 @@ describe("what the page says about the app and the AI", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
-  it("counts named versions as kept longest, as the service does", async () => {
-    const answers = ["my name", "v3"].map((version) => message(`m-${version}`, "assistant", version, version));
-    const versions = ["v7", "v6", "v5", "v4", "v3", "Rewind", "my name"];
+  it("counts the newest two versions and then the named ones as kept longest, as the service does", async () => {
+    const answers = ["a", "d", "v6", "v7"].map((version) => message(`m-${version}`, "assistant", version, version));
+    const versions = ["v7", "v6", "d", "c", "b", "a", "Rewind"];
     const page = await openPage({
       projects: [{ ...SHOP, messages: answers, versions }],
       tier: "free",
@@ -218,7 +218,7 @@ describe("what the page says about the app and the AI", () => {
     const hasRewind = [...page.container.querySelectorAll("#studio-chat article")].map((answer) =>
       answer.textContent?.includes("Rewind here"),
     );
-    expect(hasRewind).toEqual([true, false]);
+    expect(hasRewind).toEqual([false, true, true, true]);
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
