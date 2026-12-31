@@ -176,6 +176,39 @@ describe("starting the app", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("begins again after a rewind or a restore while a newer version still starts, but not when the same project opens again", async () => {
+    const older = { ...APP_FILES, "src/App.tsx": "older" };
+    const version = { id: "v1", workspaceId: "ws-1", version: 1, label: "v1", fileCount: 3, createdAt: 1, isLatest: true };
+    const goBack = [
+      (page: OpenPage) => page.store.rewindWorkspace({ snapshotId: "v1" }),
+      (page: OpenPage) => page.store.restoreSnapshot("v1"),
+    ];
+    for (const go of goBack) {
+      const page = await openPage({ projects: [SHOP], open: "ws-1" });
+      await finish(page, "npm install");
+      await openProject(page.store, "ws-1");
+      expect(started(page)).toEqual(["npm install", "npm run dev"]);
+
+      page.service.reply = ({ path }) =>
+        /\/(?:rewind|restore)$/.test(path)
+          ? Promise.resolve(Response.json({ workspace: page.store.getSnapshot().activeWorkspace, messages: [], files: older, snapshot: version }))
+          : null;
+      await act(async () => {
+        void go(page);
+        await settle();
+      });
+      expect(page.store.getSnapshot().files).toEqual(older);
+      expect(started(page)).toEqual(["npm install", "npm run dev", "npm install"]);
+      expect(await page.commands[1]?.exit).toBe(143);
+      await finish(page, "npm install");
+      await serverReady(page);
+      expect(started(page)).toHaveLength(4);
+      expect(resolveAppPhase(page.store.getSnapshot())).toBe("running");
+      await closePages();
+    }
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("begins again from the first step with Restart server, and the older start ends", async () => {
     const page = await openPage({ projects: [SHOP], open: "ws-1" });
     await act(async () => {

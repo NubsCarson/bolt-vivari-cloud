@@ -689,13 +689,13 @@ export function createWorkspaceParityActions(
   kernel: StoreKernel,
   onWorkspaceOpened?: (workspaceId: string) => Promise<void>,
 ) {
-  const ensureWorkspacePreviewRunning = async (
+  const startChangedApp = async (
     controller: VivariStudioController,
     workspaceId: string,
     files: Readonly<Record<string, string>>,
   ): Promise<void> => {
     const devCommand = resolveDevServerCommand(files);
-    if (!devCommand || controller.getSnapshot().activePreviewUrl || isAppStarting(kernel)) return;
+    if (!devCommand || controller.getSnapshot().activePreviewUrl) return;
     await runAppStart(kernel, async (signal) => {
       try {
         await controller.runShell("npm install", { cwd: ".", signal });
@@ -709,6 +709,9 @@ export function createWorkspaceParityActions(
         });
       }
     });
+  };
+  const ensureWorkspacePreviewRunning: typeof startChangedApp = async (controller, workspaceId, files) => {
+    if (!isAppStarting(kernel)) await startChangedApp(controller, workspaceId, files);
   };
   const refreshSnapshots = async (): Promise<void> => {
     const state = kernel.getState();
@@ -788,7 +791,7 @@ export function createWorkspaceParityActions(
         },
         announcement: `Restored workspace to ${restored.snapshot.label}.`,
       });
-      await ensureWorkspacePreviewRunning(controller, workspaceId, exported.files);
+      await startChangedApp(controller, workspaceId, exported.files);
     } catch (err) {
       const cur = kernel.getState();
       kernel.setState({
@@ -829,12 +832,7 @@ export function createWorkspaceParityActions(
 
   const ideActions = createStudioIdeFileAndTerminalActions(kernel);
   const crudActions = createWorkspaceCrudActions(api, kernel, openWorkspace);
-  const historyActions = createHistoryActions(
-    api,
-    kernel,
-    openWorkspace,
-    ensureWorkspacePreviewRunning,
-  );
+  const historyActions = createHistoryActions(api, kernel, openWorkspace, startChangedApp);
   const importExportActions = createImportExportActions(
     api,
     kernel,
