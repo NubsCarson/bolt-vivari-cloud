@@ -883,9 +883,10 @@ export function createWorkspaceParityActions(
     workspaceId: string,
     initialTab?: StudioTab,
   ): Promise<void> => {
-    const isOtherProject = kernel.getState().activeWorkspace?.id !== workspaceId;
+    const { activeWorkspace, route } = kernel.getState();
+    if (route.kind !== "studio" || route.workspaceId !== workspaceId) kernel.setState({ urgentAlert: null });
     kernel.transitionToStudio(workspaceId, "STUDIO_BOOTING");
-    if (isOtherProject) await clearOpenProject(kernel);
+    if (activeWorkspace?.id !== workspaceId) await clearOpenProject(kernel);
     kernel.setState({
       autoRepair: DEFAULT_REPAIR,
       snapshotHistory: DEFAULT_SNAPSHOT_HISTORY,

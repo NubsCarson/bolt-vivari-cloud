@@ -738,6 +738,19 @@ describe("Hybrid Free AI & /auth/puter Bridge", () => {
     expect(box()?.value).toBe("a snake game");
     expect(container.textContent).toMatch(/You have no free builds left today\. New ones come (?:today|tomorrow) at \d+:\d\d [AP]M\./);
     expect(mock.createWorkspaceCalls).toHaveLength(0);
+
+    const message = () => store.getSnapshot().urgentAlert;
+    await act(() => store.openWorkspace("ws-1"));
+    expect(message()).toBeNull();
+    await act(() => store.sendPrompt("make it blue", true));
+    expect(message()).toContain("no free builds left");
+    await act(() => store.openWorkspace("ws-1"));
+    expect(message()).toContain("no free builds left");
+    await act(() => store.openWorkspace("ws-2"));
+    expect(message()).toBeNull();
+    await act(() => store.sendPrompt("make it red", true));
+    await act(() => store.startNewProject());
+    expect(message()).toBeNull();
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"

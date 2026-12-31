@@ -568,7 +568,7 @@ function attachWindowStoreHandlers(
     const nextRoute = parseRouteFromLocation();
     const cur = getState();
     if (nextRoute.kind === "home") {
-      setState({ route: nextRoute, viewState: deriveHomeViewState(cur.auth, cur.context) });
+      setState({ route: nextRoute, viewState: deriveHomeViewState(cur.auth, cur.context), urgentAlert: null });
     } else if (nextRoute.kind !== "studio") {
       setState({ route: nextRoute });
     } else if (!cur.auth.authenticated) {
@@ -962,6 +962,7 @@ export function createPlatformStore(
         route: { kind: "home" },
         viewState: deriveHomeViewState(state.auth, state.context),
         inspectorEnabled: false,
+        urgentAlert: null,
         announcement: "Returned to chat home.",
       });
     }, "home-heading");
