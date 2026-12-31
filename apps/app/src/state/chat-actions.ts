@@ -824,7 +824,9 @@ async function runPromptTurn(
       announcement:
         outcome.fileOps.length > 0
           ? `Updated ${outcome.fileOps.length} files and preview is ready.`
-          : "Response completed.",
+          : hasAnswer
+            ? "Response completed."
+            : "No answer came back.",
     });
 
     if (route.kind === "puter" && api.syncWorkspaceMessages) {

@@ -1,5 +1,5 @@
 import { createFieldCipher, createNodeSqliteDbStore } from "@repo/db";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { createApiApp } from "../src/app.ts";
 import { createSessionToken, hashSessionToken, SESSION_COOKIE_LOCAL } from "../src/middleware/index.ts";
 import { confirmTestPlan } from "./fixtures/settled-plan.ts";
@@ -470,6 +470,87 @@ describe("Hybrid Free AI: Free Platform Starter, Puter message sync, and statele
       ).toEqual({ userTurns: 1, globalTurns: 4 });
       expect(await chat()).toEqual({ userTurns: 2, globalTurns: 5 });
     } finally {
+      app.close();
+      db.close();
+    }
+  });
+
+  // spec/billingQuota.md, "Story: Meter credits safely without overspend"
+  test("a free build is given back when the AI never answers or says nothing, and not when the person stops it", async () => {
+    const db = createNodeSqliteDbStore(":memory:");
+    let mode: "silent" | "hangs" | "empty" = "silent";
+    let deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => deadline.signal);
+    const dispatched = vi.fn<() => void>();
+    const failOnAbort = (signal: AbortSignal | null | undefined, fail: (reason: unknown) => void) =>
+      signal?.addEventListener("abort", () => fail(signal.reason));
+    const app = createApiApp({
+      db,
+      env: {
+        ALLOW_DEMO_MODE: "false",
+        MASTER_ENCRYPTION_KEY: "hybrid-free-failure-master-key-32",
+        OPENROUTER_API_KEY: "sk-or-v1-platform-starter-key",
+        STRIPE_SECRET_KEY: "sk_test_fixture",
+      },
+      fetchImpl: (_input, init) => {
+        dispatched();
+        const headers = { "content-type": "text/event-stream" };
+        if (mode === "silent") return new Promise((_resolve, reject) => failOnAbort(init?.signal, reject));
+        if (mode === "hangs") {
+          return Promise.resolve(
+            new Response(new ReadableStream({ start: (body) => failOnAbort(init?.signal, (reason) => body.error(reason)) }), { headers }),
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":900,"completion_tokens":40,"cost":0}}\n\ndata: [DONE]\n\n',
+            { headers },
+          ),
+        );
+      },
+    });
+    const newProject = (name: string) => {
+      const user = app.repos.users.upsertGoogleUser({ googleSub: name, email: `${name}@example.test`, name, avatarUrl: null });
+      const project = app.repos.workspaces.create({ userId: user.id, title: "Dice", mode: "studio" });
+      return { cookie: createAuthedCookie(app, user.id), project, used: () => app.repos.freeInferenceUsage.getStarterUsage(user.id, Date.now()).userTurns };
+    };
+    const ask = async (person: ReturnType<typeof newProject>, route: "chat" | "repair") => {
+      deadline = new AbortController();
+      const calls = dispatched.mock.calls.length;
+      const answer = await authedRequest(app, person.cookie, `/api/workspaces/${person.project.id}/${route}`, {
+        ...(route === "chat" ? { prompt: "Build a dice game" } : { errorTrace: "ReferenceError: x", relevantFiles: {}, attempt: 1 }),
+        freeStarter: true,
+      });
+      await vi.waitFor(() => expect(dispatched.mock.calls.length).toBeGreaterThan(calls));
+      return answer;
+    };
+    try {
+      const builder = newProject("builder");
+      for (const next of ["silent", "hangs", "empty"] as const) {
+        mode = next;
+        const answer = await ask(builder, "chat");
+        if (next !== "empty") deadline.abort(new DOMException("Too slow", "TimeoutError"));
+        const said = await answer.text();
+        expect([next, builder.used()]).toEqual([next, 0]);
+        expect(said).toContain("The AI did not answer. Please try again.");
+      }
+
+      const fixer = newProject("fixer");
+      const giveBack = vi.spyOn(app.repos.freeInferenceUsage, "returnStarterTurn");
+      expect(await (await ask(fixer, "repair")).text()).toContain("The AI did not answer. Please try again.");
+      expect(giveBack).toHaveBeenCalledTimes(1);
+
+      const stopper = newProject("stopper");
+      mode = "hangs";
+      const stopped = await ask(stopper, "chat");
+      await stopped.body?.cancel();
+      deadline.abort(new DOMException("Too slow", "TimeoutError"));
+      mode = "empty";
+      await (await ask(stopper, "chat")).text();
+      expect(stopper.used()).toBe(1);
+      expect(giveBack).toHaveBeenCalledTimes(2);
+    } finally {
+      timeout.mockRestore();
       app.close();
       db.close();
     }

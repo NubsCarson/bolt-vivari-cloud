@@ -1000,6 +1000,7 @@ function mapAgentEventToSse(event: AgentStreamEvent, usesOwnKey: boolean): Works
 
 interface StreamExecutionParams {
   readonly requestSignal: AbortSignal;
+  readonly personSignal: AbortSignal;
   readonly userId: string;
   readonly workspaceId: string;
   readonly holdId: string | null;
@@ -1219,6 +1220,8 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
   let slotReleased = false;
   let emittedChars = 0;
   let receivedUpstreamOutput = false;
+  let answered = false;
+  let personLeft = false;
   let usageMetrics: AgentUsageMetrics | null = null;
 
   function releaseStreamSlotOnce(): void {
@@ -1328,10 +1331,12 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
           if (rawEvent.type === "text_delta") {
             accumulatedText += rawEvent.delta;
             emittedChars += rawEvent.delta.length;
+            answered ||= rawEvent.delta.trim().length > 0;
             if (rawEvent.delta.length > 0) {
               receivedUpstreamOutput = true;
             }
           } else if (rawEvent.type === "file_op") {
+            answered = true;
             emittedChars += rawEvent.path.length + (rawEvent.content?.length ?? 0);
             receivedUpstreamOutput = true;
             if (isDiscussMode) {
@@ -1347,6 +1352,7 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
               ...(typeof rawEvent.content === "string" ? { content: rawEvent.content } : {}),
             });
           } else if (rawEvent.type === "shell_op") {
+            answered = true;
             emittedChars += rawEvent.command.length;
             receivedUpstreamOutput = true;
             if (isDiscussMode) {
@@ -1387,10 +1393,20 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
           }
         }
 
-        if (params.requestSignal.aborted || finishReason === "aborted" || streamErrorOccurred) {
+        const freeBuildUnanswered =
+          params.onUnanswered !== undefined && !answered && !personLeft && !params.personSignal.aborted;
+        if (params.requestSignal.aborted || finishReason === "aborted" || streamErrorOccurred || freeBuildUnanswered) {
           await finalizeHoldOnAbortOrError();
-          if (streamErrorOccurred && !receivedUpstreamOutput) {
+          if (freeBuildUnanswered) {
             params.onUnanswered?.();
+            if (!streamErrorOccurred) {
+              enqueue({
+                type: "error",
+                code: "NO_ANSWER",
+                message: "The AI did not answer. Please try again.",
+                retryable: true,
+              });
+            }
           }
           enqueue({
             type: "done",
@@ -1436,6 +1452,7 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
       }
     },
     async cancel() {
+      personLeft = true;
       try {
         await finalizeHoldOnAbortOrError();
       } finally {
@@ -1875,6 +1892,7 @@ async function executeRepairRequest(
 
     return createMeteredSseResponse({
       requestSignal: effectiveSignal,
+      personSignal: request.signal,
       userId: session.user.id,
       workspaceId: workspace.id,
       holdId,
@@ -2229,6 +2247,7 @@ async function executeChatRequest(
 
     return createMeteredSseResponse({
       requestSignal: effectiveSignal,
+      personSignal: request.signal,
       userId: session.user.id,
       workspaceId: workspace.id,
       holdId: prepared.holdId,

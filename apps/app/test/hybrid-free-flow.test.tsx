@@ -615,6 +615,7 @@ describe("Hybrid Free AI & /auth/puter Bridge", () => {
       await vi.waitFor(() => expect(store.getSnapshot().urgentAlert).toBe(busy));
     });
     expect(store.getSnapshot().urgentAlert).toBe(busy);
+    expect(store.getSnapshot().announcement).toBe("No answer came back.");
     expect(box()).toBe("a water tracker");
 
     mode = "works";
