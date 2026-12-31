@@ -33,7 +33,7 @@ export interface StudioCodeViewProps {
   readonly selectedFilePath: string | null;
   readonly theme: "light" | "dark";
   readonly visible?: boolean;
-  readonly openEditor?: (filePath: string, theme: "light" | "dark") => LineEditor;
+  readonly openEditor?: (filePath: string, theme: "light" | "dark") => EditorBinding;
   readonly onSelectFile: (path: string) => void;
   readonly onChangeContent: (path: string, content: string) => Promise<void> | void;
   readonly onCreateFile?: (path: string, content?: string) => void;
@@ -56,8 +56,6 @@ interface ContentSearchMatch {
   readonly lineNumber: number;
   readonly preview: string;
 }
-
-type LineEditor = EditorBinding & { readonly showLine?: (line: number) => void };
 
 interface UploadReport {
   readonly skipped: readonly string[];
@@ -656,7 +654,7 @@ function CodeMirrorHost({
         if (!node) return;
         editor.show(content, onChange);
         const line = takeWantedLine(filePath);
-        if (line !== null) editor.showLine?.(line);
+        if (line !== null) editor.showLine(line);
       }}
       className="contents"
     >

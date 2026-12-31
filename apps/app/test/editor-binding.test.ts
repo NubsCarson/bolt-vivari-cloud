@@ -5,6 +5,7 @@ import { createEditorBinding } from "../src/vivari/editor-binding.ts";
 // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
 it("keeps the editor open while someone types, ignores older text of a running save, and shows a change by the AI", async () => {
   const shown: string[] = [];
+  const lines: number[] = [];
   const editors: Array<(next: string) => void> = [];
   const binding = createEditorBinding("src/App.tsx", "dark", () =>
     Promise.resolve({
@@ -16,6 +17,7 @@ it("keeps the editor open while someone types, ignores older text of a running s
             if (shown.at(-1) !== content) shown.push(content);
           },
           setTheme: () => undefined,
+          showLine: (line) => void lines.push(line),
           focus: () => undefined,
           dispose: () => undefined,
         };
@@ -35,8 +37,11 @@ it("keeps the editor open while someone types, ignores older text of a running s
   };
 
   binding.show("a", save);
+  binding.showLine(79);
   const detach = binding.attach(document.createElement("div"));
   await vi.waitFor(() => expect(editors).toHaveLength(1));
+  binding.showLine(3);
+  expect(lines).toEqual([79, 3]);
   type("ab");
   type("abc");
   binding.show("ab", save);

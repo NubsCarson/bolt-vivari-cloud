@@ -5,6 +5,7 @@ type SaveText = (next: string) => Promise<void> | void;
 export interface EditorBinding {
   readonly attach: (container: HTMLElement | null) => (() => void) | undefined;
   readonly show: (content: string, save: SaveText) => void;
+  readonly showLine: (line: number) => void;
 }
 
 export function createEditorBinding(
@@ -14,6 +15,7 @@ export function createEditorBinding(
 ): EditorBinding {
   let latest: { readonly content: string; readonly save: SaveText } | null = null;
   let mounted: MountedCodeEditor | null = null;
+  let lineToShow: number | null = null;
   let saving = 0;
   const typed = new Set<string>();
 
@@ -44,6 +46,8 @@ export function createEditorBinding(
             theme,
             onChange: (next) => void save(next),
           });
+          if (lineToShow !== null) mounted.showLine(lineToShow);
+          lineToShow = null;
         })
         .catch(() => undefined);
       return () => {
@@ -55,6 +59,10 @@ export function createEditorBinding(
     show: (content, onSave) => {
       latest = { content, save: onSave };
       if (saving === 0) mounted?.setDocument(filePath, content);
+    },
+    showLine: (line) => {
+      if (mounted) mounted.showLine(line);
+      else lineToShow = line;
     },
   };
 }
