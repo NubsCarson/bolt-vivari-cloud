@@ -253,9 +253,20 @@ export function createProjectSaves(api: PlatformApiClient, kernel: SavesKernel):
     void run(projectId);
   };
 
+  const saveNow = async (projectId: string): Promise<string | null> => {
+    const queue = queues.get(projectId);
+    if (!queue || queue.holds === 0 || isEmptyChange(queue.unsaved)) return run(projectId);
+    try {
+      await api.saveSnapshot(projectId, { ...queue.unsaved, onlyChanges: true, handEdit: true });
+      return null;
+    } catch (error) {
+      return noteFailure(projectId, queue, error);
+    }
+  };
+
   const flush = async (projectId?: string): Promise<string | null> => {
-    if (projectId !== undefined) return run(projectId);
-    const problems = await Promise.all([...queues.keys()].map((id) => run(id)));
+    if (projectId !== undefined) return saveNow(projectId);
+    const problems = await Promise.all([...queues.keys()].map(saveNow));
     return problems.find((problem) => problem !== null) ?? null;
   };
 
@@ -271,6 +282,7 @@ export function createProjectSaves(api: PlatformApiClient, kernel: SavesKernel):
     forget: (projectId, paths) => {
       const queue = queueOf(projectId);
       queue.unsaved = paths ? dropPaths(queue.unsaved, paths) : NO_CHANGES;
+      clearStash(projectId);
     },
     closeProject,
     closeAll: () => [...queues.keys()].forEach(closeProject),

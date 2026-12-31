@@ -145,13 +145,17 @@ describe("code that a person typed", () => {
     await run(() => page.store.sendPrompt("Make the title green", true));
     await run(() => page.store.updateFileContent("src/App.tsx", "typed while it works"));
     await run(() => page.store.updateFileContent("src/styles.css", "h1 { color: pink; }"));
+    await run(() => window.dispatchEvent(new Event("pagehide")));
+    expect(saves(page)).toHaveLength(1);
     await page.answer({ type: "file_op", op: "write", path: "src/App.tsx", content: "by the AI" });
-    expect(saves(page)).toHaveLength(0);
+    expect(sessionStorage.getItem("vibecel_unsaved_ws-1")).toBeNull();
+    await run(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true })));
+    expect(saves(page).at(-1)?.files).toEqual({ "src/styles.css": "h1 { color: pink; }" });
     await page.answer(
       { type: "snapshot_saved", snapshot: { id: "v2", workspaceId: "ws-1", version: 2, label: "v2", fileCount: 3, createdAt: 2, isLatest: true } },
       { type: "done", finishReason: "stop", messageId: "m-2" },
     );
-    expect(saves(page).map(({ files }) => files)).toEqual([{ "src/styles.css": "h1 { color: pink; }" }]);
+    expect(saves(page).at(-1)?.files).toEqual({ "src/styles.css": "h1 { color: pink; }" });
     expect(page.store.getSnapshot().files["src/App.tsx"]).toBe("by the AI");
   });
 });

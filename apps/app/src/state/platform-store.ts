@@ -528,8 +528,7 @@ function attachWindowStoreHandlers(
   };
   const saveNow = async () => {
     const problem = await saves.flush(getState().activeWorkspace?.id);
-    if (problem) setState({ urgentAlert: problem });
-    else setState({ announcement: getState().busyChat ? "Your changes are saved when the AI is done." : "Saved." });
+    setState(problem ? { urgentAlert: problem } : { announcement: "Saved." });
   };
   const onOnline = () => {
     saves.retry();

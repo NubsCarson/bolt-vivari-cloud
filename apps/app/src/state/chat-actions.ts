@@ -532,14 +532,15 @@ async function runAutoRepair(
 
   const work = beginProjectWork(kernel);
   let stopHolding: (() => void) | null = null;
+  let filesBefore = current.files;
+  let written = NO_CHANGES;
   try {
     const controller = await kernel.ensureStudioController();
     controller.setRepairAttempt(attempt);
     await kernel.saves.flush(workspace.id);
     stopHolding = kernel.saves.hold(workspace.id);
-    const { files: filesBefore } = await controller.exportSnapshot();
+    filesBefore = (await controller.exportSnapshot()).files;
     const relevantFiles = withoutEnvValues(filesBefore);
-    let written = NO_CHANGES;
     let savedByService = false;
     let finished = false;
     let diagnosis = "";
@@ -632,6 +633,7 @@ async function runAutoRepair(
     }
   } catch (err) {
     if (work.signal.aborted) return;
+    await undoFiles(kernel, filesBefore, written);
     kernel.setState({
       viewState: "STUDIO_ERROR_MANUAL",
       autoRepair: {
