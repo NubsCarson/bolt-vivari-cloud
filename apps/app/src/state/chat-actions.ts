@@ -346,10 +346,11 @@ function handleTurnError(
 
 async function* untilStopped<T>(events: AsyncIterable<T>, signal: AbortSignal): AsyncGenerator<T> {
   const source = events[Symbol.asyncIterator]();
-  const stopped = Promise.withResolvers<IteratorResult<T, undefined>>();
-  signal.addEventListener("abort", () => stopped.resolve({ done: true, value: undefined }), { once: true });
+  const stopped = new Promise<IteratorResult<T, undefined>>((resolve) => {
+    signal.addEventListener("abort", () => resolve({ done: true, value: undefined }), { once: true });
+  });
   for (;;) {
-    const next = await Promise.race([source.next(), stopped.promise]);
+    const next = await Promise.race([source.next(), stopped]);
     if (next.done || signal.aborted) return;
     yield next.value;
   }
