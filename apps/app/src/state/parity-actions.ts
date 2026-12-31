@@ -5,7 +5,13 @@ import { buildLocalFileTree, type VivariStudioController } from "../vivari/bridg
 import { runWatched } from "./ai-work.ts";
 import { createOpenProjectActions } from "./open-project.ts";
 import { applyChanges, isEmptyChange, showNewestVersion, type FileChanges } from "./project-saves.ts";
-import { beginProjectWork, clearOpenProject, resolveDevServerCommand } from "./project-work.ts";
+import {
+  beginProjectWork,
+  clearOpenProject,
+  isAppStarting,
+  resolveDevServerCommand,
+  runAppStart,
+} from "./project-work.ts";
 import {
   isRealFreeTierAccount,
   resolveActiveFreeWorkspaceMode,
@@ -644,8 +650,10 @@ function createImportExportActions(
       const controller = await kernel.ensureStudioController();
       const devCommand = resolveDevServerCommand(state.files);
       kernel.setState({ announcement: "Restarting dev server..." });
-      if (devCommand) await controller.runShell("npm install", { cwd: "." });
-      await controller.restartDevServer(devCommand ?? undefined);
+      await runAppStart(kernel, async (signal) => {
+        if (devCommand) await controller.runShell("npm install", { cwd: ".", signal });
+        if (!signal.aborted) await controller.restartDevServer(devCommand ?? undefined, { signal });
+      });
       controller.reloadVisiblePreview(kernel.getState().previewState?.port);
       const { autoRepair } = kernel.getState();
       if (autoRepair.manualError && (await controller.checkPreview()).passed) {
@@ -674,53 +682,26 @@ export function createWorkspaceParityActions(
   kernel: StoreKernel,
   onWorkspaceOpened?: (workspaceId: string) => Promise<void>,
 ) {
-  let previewBootAbort: AbortController | null = null;
-  let bootingWorkspaceId: string | null = null;
-
   const ensureWorkspacePreviewRunning = async (
     controller: VivariStudioController,
     workspaceId: string,
     files: Readonly<Record<string, string>>,
   ): Promise<void> => {
     const devCommand = resolveDevServerCommand(files);
-    if (!devCommand || controller.getSnapshot().activePreviewUrl) {
-      return;
-    }
-    if (bootingWorkspaceId === workspaceId && previewBootAbort && !previewBootAbort.signal.aborted) {
-      return;
-    }
-    previewBootAbort?.abort();
-    const abort = new AbortController();
-    previewBootAbort = abort;
-    bootingWorkspaceId = workspaceId;
-
-    try {
-      await controller.runShell("npm install", {
-        cwd: ".",
-        signal: abort.signal,
-      });
-      if (abort.signal.aborted || kernel.getState().activeWorkspace?.id !== workspaceId) {
-        return;
-      }
-      if (controller.getSnapshot().activePreviewUrl) {
-        return;
-      }
-      await controller.runShell(devCommand, {
-        cwd: ".",
-        background: true,
-        signal: abort.signal,
-      });
-    } catch {
-      if (!abort.signal.aborted && kernel.getState().activeWorkspace?.id === workspaceId) {
+    if (!devCommand || controller.getSnapshot().activePreviewUrl || isAppStarting(kernel)) return;
+    await runAppStart(kernel, async (signal) => {
+      try {
+        await controller.runShell("npm install", { cwd: ".", signal });
+        if (signal.aborted || kernel.getState().activeWorkspace?.id !== workspaceId) return;
+        if (controller.getSnapshot().activePreviewUrl) return;
+        await controller.runShell(devCommand, { cwd: ".", waitForServerReady: true, signal });
+      } catch {
+        if (signal.aborted) return;
         kernel.setState({
           announcement: "Mounted workspace files; run npm run dev in Console if preview did not start.",
         });
       }
-    } finally {
-      if (bootingWorkspaceId === workspaceId) {
-        bootingWorkspaceId = null;
-      }
-    }
+    });
   };
   const refreshSnapshots = async (): Promise<void> => {
     const state = kernel.getState();

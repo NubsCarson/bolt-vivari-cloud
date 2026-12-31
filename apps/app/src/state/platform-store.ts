@@ -205,6 +205,7 @@ function createInitialSnapshot(): PlatformSnapshot {
     selectedElement: null,
     unsentPrompt: null,
     runtimeStatus: "idle",
+    startingApp: false,
     snapshotHistory: DEFAULT_SNAPSHOT_HISTORY,
     autoRepair: DEFAULT_REPAIR,
     billing: null,

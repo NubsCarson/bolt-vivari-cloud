@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { type AppPhase, resolveAppPhase } from "../src/components/app-phase.ts";
 import { APP_FILES, closePages, message, type OpenPage, openPage, openProject, settle } from "./open-page.tsx";
 
 const SHOP = { id: "ws-1", title: "Shop", files: APP_FILES };
@@ -33,6 +34,107 @@ const send = (page: OpenPage, text: string) =>
     box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     await settle();
   });
+
+const watchPhases = (page: OpenPage): readonly AppPhase[] => {
+  const seen: AppPhase[] = [];
+  const look = () => {
+    const phase = resolveAppPhase(page.store.getSnapshot());
+    if (seen.at(-1) !== phase) seen.push(phase);
+  };
+  page.store.subscribe(() => void Promise.resolve().then(look));
+  return seen;
+};
+const started = (page: OpenPage) => page.commands.map(({ command }) => command);
+const serverReady = (page: OpenPage) =>
+  act(async () => {
+    page.serverReady();
+    await settle();
+  });
+const GREEN = { type: "file_op", op: "write", path: "src/App.tsx", content: "green" } as const;
+const DONE = { type: "done", finishReason: "stop", messageId: "m-2" } as const;
+
+describe("starting the app", () => {
+  afterEach(closePages);
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("never says that nothing runs between the first step and the running app", async () => {
+    const page = await openPage({ projects: [SHOP] });
+    const phases = watchPhases(page);
+    await openProject(page.store, "ws-1");
+    await finish(page, "npm install");
+    await serverReady(page);
+    expect(phases).toEqual(["starting", "running"]);
+
+    await finish(page, "npm run dev", 143);
+    await act(async () => {
+      page.closePort();
+      await settle();
+    });
+    expect(phases.at(-1)).toBe("stopped");
+    await press(page, "Start preview");
+    await finish(page, "npm install");
+    await serverReady(page);
+    expect(phases.slice(2)).toEqual(["stopped", "starting", "running"]);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("never says so either while a new answer is saved before its app starts", async () => {
+    const page = await openPage({ projects: [{ ...SHOP, files: { "README.md": "empty" } }], open: "ws-1" });
+    const phases = watchPhases(page);
+    await send(page, "A shop");
+    await page.answer({ type: "file_op", op: "write", path: "package.json", content: APP_FILES["package.json"] ?? "" }, DONE);
+    expect(phases.slice(phases.indexOf("building"))).toEqual(["building", "starting"]);
+    await finish(page, "npm install", 1);
+    expect(page.store.getSnapshot().startingApp).toBe(false);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("happens once when a message is sent while the project still starts, also when the AI starts it too", async () => {
+    const page = await openPage({ projects: [SHOP], open: "ws-1" });
+    await send(page, "Make the title green");
+    await page.answer(GREEN, { type: "shell_op", command: "npm run dev" });
+    expect(started(page)).toEqual(["npm install"]);
+    await finish(page, "npm install");
+    await serverReady(page);
+    await page.answer(DONE);
+    expect(page.store.getSnapshot().messages.at(-1)?.id).toBe("m-2");
+    expect(started(page)).toEqual(["npm install", "npm run dev"]);
+    expect(page.store.getSnapshot().previews).toHaveLength(1);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("is tried again after an answer when the first start failed, and does not hold up Stop or another project", async () => {
+    const page = await openPage({ projects: [SHOP, { ...SHOP, id: "ws-2" }], open: "ws-1" });
+    await send(page, "Make the title green");
+    await page.answer(GREEN, { type: "shell_op", command: "npm run dev" });
+    await press(page, "Stop generation");
+    expect(page.store.getSnapshot().files).toEqual(APP_FILES);
+    await send(page, "Make the title green");
+    await page.answer(GREEN, DONE);
+    expect(started(page)).toEqual(["npm install"]);
+    await finish(page, "npm install", 1);
+    await finish(page, "npm run dev", 127);
+    expect(started(page)).toEqual(["npm install", "npm run dev", "npm install"]);
+
+    await openProject(page.store, "ws-2");
+    expect(started(page)).toEqual(["npm install", "npm run dev", "npm install", "npm install"]);
+    await finish(page, "npm install");
+    expect(started(page).at(-1)).toBe("npm run dev");
+    expect(page.store.getSnapshot().startingApp).toBe(true);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("begins again from the first step with Restart server, and the older start ends", async () => {
+    const page = await openPage({ projects: [SHOP], open: "ws-1" });
+    await act(async () => {
+      void page.store.restartDevServer();
+      await settle();
+    });
+    expect(started(page)).toEqual(["npm install", "npm install"]);
+    await finish(page, "npm install");
+    expect(started(page)).toEqual(["npm install", "npm install", "npm run dev"]);
+  });
+});
 
 describe("what the page says about the app and the AI", () => {
   afterEach(async () => {

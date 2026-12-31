@@ -197,7 +197,7 @@ describe("Saved workspace preview auto-boot", () => {
 
     expect(shellCalls).toEqual([
       { command: "npm install", cwd: "." },
-      { command: "npm run dev", cwd: ".", background: true },
+      { command: "npm run dev", cwd: "." },
     ]);
     expect(store.getSnapshot().activePreviewUrl).toBe("https://preview.vibecel.dev/preview/5173/");
     expect(store.getSnapshot().files["package.json"]).toContain("saved-invoice-tracker");
@@ -259,7 +259,7 @@ describe("Saved workspace preview auto-boot", () => {
     await store.openWorkspace(workspace.id);
     expect(shellCalls).toEqual([
       { command: "npm install", cwd: "." },
-      { command: "npm start", cwd: ".", background: true },
+      { command: "npm start", cwd: "." },
     ]);
 
     const coldRestore = createColdPreviewTestController();
@@ -295,7 +295,7 @@ describe("Saved workspace preview auto-boot", () => {
     await restoreStore.restoreSnapshot("snap-v2");
     expect(coldRestore.shellCalls).toEqual([
       { command: "npm install", cwd: "." },
-      { command: "npm start", cwd: ".", background: true },
+      { command: "npm start", cwd: "." },
     ]);
     expect(restoreStore.getSnapshot().activePreviewUrl).toBe(
       "https://preview.vibecel.dev/preview/5173/",

@@ -32,7 +32,7 @@ export function resolveAppPhase(snapshot: PlatformSnapshot): AppPhase {
   if (runtimeStatus === "error" || previewState?.crashed) return "broken";
   if (isWorkspaceOpening(snapshot) || viewState === "STUDIO_BOOTING" || runtimeStatus !== "ready") return "starting";
   if (snapshot.activePreviewUrl) return autoRepair.manualError ? "broken" : "running";
-  if (isStartRunning(snapshot.terminal)) return "starting";
+  if (snapshot.startingApp || isStartRunning(snapshot.terminal)) return "starting";
   if (autoRepair.manualError) return "broken";
   return Object.keys(snapshot.files).length > 0 ? "stopped" : "empty";
 }

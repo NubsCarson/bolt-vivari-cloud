@@ -340,6 +340,7 @@ export interface PlatformSnapshot {
   readonly inspectorEnabled: boolean;
   readonly selectedElement: VivariSelectedElement | null;
   readonly runtimeStatus: "idle" | "booting" | "ready" | "error";
+  readonly startingApp: boolean;
   readonly snapshotHistory: SnapshotHistoryState;
   readonly autoRepair: AutoRepairState;
   readonly billing: BillingSummaryResponse | null;

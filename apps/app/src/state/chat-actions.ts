@@ -49,7 +49,14 @@ import {
 } from "./ai-work.ts";
 import { clearPendingPrompt, forgetRunningPrompt, keepRunningPrompt, savePendingPrompt } from "./pending-prompt.ts";
 import { showNewestVersion, withoutEnvValues } from "./project-saves.ts";
-import { beginProjectWork, clearOpenProject, startAppPreview } from "./project-work.ts";
+import {
+  beginProjectWork,
+  clearOpenProject,
+  needsStart,
+  showStarting,
+  startAppPreview,
+  waitForRunningStart,
+} from "./project-work.ts";
 import { formatRecentTerminalTail } from "./studio-errors.ts";
 import {
   DEFAULT_REPAIR,
@@ -395,9 +402,12 @@ async function applyTurnFile(kernel: StoreKernel, turn: RunningTurn, op: ChatFil
 
 async function runTurnCommand(kernel: StoreKernel, turn: RunningTurn, shell: ChatShellAction): Promise<void> {
   turn.shellOps.push(shell);
+  const startsApp = isDevServerCommand(shell.command);
+  if (startsApp) await waitForRunningStart(kernel, turn.signal);
+  if (turn.signal.aborted) return;
   const result = await runForAi(kernel, turn.work, shell.command, {
     cwd: shell.cwd,
-    waitForServerReady: isDevServerCommand(shell.command),
+    waitForServerReady: startsApp,
   });
   if (turn.signal.aborted) return;
   if (INSTALL_CMD.test(shell.command)) turn.install = result;
@@ -573,7 +583,7 @@ async function runAutoRepair(
     if (!finished) await undoAiWork(kernel, work);
     else await saveAiWork(kernel, work, savedByService);
     stopHolding();
-    await startAppPreview(controller, kernel.getState().files, { signal });
+    await startAppPreview(kernel, controller, { signal });
     const check = await controller.checkPreview();
     if (signal.aborted) return;
     if (check.passed) {
@@ -640,7 +650,7 @@ async function startAndCheckApp(
     });
     return;
   }
-  await startAppPreview(controller, kernel.getState().files, { installed: install?.exitCode === 0, signal });
+  await startAppPreview(kernel, controller, { installed: install?.exitCode === 0, signal });
   if (signal.aborted || kernel.getState().route.kind !== "studio") return;
   const check = await controller.checkPreview();
   if (signal.aborted || check.passed || check.errors.length === 0) return;
@@ -902,6 +912,7 @@ async function runPromptTurn(
   let turn: RunningTurn | null = null;
   let request: TurnRequest | null = null;
   let stopHolding: (() => void) | null = null;
+  let stopShowingStart: (() => void) | null = null;
   let isAsked = false;
   let isAnswered = false;
   try {
@@ -1014,6 +1025,7 @@ async function runPromptTurn(
     const answer = takeAnswer(running);
     isAnswered = answer !== null;
     const studioNow = kernel.getState().route.kind === "studio";
+    if (answer && running.fileOps.length > 0 && needsStart(kernel)) stopShowingStart = showStarting(kernel);
     kernel.setState({
       busyChat: false,
       streamingDraft: null,
@@ -1054,6 +1066,7 @@ async function runPromptTurn(
     if (turn) await undoAiWork(kernel, turn.work);
     handleTurnError(err, kernel, prompt, forceStudio, safeAttachments, turn?.workspaceId);
   } finally {
+    stopShowingStart?.();
     stopHolding?.();
     if (turn && request) await endTurn(api, kernel, turn, request);
   }

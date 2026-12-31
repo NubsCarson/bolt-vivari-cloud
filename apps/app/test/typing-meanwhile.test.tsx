@@ -181,6 +181,7 @@ describe("typing in a file that the AI writes", () => {
   it("is kept in a repair too, also when it is typed while the repaired app is checked", async () => {
     const page = await openPage({ projects: [SHOP], open: "ws-1" });
     await finish(page, "npm install", 1);
+    await finish(page, "npm run dev", 1);
     await run(() => page.store.triggerRepair("Something broke", 1));
     await type(page, "src/App.tsx", "typed");
     await page.answer(byAi("src/App.tsx", "repaired"), DONE);

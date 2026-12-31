@@ -67,6 +67,7 @@ export interface OpenPage {
   readonly sandbox: TestFolder;
   readonly commands: readonly RunningCommand[];
   readonly serverReady: () => void;
+  readonly closePort: () => void;
   readonly answer: (...events: readonly WorkspaceSseEvent[]) => Promise<void>;
 }
 
@@ -136,6 +137,7 @@ function createSandbox() {
   const state: TestFolder = { files, mounting: Promise.resolve(), refusedCommand: null };
   const commands: RunningCommand[] = [];
   let onReady: ((port: number, url: string) => void) | null = null;
+  let onClose: ((port: number) => void) | null = null;
   const mount = (tree: Parameters<Sandbox["mount"]>[0], prefix: string): void => {
     for (const [name, entry] of Object.entries(tree)) {
       if ("directory" in entry) mount(entry.directory, `${prefix}${name}/`);
@@ -177,11 +179,14 @@ function createSandbox() {
       onReady = listener;
       return () => undefined;
     },
-    onPortClose: () => () => undefined,
+    onPortClose: (listener) => {
+      onClose = listener;
+      return () => undefined;
+    },
     onFsChange: () => () => undefined,
     teardown: () => undefined,
   };
-  return { sandbox, state, commands, serverReady: () => onReady?.(5173, "about:blank") };
+  return { sandbox, state, commands, serverReady: () => onReady?.(5173, "about:blank"), closePort: () => onClose?.(5173) };
 }
 
 export async function openPage(options: {
@@ -202,7 +207,7 @@ export async function openPage(options: {
   );
   const requests: SentRequest[] = [];
   const service: TestService = { projects, reply: options.reply ?? null };
-  const { sandbox, state, commands, serverReady } = createSandbox();
+  const { sandbox, state, commands, serverReady, closePort } = createSandbox();
   let chat: ReadableStreamDefaultController<Uint8Array> | null = null;
 
   const respond = (path: string, body: string, init: RequestInit | undefined): Response => {
@@ -303,6 +308,7 @@ export async function openPage(options: {
     sandbox: state,
     commands,
     serverReady,
+    closePort,
     answer: (...events) =>
       act(async () => {
         for (const event of events) {

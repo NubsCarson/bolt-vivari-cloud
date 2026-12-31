@@ -108,6 +108,7 @@ describe("what the page says about an answer and when none can come", () => {
   it("takes back a repair that broke off, and says why", async () => {
     const page = await openPage({ projects: [SHOP], open: "ws-1" });
     await run(() => page.commands.at(-1)?.finish(1));
+    await run(() => page.commands.at(-1)?.finish(1));
     await run(() => page.store.triggerRepair("Something broke", 1));
     await page.answer(HALF, BROKEN, { type: "done", finishReason: "stop" });
     await run(() => page.commands.at(-1)?.finish(1));
@@ -120,6 +121,7 @@ describe("what the page says about an answer and when none can come", () => {
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("keeps an answer that was saved when the app cannot be started after it", async () => {
     const page = await openPage({ projects: [SHOP], open: "ws-1" });
+    await run(() => page.commands.at(-1)?.finish(1));
     await run(() => page.commands.at(-1)?.finish(1));
     page.sandbox.refusedCommand = "npm install";
     await run(() => page.store.sendPrompt("Make the title green", true));
