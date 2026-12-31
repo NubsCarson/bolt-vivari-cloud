@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Eye, EyeOff, Plus, Trash2 } from "lucide-react";
-import { Button, Input, NativeDialog } from "@repo/ui";
+import { Alert, Button, Input, NativeDialog } from "@repo/ui";
 import type { PlatformSnapshot, PlatformStore } from "../state/platform-store.ts";
 
 export interface EnvVarsDialogProps {
@@ -24,6 +24,7 @@ export function EnvVarsDialog({ snapshot, store }: EnvVarsDialogProps) {
   const [newKey, setNewKey] = useState("");
   const [newValue, setNewValue] = useState("");
   const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   const rows = draftRows ?? toRows(snapshot.envVars);
 
@@ -60,10 +61,11 @@ export function EnvVarsDialog({ snapshot, store }: EnvVarsDialogProps) {
       setNewKey("");
       setNewValue("");
     }
-    await store.saveEnvVars(record);
-    setDraftRows(null);
+    const saved = await store.saveEnvVars(record);
     setSaving(false);
-    store.openModal(null);
+    setFailed(!saved);
+    setDraftRows(saved ? null : toRows(record));
+    if (saved) store.openModal(null);
   };
 
   return (
@@ -71,6 +73,7 @@ export function EnvVarsDialog({ snapshot, store }: EnvVarsDialogProps) {
       open={open}
       onOpenChange={(next) => {
         if (!next) {
+          setFailed(false);
           setDraftRows(null);
           setRevealedKeys({});
         }
@@ -84,6 +87,7 @@ export function EnvVarsDialog({ snapshot, store }: EnvVarsDialogProps) {
         <p className="text-xs text-muted-foreground">
           These values stay in this browser. After you reload the page, enter them again.
         </p>
+        {failed && snapshot.urgentAlert && <Alert variant="destructive">{snapshot.urgentAlert}</Alert>}
         {rows.length === 0 ? (
           <p className="rounded-lg border border-border bg-muted/30 px-3.5 py-4 text-xs text-muted-foreground">
             No environment variables configured yet. Add a key below (for example{" "}
@@ -191,6 +195,7 @@ export function EnvVarsDialog({ snapshot, store }: EnvVarsDialogProps) {
             variant="ghost"
             size="sm"
             onClick={() => {
+              setFailed(false);
               setDraftRows(null);
               store.openModal(null);
             }}

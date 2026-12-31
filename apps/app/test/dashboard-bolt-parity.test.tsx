@@ -303,7 +303,8 @@ function makeParityMockApi(options?: {
           "src/App.tsx": "export function App() { return <main>Imported from GitHub</main>; }",
         },
         fileCount: 2,
-        skippedCount: 0,
+        skippedCount: 1,
+        leftOut: ["src/logo.png"],
       });
     },
     streamChat: async function* (_workspaceId, body) {
@@ -473,6 +474,7 @@ describe("Dashboard, Sidebar, Imports, Studio Power-Up & User-Owned Publish", ()
     expect(mock.githubImports).toEqual(["acme/starter-repo"]);
     expect(store.getSnapshot().route.kind).toBe("studio");
     expect(store.getSnapshot().files["src/App.tsx"]).toContain("Imported from GitHub");
+    expect(store.getSnapshot().urgentAlert).toContain("Left out: src/logo.png. The app may not work without it.");
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"

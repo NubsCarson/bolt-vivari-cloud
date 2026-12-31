@@ -8,7 +8,9 @@ export interface HandEdits {
   readonly crashed: () => Promise<void>;
 }
 
-export function createHandEdits(kernel: StoreKernel): HandEdits {
+export function createHandEdits(
+  kernel: Pick<StoreKernel, "getState" | "setState" | "getStudioController">,
+): HandEdits {
   let editedProject: string | null = null;
   let edits = 0;
   let checking = false;

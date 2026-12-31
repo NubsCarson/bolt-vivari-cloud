@@ -40,6 +40,7 @@ import { ChatMarkdown } from "./ChatMarkdown.tsx";
 import { FreeAiContinueCard } from "./FreeAiContinueCard.tsx";
 import { PortfolioPulseSection } from "./PortfolioPulseSection.tsx";
 import { PromptComposer } from "./PromptComposer.tsx";
+import { CutOffNote } from "./CutOffNote.tsx";
 import { StoppedNote } from "./StoppedNote.tsx";
 
 export interface ChatHomeProps {
@@ -494,7 +495,7 @@ function ProjectsDashboardSection({
   );
 }
 
-function HomeConversation({ snapshot }: Pick<ChatHomeProps, "snapshot">) {
+function HomeConversation({ snapshot, store }: ChatHomeProps) {
   if (snapshot.activeWorkspace?.mode !== "chat") return null;
   const turns = snapshot.messages.filter((message) =>
     message.content.text && (message.role === "user" || message.role === "assistant")
@@ -509,6 +510,7 @@ function HomeConversation({ snapshot }: Pick<ChatHomeProps, "snapshot">) {
           {message.role === "user"
             ? <p className="whitespace-pre-wrap">{message.content.text}</p>
             : <ChatMarkdown content={message.content.text ?? ""} />}
+          <CutOffNote message={message} snapshot={snapshot} store={store} />
         </div>
       ))}
       {snapshot.busyChat && (
@@ -746,7 +748,7 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
         </section>
 
         <section className="mx-auto flex w-full max-w-2xl flex-col gap-4">
-          <HomeConversation snapshot={snapshot} />
+          <HomeConversation snapshot={snapshot} store={store} />
           <PromptComposer
             key={composer.box}
             lane={selectedLane}

@@ -23,6 +23,7 @@ import {
 import { Button, focusField, Input, Kbd, Popover, Separator } from "@repo/ui";
 import type { PlatformSnapshot, PlatformStore, ThemePreference } from "../state/platform-store.ts";
 import { isPersonalContextAvailable, isRealFreeTierAccount } from "../state/types.ts";
+import { findShownProject } from "./app-phase.ts";
 import { VersionHistoryPopover } from "./VersionHistoryPopover.tsx";
 
 export interface TopBarProps {
@@ -393,7 +394,8 @@ function WorkspaceSwitcherList({
 }
 
 export function TopBar({ snapshot, store }: TopBarProps) {
-  const { auth, workspaces, activeWorkspace, theme, route, envVars, health } = snapshot;
+  const { auth, workspaces, theme, route, envVars, health } = snapshot;
+  const shownProject = findShownProject(snapshot);
   const showDemoBadge = auth.authenticated && auth.isDemo && health?.allowDemoMode !== false;
   const availableCredits = auth.billing?.availableBalanceCents ?? auth.billing?.availableCredits ?? null;
   const showLowCredits =
@@ -429,7 +431,7 @@ export function TopBar({ snapshot, store }: TopBarProps) {
             triggerClassName="h-8 max-w-28 rounded-lg border-transparent bg-transparent px-1.5 text-xs font-medium text-foreground hover:border-border hover:bg-surface-elevated hover:shadow-control sm:max-w-52 sm:px-2"
             trigger={
               <>
-                <span className="truncate">{activeWorkspace?.title ?? "Untitled"}</span>
+                <span className="truncate">{shownProject?.title ?? "Untitled"}</span>
                 <ChevronDown className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
               </>
             }
@@ -450,7 +452,7 @@ export function TopBar({ snapshot, store }: TopBarProps) {
                 <Separator className="my-1" />
                 <WorkspaceSwitcherList
                   workspaces={workspaces}
-                  activeWorkspaceId={activeWorkspace?.id ?? null}
+                  activeWorkspaceId={shownProject?.id ?? null}
                   idPrefix="studio-topbar"
                   onOpen={(id) => {
                     close();
@@ -564,7 +566,7 @@ export function TopBar({ snapshot, store }: TopBarProps) {
               {(close) => (
                 <WorkspaceSwitcherList
                   workspaces={workspaces}
-                  activeWorkspaceId={activeWorkspace?.id ?? null}
+                  activeWorkspaceId={shownProject?.id ?? null}
                   idPrefix="home-topbar"
                   onOpen={(id) => {
                     close();

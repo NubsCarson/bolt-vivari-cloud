@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Workspace } from "@repo/contracts";
+import type { Workspace, WorkspaceSnapshot, WorkspaceSnapshotPayload } from "@repo/contracts";
 import { createPlatformApiClient, type PlatformApiClient } from "../src/api/client.ts";
 import { createPlatformStore } from "../src/state/platform-store.ts";
 import { createTestStudioController, type VivariStudioController } from "../src/vivari/bridge.ts";
@@ -156,6 +156,17 @@ function makeSavedWorkspaceApi(
     getVibeCloudBackendOverview: () =>
       Promise.resolve({ provisioned: false, backend: null, overview: null }),
   };
+}
+
+function savedVersion(workspaceId: string, { files }: WorkspaceSnapshotPayload): Promise<WorkspaceSnapshot> {
+  return Promise.resolve({
+    id: "snap-saved",
+    workspaceId,
+    manifest: {},
+    archiveBlobKey: "blob",
+    fileCount: Object.keys(files).length,
+    createdAt: 1,
+  });
 }
 
 describe("Saved workspace preview auto-boot", () => {
@@ -375,8 +386,7 @@ describe("Saved workspace preview auto-boot", () => {
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("still sends a wrong package version to the AI repair", async () => {
     const { repairs } = await buildWithAi(() => "npm error code ETARGET no matching version for vite@99");
-    await Promise.resolve();
-    expect(repairs).toHaveLength(1);
+    await vi.waitFor(() => expect(repairs).toHaveLength(1));
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
@@ -419,7 +429,7 @@ describe("Saved workspace preview auto-boot", () => {
       },
       saveSnapshot: (id, payload) => {
         saved.push({ id, files: payload.files });
-        return Promise.reject(new Error("unused"));
+        return savedVersion(id, payload);
       },
       streamChat: async function* (_id, body) {
         await Promise.resolve();
@@ -532,6 +542,7 @@ describe("Saved workspace preview auto-boot", () => {
         user: { id: "user-1", googleSub: "s", email: "a@example.test", name: "A", avatarUrl: null, isDemo: false, createdAt: now, updatedAt: now },
         scopes: [], hasContextScopes: false, isDemo: false, billing: null,
       }),
+      saveSnapshot: savedVersion,
       streamChat: async function* (_id, body) {
         await Promise.resolve();
         yield { type: "file_op", op: "write", path: `src/${body.prompt}.tsx`, content: body.prompt };
@@ -556,6 +567,6 @@ describe("Saved workspace preview auto-boot", () => {
     store.stopStreaming();
     secondAnswer.resolve(undefined);
     await second;
-    expect(Object.keys((await controller.exportSnapshot()).files).sort()).toEqual(["src/first.tsx", "src/second.tsx"]);
+    expect(Object.keys((await controller.exportSnapshot()).files)).toEqual(["src/first.tsx"]);
   });
 });

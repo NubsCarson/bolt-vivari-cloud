@@ -13,6 +13,7 @@ import {
 import type { Workspace } from "@repo/contracts";
 import { Button, focusField, Input } from "@repo/ui";
 import type { PlatformSnapshot, PlatformStore } from "../state/platform-store.ts";
+import { findShownProject } from "./app-phase.ts";
 
 export interface WorkspaceSidebarProps {
   readonly snapshot: PlatformSnapshot;
@@ -232,6 +233,7 @@ function SidebarWorkspaceRow({
 }
 
 export function WorkspaceSidebar({ snapshot, store }: WorkspaceSidebarProps) {
+  const shownProject = findShownProject(snapshot);
   const [searchQuery, setSearchQuery] = useState("");
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
@@ -342,7 +344,7 @@ export function WorkspaceSidebar({ snapshot, store }: WorkspaceSidebarProps) {
                       <SidebarWorkspaceRow
                         key={ws.id}
                         workspace={ws}
-                        isActive={snapshot.activeWorkspace?.id === ws.id}
+                        isActive={shownProject?.id === ws.id}
                         isRenaming={renamingId === ws.id}
                         renameDraft={renameDraft}
                         isConfirmingDelete={confirmDeleteId === ws.id}

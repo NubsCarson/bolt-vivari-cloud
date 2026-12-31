@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { X } from "lucide-react";
+import { SIGNED_OUT_ERROR } from "@repo/contracts";
 import { Alert, Button } from "@repo/ui";
 import { BillingDialog } from "./components/BillingDialog.tsx";
 import { ChatHome } from "./components/ChatHome.tsx";
@@ -87,6 +88,16 @@ export function PlatformApp({ store }: PlatformAppProps) {
         <div className={`mx-auto w-full max-w-3xl shrink-0 px-4 pt-3 ${isStudio ? "" : "sticky top-15 z-20"}`}>
           <Alert variant="destructive" className="flex items-center justify-between gap-3">
             <span>{snapshot.urgentAlert}</span>
+            {snapshot.urgentAlert.includes(SIGNED_OUT_ERROR) && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="ml-auto h-7 shrink-0 text-xs"
+                onClick={() => void activeStore.startGoogleAuth("signin")}
+              >
+                Sign in
+              </Button>
+            )}
             <Button
               variant="ghost"
               size="icon"

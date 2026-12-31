@@ -46,8 +46,9 @@ import {
   isHybridFreeModeAvailable,
   isUsingFreeStarterLane,
 } from "../state/types.ts";
-import { type AppPhase, isWorkspaceOpening, resolveAppPhase } from "./app-phase.ts";
+import { type AppPhase, findShownProject, isWorkspaceOpening, resolveAppPhase } from "./app-phase.ts";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
+import { CutOffNote } from "./CutOffNote.tsx";
 import { ElizaCeoPanel } from "./ElizaCeoPanel.tsx";
 import { FreeAiContinueCard } from "./FreeAiContinueCard.tsx";
 import { isVersionGone } from "./kept-versions.ts";
@@ -59,7 +60,7 @@ import { StudioTerminalView } from "./StudioTerminalView.tsx";
 
 export interface StudioWorkbenchProps {
   readonly snapshot: PlatformSnapshot;
-  readonly store: PlatformStore & { readonly stopTerminalCommand?: () => void };
+  readonly store: PlatformStore;
 }
 
 const LAMP_LABELS: Readonly<Record<AppPhase, string>> = {
@@ -285,7 +286,6 @@ function StudioChatRail({
   readonly onOpenFile: (path: string) => void;
 }) {
   const {
-    activeWorkspace,
     messages,
     streamingDraft,
     selectedLane,
@@ -299,6 +299,7 @@ function StudioChatRail({
   const hybridFree = isHybridFreeModeAvailable(snapshot);
   const usingFreeStarter = isUsingFreeStarterLane(snapshot);
   const workspaceOpening = isWorkspaceOpening(snapshot);
+  const shownProject = findShownProject(snapshot);
 
   return (
     <section
@@ -311,10 +312,10 @@ function StudioChatRail({
     >
       <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-chrome/70 px-3.5 lg:h-11">
         <p aria-hidden="true" className="truncate text-xs font-semibold tracking-tight text-foreground">
-          {activeWorkspace?.title ?? "Builder Studio"}
+          {shownProject?.title ?? "Builder Studio"}
         </p>
         <div className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
-          {activeWorkspace?.runtimeAdapter === "eliza_os" && (
+          {shownProject?.runtimeAdapter === "eliza_os" && (
             <span className="rounded-full border border-border bg-surface-elevated px-2 py-0.5 font-mono text-[11px] text-foreground">
               Eliza
             </span>
@@ -390,6 +391,8 @@ function StudioChatRail({
                   onOpenFile={onOpenFile}
                 />
               )}
+
+              <CutOffNote message={msg} snapshot={snapshot} store={store} />
 
               {msg.role === "assistant" && (
                 <AssistantMessageActions
@@ -509,7 +512,6 @@ function ProjectNotOpened({ snapshot, store }: StudioWorkbenchProps) {
         variant="outline"
         size="sm"
         onClick={() => {
-          store.clearAlert();
           if (route.kind === "studio") void store.openWorkspace(route.workspaceId);
         }}
       >
@@ -605,7 +607,7 @@ function StudioPreviewStage({
               Reload page
             </Button>
           </div>
-        ) : isWorkspaceOpening(snapshot) && snapshot.urgentAlert ? (
+        ) : isWorkspaceOpening(snapshot) && snapshot.projectNotOpened ? (
           <ProjectNotOpened snapshot={snapshot} store={store} />
         ) : phase !== "building" && phase !== "starting" ? (
           <PreviewNotRunning snapshot={snapshot} store={store} />
@@ -975,7 +977,7 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
       className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden bg-background p-2 lg:flex-row lg:gap-0 lg:p-2.5"
     >
       <h1 id="studio-heading" tabIndex={-1} className="sr-only">
-        {snapshot.activeWorkspace?.title ?? "Builder Studio"}
+        {findShownProject(snapshot)?.title ?? "Builder Studio"}
       </h1>
       <StudioChatRail
         snapshot={snapshot}

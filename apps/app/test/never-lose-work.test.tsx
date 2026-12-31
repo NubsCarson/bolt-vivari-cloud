@@ -1,0 +1,375 @@
+// @vitest-environment happy-dom
+import type { WorkspaceSnapshotPayload } from "@repo/contracts";
+import { act } from "react";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  APP_FILES,
+  closePages,
+  message,
+  type OpenPage,
+  openPage,
+  openProject,
+  type SentRequest,
+  settle,
+} from "./open-page.tsx";
+
+const SHOP = { id: "ws-1", title: "Shop", files: APP_FILES };
+const CLOCK = { id: "ws-2", title: "Clock", files: { "README.md": "a clock" } };
+const OFFLINE = () => Promise.reject(new TypeError("Failed to fetch"));
+
+const isSave = ({ method, path }: SentRequest) => method === "POST" && path.endsWith("/snapshots");
+const saves = (page: OpenPage) =>
+  page.requests.filter(isSave).map(({ body }) => JSON.parse(body) as WorkspaceSnapshotPayload);
+const sent = (page: OpenPage, end: string) => page.requests.filter(({ path }) => path.endsWith(end));
+const savedFiles = (page: OpenPage, id = "ws-1") => page.service.projects.get(id)?.files ?? {};
+const alertText = (page: OpenPage) => page.store.getSnapshot().urgentAlert;
+const box = (page: OpenPage) => page.container.querySelector<HTMLTextAreaElement>('textarea[name="prompt"]')?.value;
+const chat = (page: OpenPage) => page.container.querySelector("#studio-chat")?.textContent ?? "";
+const run = (work: () => unknown) =>
+  act(async () => {
+    void work();
+    await settle();
+  });
+const press = (page: OpenPage, name: string) =>
+  run(() => {
+    const found = [...page.container.querySelectorAll("button")].find(
+      (item) => item.textContent?.trim() === name || item.getAttribute("aria-label") === name,
+    );
+    if (!found) throw new Error(`No button ${name}`);
+    found.click();
+  });
+
+describe("code that a person typed", () => {
+  afterEach(closePages);
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("saves itself, one save at a time and only what changed, and is there when the project opens again", async () => {
+    const page = await openPage({ projects: [SHOP, CLOCK], open: "ws-1" });
+    const slow = Promise.withResolvers<Response>();
+    page.service.reply = (request) => (isSave(request) ? slow.promise : null);
+    await run(() => page.store.updateFileContent("src/App.tsx", "a"));
+    await run(() => page.store.updateFileContent("src/App.tsx", "ab"));
+    await run(() => page.store.updateFileContent("src/App.tsx", "abc"));
+    expect(saves(page)).toEqual([{ files: { "src/App.tsx": "a" }, deletedPaths: [], onlyChanges: true, handEdit: true }]);
+
+    page.service.reply = null;
+    await run(() => slow.resolve(Response.json({ snapshot: { id: "by-hand", fileCount: 3, createdAt: 1 } })));
+    expect(saves(page).map(({ files }) => files["src/App.tsx"])).toEqual(["a", "abc"]);
+    expect(savedFiles(page)).toEqual({ ...APP_FILES, "src/App.tsx": "abc" });
+
+    await openProject(page.store, "ws-2");
+    expect(page.store.getSnapshot().files).toEqual(CLOCK.files);
+    await openProject(page.store, "ws-1");
+    expect(page.store.getSnapshot().files["src/App.tsx"]).toBe("abc");
+    expect(savedFiles(page, "ws-2")).toEqual(CLOCK.files);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("is saved before the AI is asked, and the AI is not asked when it cannot be saved", async () => {
+    const page = await openPage({ projects: [SHOP], open: "ws-1" });
+    const slow = Promise.withResolvers<Response>();
+    page.service.reply = (request) => (isSave(request) ? slow.promise : null);
+    await run(() => page.store.updateFileContent("src/App.tsx", "typed"));
+    await run(() => page.store.sendPrompt("Make the title green", true));
+    expect(sent(page, "/chat")).toHaveLength(0);
+    page.service.reply = null;
+    await run(() => slow.resolve(Response.json({ snapshot: { id: "by-hand", fileCount: 3, createdAt: 1 } })));
+    expect(sent(page, "/chat")).toHaveLength(1);
+    await page.answer({ type: "token", delta: "Done." }, { type: "done", finishReason: "stop" });
+
+    const tooLarge = "This project is larger than 512 KB. That is the most the Free plan can save.";
+    page.service.reply = (request) =>
+      isSave(request) ? Promise.resolve(Response.json({ error: tooLarge }, { status: 413 })) : null;
+    await run(() => page.store.updateFileContent("src/App.tsx", "too much"));
+    await run(() => page.store.sendPrompt("Make the title blue", true));
+    expect(sent(page, "/chat")).toHaveLength(1);
+    expect(alertText(page)).toBe(`Your last changes are not saved yet. ${tooLarge}`);
+    expect(box(page)).toBe("Make the title blue");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("says so when it is not saved, and saves by itself when the internet is back or with Cmd+S", async () => {
+    const page = await openPage({ projects: [SHOP], open: "ws-1" });
+    const goOffline = () => {
+      page.service.reply = OFFLINE;
+      return run(() => page.store.updateFileContent("src/App.tsx", "typed offline"));
+    };
+    const leaving = () => {
+      const event = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(leaving()).toBe(false);
+    await goOffline();
+    expect(alertText(page)).toBe(
+      "Your last changes are not saved yet. Could not reach Vibecel. Check your internet and try again.",
+    );
+    expect(leaving()).toBe(true);
+    page.service.reply = null;
+    await run(() => window.dispatchEvent(new Event("online")));
+    expect(savedFiles(page)["src/App.tsx"]).toBe("typed offline");
+    expect([alertText(page), leaving()]).toEqual([null, false]);
+
+    await goOffline();
+    await run(() => page.store.updateFileContent("src/App.tsx", "typed again"));
+    page.service.reply = null;
+    const save = new KeyboardEvent("keydown", { key: "s", metaKey: true, cancelable: true });
+    await run(() => window.dispatchEvent(save));
+    expect(save.defaultPrevented).toBe(true);
+    expect(savedFiles(page)["src/App.tsx"]).toBe("typed again");
+    expect(alertText(page)).toBeNull();
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("is sent when the page closes, and comes back after a reload even if that request did not arrive", async () => {
+    const page = await openPage({ projects: [SHOP], open: "ws-1" });
+    page.service.reply = (request) => (isSave(request) ? new Promise(() => undefined) : null);
+    await run(() => page.store.updateFileContent("src/App.tsx", "first"));
+    await run(() => page.store.updateFileContent("src/App.tsx", "last words"));
+    expect(page.requests.filter(isSave)).toHaveLength(1);
+    window.dispatchEvent(new Event("pagehide"));
+    const closing = page.requests.filter(isSave).at(-1);
+    expect(closing?.keepalive).toBe(true);
+    expect(closing?.body).toContain("last words");
+
+    history.replaceState({}, "", "/");
+    const reloaded = await openPage({ projects: [SHOP], open: "ws-1" });
+    expect(reloaded.store.getSnapshot().files["src/App.tsx"]).toBe("last words");
+    expect(savedFiles(reloaded)["src/App.tsx"]).toBe("last words");
+    expect(saves(reloaded)).toHaveLength(1);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("is not mixed with the AI's answer: what was typed last in a file stays, in the page and in the project", async () => {
+    const page = await openPage({ projects: [SHOP], open: "ws-1" });
+    await run(() => page.store.sendPrompt("Make the title green", true));
+    await run(() => page.store.updateFileContent("src/App.tsx", "typed while it works"));
+    await run(() => page.store.updateFileContent("src/styles.css", "h1 { color: pink; }"));
+    await page.answer({ type: "file_op", op: "write", path: "src/App.tsx", content: "by the AI" });
+    expect(saves(page)).toHaveLength(0);
+    await page.answer(
+      { type: "snapshot_saved", snapshot: { id: "v2", workspaceId: "ws-1", version: 2, label: "v2", fileCount: 3, createdAt: 2, isLatest: true } },
+      { type: "done", finishReason: "stop", messageId: "m-2" },
+    );
+    expect(saves(page).map(({ files }) => files)).toEqual([{ "src/styles.css": "h1 { color: pink; }" }]);
+    expect(page.store.getSnapshot().files["src/App.tsx"]).toBe("by the AI");
+  });
+});
+
+describe("files, commands and Env values", () => {
+  afterEach(closePages);
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("saves only the file that was added, renamed or deleted, so another tab's work stays", async () => {
+    const page = await openPage({ projects: [SHOP], open: "ws-1" });
+    const project = page.service.projects.get("ws-1");
+    if (!project) throw new Error("The project is there");
+    project.files = { ...project.files, "src/from-tab-one.txt": "one" };
+
+    await run(() => page.store.createFile("src/from-tab-two.txt", "two"));
+    await run(() => page.store.renameFile("src/styles.css", "src/look.css"));
+    await run(() => page.store.deleteFile("src/App.tsx"));
+    expect(savedFiles(page)).toEqual({
+      "package.json": APP_FILES["package.json"],
+      "src/from-tab-one.txt": "one",
+      "src/from-tab-two.txt": "two",
+      "src/look.css": APP_FILES["src/styles.css"],
+    });
+
+    await run(() => page.store.renameFile("src/look.css", "package.json"));
+    expect(alertText(page)).toBe("package.json already exists. Choose another name.");
+    expect(page.store.getSnapshot().files["package.json"]).toBe(APP_FILES["package.json"]);
+
+    page.service.reply = (request) =>
+      isSave(request) ? Promise.resolve(Response.json({ error: "Your space is full." }, { status: 507 })) : null;
+    await run(() => page.store.createFile("src/more.txt", "more"));
+    expect(alertText(page)).toBe("Your last changes are not saved yet. Your space is full.");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("never starts the AI for a file that a person deleted or renamed, or after an import", async () => {
+    const page = await openPage({ projects: [SHOP], open: "ws-1" });
+    await run(() => page.store.deleteFile("src/styles.css"));
+    await run(() => page.store.reportPreviewCrash("Failed to resolve import ./styles.css"));
+    await run(() => page.store.renameFile("src/App.tsx", "src/Main.tsx"));
+    await run(() => page.store.reportPreviewCrash("Failed to resolve import ./App"));
+    await run(() => page.store.importProjectFiles("Old site", { "package.json": "{}", "src/main.jsx": 'import "./logo.png"' }));
+    expect(page.store.getSnapshot().activeWorkspace?.id).toBe("ws-new");
+    await run(() => page.store.reportPreviewCrash("Failed to resolve import ./logo.png"));
+    expect(sent(page, "/repair")).toHaveLength(0);
+    expect(Object.keys(savedFiles(page)).sort()).toEqual(["package.json", "src/Main.tsx"]);
+
+    await run(() => page.store.triggerRepair("Failed to resolve import ./logo.png", 1));
+    expect(sent(page, "/repair")).toHaveLength(1);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("gives an imported plain page what it needs to start, and leaves other imports as they are", async () => {
+    const page = await openPage({});
+    await run(() => page.store.importProjectFiles("Plain", { "index.html": "<h1>Hi</h1>", "app.js": "" }));
+    const added = page.store.getSnapshot().files["package.json"] ?? "{}";
+    expect(JSON.parse(added)).toMatchObject({ scripts: { dev: "vite" }, devDependencies: { vite: "^7.0.0" } });
+    expect(saves(page)[0]?.files["package.json"]).toBe(added);
+    expect(page.commands.map(({ command }) => command)).toEqual(["npm install"]);
+
+    await run(() => page.store.importProjectFiles("Notes", { "notes.md": "hi" }));
+    expect(saves(page).at(-1)?.files).toEqual({ "notes.md": "hi" });
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("shows and saves what a Console command changed, and can stop a command without stopping the app", async () => {
+    const page = await openPage({ projects: [SHOP], open: "ws-1" });
+    const finish = (command: string) => run(() => page.commands.findLast((item) => item.command === command)?.finish(0));
+    await finish("npm install");
+    await run(() => page.serverReady());
+    await run(() => page.store.saveEnvVars({ SECRET: "mine" }));
+
+    await run(() => page.store.runTerminalCommand("npm install dayjs"));
+    page.folder.set("package.json", '{"dependencies":{"dayjs":"1"}}');
+    page.folder.set("made.txt", "hi");
+    page.folder.delete("src/styles.css");
+    await finish("npm install dayjs");
+    expect(page.store.getSnapshot().files["made.txt"]).toBe("hi");
+    expect(saves(page)).toEqual([
+      {
+        files: { "package.json": '{"dependencies":{"dayjs":"1"}}', "made.txt": "hi" },
+        deletedPaths: ["src/styles.css"],
+        onlyChanges: true,
+        handEdit: true,
+      },
+    ]);
+
+    await run(() => page.store.runTerminalCommand("node"));
+    expect(page.store.getSnapshot().runningCommand).toBe("node");
+    await run(() => page.store.stopTerminalCommand());
+    expect([page.store.getSnapshot().runningCommand, page.store.getSnapshot().announcement]).toEqual([null, "Stopped: node"]);
+    expect(page.store.getSnapshot().activePreviewUrl).not.toBeNull();
+    expect(saves(page)).toHaveLength(1);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("keeps Env values in this browser: they are there after a look at another project and are never sent", async () => {
+    const page = await openPage({ projects: [SHOP, CLOCK], open: "ws-1" });
+    await run(() => page.store.saveEnvVars({ VITE_PW: "pa$word" }));
+    await run(() => page.store.createFile("notes.txt", "hi"));
+    await run(() => page.store.createCheckpoint("mine"));
+    await openProject(page.store, "ws-2");
+    expect(page.store.getSnapshot().envVars).toEqual({});
+    await openProject(page.store, "ws-1");
+    expect(page.store.getSnapshot().envVars).toEqual({ VITE_PW: "pa$word" });
+    expect(sent(page, "/checkpoints")).toHaveLength(1);
+    expect(page.requests.filter(({ body }) => body.includes("word") || body.includes(".env"))).toEqual([]);
+  });
+});
+
+describe("opening, stopping and signing out", () => {
+  afterEach(closePages);
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("opens the project that was clicked last, also when the first answer comes late", async () => {
+    const page = await openPage({ projects: [SHOP, CLOCK] });
+    let late = Promise.withResolvers<undefined>();
+    page.service.reply = (request) =>
+      request.path === "/api/workspaces/ws-1/snapshots/latest"
+        ? late.promise.then(() => Response.json({ files: APP_FILES }))
+        : null;
+    await openProject(page.store, "ws-1");
+    await openProject(page.store, "ws-2");
+    await run(() => late.resolve(undefined));
+    expect(page.store.getSnapshot().activeWorkspace?.id).toBe("ws-2");
+    expect(page.store.getSnapshot().files).toEqual(CLOCK.files);
+
+    late = Promise.withResolvers<undefined>();
+    await openProject(page.store, "ws-1");
+    await run(() => page.store.returnHome());
+    await run(() => late.resolve(undefined));
+    expect(page.store.getSnapshot().route.kind).toBe("home");
+    expect(page.store.getSnapshot().activeWorkspace).toBeNull();
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("opens a project by itself when the internet is back", async () => {
+    const page = await openPage({ projects: [SHOP] });
+    page.service.reply = OFFLINE;
+    await openProject(page.store, "ws-1");
+    expect(alertText(page)).toBe("Could not reach Vibecel. Check your internet and try again.");
+    expect(page.container.textContent).toContain("This project did not open");
+    page.service.reply = null;
+    await run(() => window.dispatchEvent(new Event("online")));
+    expect(page.store.getSnapshot().activeWorkspace?.id).toBe("ws-1");
+    expect(alertText(page)).toBeNull();
+    expect(page.container.textContent).not.toContain("This project did not open");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("puts a request without an answer back in the box, once, and leaves answered projects alone", async () => {
+    const answered = [message("m-1", "user", "A clock"), message("m-2", "assistant", "Here it is.")];
+    const page = await openPage({ projects: [SHOP, { ...CLOCK, messages: answered }], open: "ws-1" });
+    await run(() => page.store.sendPrompt("Make the title green", true));
+    await openProject(page.store, "ws-2");
+    expect(box(page)).toBe("");
+    await openProject(page.store, "ws-1");
+    expect(box(page)).toBe("Make the title green");
+    expect(chat(page)).toContain("This was stopped before it was finished. Send it again.");
+
+    await run(() => page.store.sendPrompt("Make the title green", true));
+    expect(page.store.getSnapshot().messages.map(({ content }) => content.text)).toEqual(["Make the title green"]);
+    await run(() => page.store.returnHome());
+    await openProject(page.store, "ws-1");
+    expect(page.store.getSnapshot().busyChat).toBe(true);
+    await page.answer({ type: "token", delta: "Green now." }, { type: "done", finishReason: "stop", messageId: "m-9" });
+    expect(page.store.getSnapshot().messages.at(-1)?.id).toBe("m-9");
+    expect(box(page)).toBe("");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("ends everything with Stop: no spinner, no half-changed files, and the text is back in the box", async () => {
+    const page = await openPage({ projects: [SHOP], open: "ws-1" });
+    await run(() => page.store.sendPrompt("Add a menu", true));
+    await page.answer(
+      { type: "file_op", op: "write", path: "src/App.tsx", content: "half" },
+      { type: "file_op", op: "write", path: "src/Menu.tsx", content: "menu" },
+      { type: "shell_op", command: "npm install menu" },
+    );
+    expect(chat(page)).toContain("Editing 2 files...");
+    await press(page, "Stop generation");
+    expect(chat(page)).not.toContain("Applying changes");
+    expect(page.store.getSnapshot().streamingDraft).toBeNull();
+    expect(page.store.getSnapshot().files).toEqual(APP_FILES);
+    expect(box(page)).toBe("Add a menu");
+    expect(saves(page)).toHaveLength(0);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("shows the whole answer when Stop came after the project was already saved", async () => {
+    const page = await openPage({ projects: [SHOP], open: "ws-1" });
+    await run(() => page.store.sendPrompt("Add a menu", true));
+    const menu = { op: "write" as const, path: "src/Menu.tsx", content: "menu" };
+    await page.answer({ type: "file_op", ...menu }, { type: "shell_op", command: "npm install" });
+    const project = page.service.projects.get("ws-1");
+    if (!project) throw new Error("The project is there");
+    const answer = message("m-2", "assistant", "Added a menu.", "v2");
+    project.messages = [...project.messages, { ...answer, content: { ...answer.content, fileOps: [menu] } }];
+    await press(page, "Stop generation");
+    expect(chat(page)).toContain("Added a menu.");
+    expect(page.store.getSnapshot().files).toEqual({ ...APP_FILES, "src/Menu.tsx": "menu" });
+    expect(box(page)).toBe("");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("signs out cleanly: typed code is saved first, nothing stays in the browser, and no demo is offered", async () => {
+    const page = await openPage({ projects: [SHOP], open: "ws-1" });
+    await run(() => page.store.saveEnvVars({ SECRET: "mine" }));
+    const slow = Promise.withResolvers<Response>();
+    page.service.reply = (request) => (isSave(request) ? slow.promise : null);
+    await run(() => page.store.updateFileContent("src/App.tsx", "typed"));
+    await run(() => page.store.logout());
+    expect(sent(page, "/api/auth/logout")).toHaveLength(0);
+    await run(() => slow.resolve(Response.json({ snapshot: { id: "by-hand", fileCount: 3, createdAt: 1 } })));
+    expect(sent(page, "/api/auth/logout")).toHaveLength(1);
+    expect([...page.folder.keys()]).toEqual([]);
+    expect(page.container.textContent).not.toContain("Try sandbox demo");
+    expect(page.store.getSnapshot().health?.allowDemoMode).toBe(false);
+    expect(alertText(page)).toBeNull();
+  });
+});

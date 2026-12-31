@@ -54,6 +54,8 @@ import type {
 import type { ApiHealthResponse, ByokProviderStatus } from "../api/client.ts";
 import { isPuterPresetId, type PuterPresetId } from "../lib/puter-ai.ts";
 import type { VivariStudioController } from "../vivari/bridge.ts";
+import type { HandEdits } from "./hand-edits.ts";
+import type { ProjectSaves } from "./project-saves.ts";
 
 export type ThemePreference = "system" | "light" | "dark";
 export type LaneSelection = "auto" | "free_starter" | PuterPresetId | ModelLane;
@@ -359,11 +361,12 @@ export interface PlatformSnapshot {
   readonly resolvedTheme: "light" | "dark";
   readonly announcement: string;
   readonly urgentAlert: string | null;
+  readonly projectNotOpened: boolean;
 }
 
 export interface StoreKernel {
-  getState(): PlatformSnapshot;
-  setState(patch: Partial<PlatformSnapshot>): void;
+  readonly getState: () => PlatformSnapshot;
+  readonly setState: (patch: Partial<PlatformSnapshot>) => void;
   ensureStudioController(): Promise<VivariStudioController>;
   getStudioController(): VivariStudioController | null;
   startDemoMode(): Promise<void>;
@@ -371,6 +374,8 @@ export interface StoreKernel {
   returnHome(): void;
   transitionToStudio(workspaceId: string, nextViewState: StudioViewState): void;
   applyEnvToWorkspace(env: Readonly<Record<string, string>>): Promise<void>;
+  readonly saves: ProjectSaves;
+  readonly handEdits: HandEdits;
 }
 
 export interface PlatformStore {
@@ -403,6 +408,7 @@ export interface PlatformStore {
   readonly renameFile: (oldPath: string, newPath: string) => Promise<void>;
   readonly deleteFile: (path: string) => Promise<void>;
   readonly runTerminalCommand: (command: string) => Promise<void>;
+  readonly stopTerminalCommand: () => void;
   readonly clearTerminal: () => void;
   readonly setTheme: (pref: ThemePreference) => void;
   readonly openModal: (
@@ -448,7 +454,7 @@ export interface PlatformStore {
   readonly refreshSnapshots: () => Promise<void>;
   readonly inspectSnapshot: (snapshotId: string) => Promise<void>;
   readonly restoreSnapshot: (snapshotId: string) => Promise<void>;
-  readonly saveEnvVars: (vars: Readonly<Record<string, string>>) => Promise<void>;
+  readonly saveEnvVars: (vars: Readonly<Record<string, string>>) => Promise<boolean>;
   readonly attachPreviewIframe: (frame: HTMLIFrameElement | null) => () => void;
   readonly reloadPreview: () => void;
   readonly toggleInspectorMode: (enabled?: boolean) => void;

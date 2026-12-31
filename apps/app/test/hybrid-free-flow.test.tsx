@@ -827,7 +827,9 @@ describe("Hybrid Free AI & /auth/puter Bridge", () => {
       modelLabel: "puter:claude-sonnet-4-5",
       mode: "studio",
     });
-    expect(mock.snapshotCalls[0]?.payload).toMatchObject({ freeMode: "puter" });
+    expect(mock.snapshotCalls[0]?.payload).toMatchObject({ freeMode: "puter", onlyChanges: true });
+    expect(mock.syncCalls[0]?.body.snapshotId).toBe("snap-1");
+    expect(store.getSnapshot().messages.map(({ id }) => id)).not.toContainEqual(expect.stringMatching(/^local-/));
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"

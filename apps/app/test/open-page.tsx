@@ -1,4 +1,10 @@
-import type { ChatMessage, Workspace, WorkspaceSnapshotSummary, WorkspaceSseEvent } from "@repo/contracts";
+import type {
+  ChatMessage,
+  Workspace,
+  WorkspaceSnapshotPayload,
+  WorkspaceSnapshotSummary,
+  WorkspaceSseEvent,
+} from "@repo/contracts";
 import { createVivariStudioController } from "@repo/vivari-studio";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -23,10 +29,24 @@ export interface TestProject {
   readonly versions?: readonly string[];
 }
 
+export interface SentRequest {
+  readonly path: string;
+  readonly method: string;
+  readonly body: string;
+  readonly keepalive: boolean;
+}
+
+export interface TestService {
+  readonly projects: ReadonlyMap<string, { files: Files; messages: readonly ChatMessage[] }>;
+  reply: ((request: SentRequest) => Promise<Response> | null) | null;
+}
+
 export interface OpenPage {
   readonly container: HTMLElement;
   readonly store: PlatformStore;
-  readonly requests: readonly { readonly path: string; readonly body: string }[];
+  readonly requests: readonly SentRequest[];
+  readonly service: TestService;
+  readonly folder: Map<string, string>;
   readonly commands: readonly RunningCommand[];
   readonly serverReady: () => void;
   readonly answer: (...events: readonly WorkspaceSseEvent[]) => Promise<void>;
@@ -132,7 +152,7 @@ function createSandbox() {
     onFsChange: () => () => undefined,
     teardown: () => undefined,
   };
-  return { sandbox, commands, serverReady: () => onReady?.(5173, "about:blank") };
+  return { sandbox, folder: files, commands, serverReady: () => onReady?.(5173, "about:blank") };
 }
 
 export async function openPage(options: {
@@ -141,9 +161,10 @@ export async function openPage(options: {
   readonly open?: string;
 }): Promise<OpenPage> {
   environment.IS_REACT_ACT_ENVIRONMENT = true;
-  const projects = new Map((options.projects ?? []).map((project) => [project.id, project]));
-  const requests: { readonly path: string; readonly body: string }[] = [];
-  const { sandbox, commands, serverReady } = createSandbox();
+  const projects = new Map((options.projects ?? []).map((project) => [project.id, { messages: [], ...project }]));
+  const requests: SentRequest[] = [];
+  const service: TestService = { projects, reply: null };
+  const { sandbox, folder, commands, serverReady } = createSandbox();
   let chat: ReadableStreamDefaultController<Uint8Array> | null = null;
 
   const respond = (path: string, body: string, init: RequestInit | undefined): Response => {
@@ -166,12 +187,18 @@ export async function openPage(options: {
     if (path === "/api/health") return Response.json({ ok: true, allowDemoMode: false, freePlatformStarterEnabled: true });
     if (path === "/api/workspaces" && init?.method === "POST") {
       const { title, mode } = JSON.parse(body) as Pick<Workspace, "title" | "mode">;
+      projects.set("ws-new", { id: "ws-new", title, files: {}, messages: [] });
       return Response.json(workspace("ws-new", title, mode));
     }
     if (path === "/api/workspaces") {
       return Response.json([...projects.values()].map(({ id, title }) => workspace(id, title)));
     }
     if (path.endsWith("/chat")) {
+      const asked = projects.get(path.split("/")[3] ?? "");
+      const { prompt } = JSON.parse(body) as { readonly prompt: string };
+      if (asked && asked.messages.at(-1)?.content.text !== prompt) {
+        asked.messages = [...asked.messages, message(`saved-${String(requests.length)}`, "user", prompt)];
+      }
       const stream = new ReadableStream<Uint8Array>({
         start: (answer) => {
           chat = answer;
@@ -184,7 +211,14 @@ export async function openPage(options: {
     const project = projects.get(id);
     if (!project) return Response.json({ error: "Not part of this test" }, { status: 404 });
     if (rest === "") {
-      return Response.json({ workspace: workspace(id, project.title), messages: project.messages ?? [], latestSnapshot: null });
+      return Response.json({ workspace: workspace(id, project.title), messages: project.messages, latestSnapshot: null });
+    }
+    if (rest === "/snapshots" && init?.method === "POST") {
+      const { deletedPaths = [], files, handEdit, onlyChanges } = JSON.parse(body) as WorkspaceSnapshotPayload;
+      const kept = Object.entries(onlyChanges ? project.files : {}).filter(([name]) => !deletedPaths.includes(name));
+      project.files = { ...Object.fromEntries(kept), ...files };
+      const saved = { id: handEdit ? "by-hand" : `saved-${String(requests.length)}`, workspaceId: id, manifest: {} };
+      return Response.json({ snapshot: { ...saved, archiveBlobKey: "", fileCount: 1, createdAt: 1 } }, { status: 201 });
     }
     if (rest === "/snapshots/latest") return Response.json({ files: project.files });
     if (rest === "/snapshots") return Response.json({ workspaceId: id, snapshots: versions(project) });
@@ -195,8 +229,9 @@ export async function openPage(options: {
     createPlatformApiClient((input, init) => {
       const path = input instanceof Request ? input.url : input.toString();
       const body = typeof init?.body === "string" ? init.body : "";
-      requests.push({ path, body });
-      return Promise.resolve(respond(path, body, init));
+      const request = { path, method: init?.method ?? "GET", body, keepalive: init?.keepalive === true };
+      requests.push(request);
+      return service.reply?.(request) ?? Promise.resolve(respond(path, body, init));
     }),
     {
       autoHydrate: false,
@@ -208,7 +243,8 @@ export async function openPage(options: {
   opened.push(root);
   await act(async () => {
     root.render(<PlatformApp store={store} />);
-    await store.hydrate();
+    void store.hydrate();
+    await settle();
   });
   if (options.open) await openProject(store, options.open);
 
@@ -216,6 +252,8 @@ export async function openPage(options: {
     container,
     store,
     requests,
+    service,
+    folder,
     commands,
     serverReady,
     answer: (...events) =>

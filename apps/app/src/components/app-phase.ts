@@ -1,3 +1,4 @@
+import type { Workspace } from "@repo/contracts";
 import type { PlatformSnapshot } from "../state/types.ts";
 
 export type AppPhase = "building" | "starting" | "running" | "broken" | "stopped" | "empty";
@@ -6,6 +7,12 @@ const STARTS_APP = /\b(?:install|ci|dev|start|preview|vite)\b/;
 
 export function isWorkspaceOpening({ activeWorkspace, route }: PlatformSnapshot): boolean {
   return route.kind === "studio" && activeWorkspace?.id !== route.workspaceId;
+}
+
+export function findShownProject(snapshot: PlatformSnapshot): Workspace | null {
+  const { activeWorkspace, route, workspaces } = snapshot;
+  if (route.kind !== "studio" || !isWorkspaceOpening(snapshot)) return activeWorkspace;
+  return workspaces.find((item) => item.id === route.workspaceId) ?? null;
 }
 
 function isStartRunning(terminal: PlatformSnapshot["terminal"]): boolean {

@@ -1,16 +1,31 @@
 import type { FreeWorkspaceMode, Workspace } from "@repo/contracts";
-import { ApiHttpError, type PlatformApiClient } from "../api/client.ts";
-import { loadLockedFiles, saveLockedFiles } from "../lib/project-import.ts";
+import type { PlatformApiClient } from "../api/client.ts";
+import { listFileNames, saveLockedFiles } from "../lib/project-import.ts";
 import { buildLocalFileTree, type VivariStudioController } from "../vivari/bridge.ts";
+import { createOpenProjectActions } from "./open-project.ts";
 import {
-  DEFAULT_REPAIR,
-  DEFAULT_SNAPSHOT_HISTORY,
+  applyChanges,
+  changesBetween,
+  isEmptyChange,
+  showNewestVersion,
+  withoutEnvValues,
+  type FileChanges,
+} from "./project-saves.ts";
+import { beginProjectWork, clearOpenProject, resolveDevServerCommand } from "./project-work.ts";
+import {
   isRealFreeTierAccount,
   resolveActiveFreeWorkspaceMode,
   type PlatformSnapshot,
   type StoreKernel,
-  type StudioTab,
 } from "./types.ts";
+
+const STOPPED_EXIT_CODE = 143;
+
+const HTML_PAGE_PACKAGE = `${JSON.stringify(
+  { private: true, scripts: { dev: "vite" }, devDependencies: { vite: "^7.0.0" } },
+  null,
+  2,
+)}\n`;
 
 function sortWorkspaces(list: readonly Workspace[]): Workspace[] {
   return [...list].sort((a, b) => {
@@ -73,21 +88,32 @@ function sanitizeWorkspaceFilePath(rawPath: string): string | null {
   return normalized;
 }
 
-function createStudioIdeFileAndTerminalActions(api: PlatformApiClient, kernel: StoreKernel) {
-  const persistWorkspaceFiles = (files: Readonly<Record<string, string>>) => {
-    const cur = kernel.getState();
-    const workspaceId = cur.activeWorkspace?.id;
-    if (!workspaceId || !cur.auth.authenticated) {
-      return;
+// spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+function createStudioIdeFileAndTerminalActions(kernel: StoreKernel) {
+  let typedCommand: string | null = null;
+
+  const recordHandEdit = (projectId: string | undefined, changes: FileChanges): void => {
+    if (projectId && kernel.getState().auth.authenticated) kernel.saves.record(projectId, changes);
+  };
+
+  const changeByHand = async (
+    changes: FileChanges,
+    write: (controller: VivariStudioController) => Promise<void>,
+    describe: (files: Readonly<Record<string, string>>) => Partial<PlatformSnapshot>,
+    failure: string,
+  ): Promise<void> => {
+    const projectId = kernel.getState().activeWorkspace?.id;
+    kernel.handEdits.started();
+    try {
+      await write(await kernel.ensureStudioController());
+      recordHandEdit(projectId, changes);
+      if (kernel.getState().activeWorkspace?.id !== projectId) return;
+      const files = applyChanges(kernel.getState().files, changes);
+      kernel.setState({ files, fileTree: buildLocalFileTree(files), urgentAlert: null, ...describe(files) });
+      void kernel.handEdits.saved();
+    } catch (err) {
+      kernel.setState({ urgentAlert: err instanceof Error ? err.message : failure });
     }
-    const freeMode = resolveActiveFreeWorkspaceMode(cur);
-    void api
-      .saveSnapshot(workspaceId, {
-        files,
-        ...(freeMode ? { freeMode } : {}),
-        ...(freeMode === "starter" ? { freeStarter: true } : {}),
-      })
-      .catch(() => undefined);
   };
 
   const createFile = async (rawPath: string, content = ""): Promise<void> => {
@@ -96,24 +122,29 @@ function createStudioIdeFileAndTerminalActions(api: PlatformApiClient, kernel: S
       kernel.setState({ urgentAlert: "Enter a valid relative file path (for example, src/Button.tsx)." });
       return;
     }
+    await changeByHand(
+      { files: { [cleanPath]: content }, deletedPaths: [] },
+      async (controller) => {
+        await controller.writeFile(cleanPath, content);
+        controller.selectFile(cleanPath);
+      },
+      () => ({ selectedFilePath: cleanPath, announcement: `Created ${cleanPath}.` }),
+      `Failed to create ${cleanPath}.`,
+    );
+  };
+
+  const updateFileContent = async (filePath: string, content: string): Promise<void> => {
+    const { activeWorkspace, files } = kernel.getState();
+    const nextFiles = { ...files, [filePath]: content };
+    kernel.setState({ files: nextFiles, fileTree: buildLocalFileTree(nextFiles) });
+    kernel.handEdits.started();
+    recordHandEdit(activeWorkspace?.id, { files: { [filePath]: content }, deletedPaths: [] });
     try {
-      const controller = await kernel.ensureStudioController();
-      await controller.writeFile(cleanPath, content);
-      controller.selectFile(cleanPath);
-      const nextFiles = { ...kernel.getState().files, [cleanPath]: content };
-      kernel.setState({
-        files: nextFiles,
-        fileTree: buildLocalFileTree(nextFiles),
-        selectedFilePath: cleanPath,
-        urgentAlert: null,
-        announcement: `Created ${cleanPath}.`,
-      });
-      persistWorkspaceFiles(nextFiles);
+      await kernel.getStudioController()?.writeFile(filePath, content);
     } catch (err) {
-      kernel.setState({
-        urgentAlert: err instanceof Error ? err.message : `Failed to create ${cleanPath}.`,
-      });
+      kernel.setState({ urgentAlert: err instanceof Error ? err.message : "Failed to save file." });
     }
+    void kernel.handEdits.saved();
   };
 
   const deleteFile = async (rawPath: string): Promise<void> => {
@@ -121,31 +152,20 @@ function createStudioIdeFileAndTerminalActions(api: PlatformApiClient, kernel: S
     if (!cleanPath) {
       return;
     }
-    try {
-      const controller = await kernel.ensureStudioController();
-      await controller.deleteFile(cleanPath);
-      const cur = kernel.getState();
-      const nextFiles: Record<string, string> = { ...cur.files };
-      delete nextFiles[cleanPath];
-      const nextPaths = Object.keys(nextFiles).sort();
-      const nextSelected =
-        cur.selectedFilePath === cleanPath ? (nextPaths[0] ?? null) : cur.selectedFilePath;
-      if (nextSelected) {
-        controller.selectFile(nextSelected);
-      }
-      kernel.setState({
-        files: nextFiles,
-        fileTree: buildLocalFileTree(nextFiles),
-        selectedFilePath: nextSelected,
-        urgentAlert: null,
-        announcement: `Deleted ${cleanPath}.`,
-      });
-      persistWorkspaceFiles(nextFiles);
-    } catch (err) {
-      kernel.setState({
-        urgentAlert: err instanceof Error ? err.message : `Failed to delete ${cleanPath}.`,
-      });
-    }
+    await changeByHand(
+      { files: {}, deletedPaths: [cleanPath] },
+      (controller) => controller.deleteFile(cleanPath),
+      (files) => {
+        const { selectedFilePath } = kernel.getState();
+        const nextSelected =
+          selectedFilePath === null || selectedFilePath === cleanPath || files[selectedFilePath] === undefined
+            ? (Object.keys(files).sort()[0] ?? null)
+            : selectedFilePath;
+        if (nextSelected) kernel.getStudioController()?.selectFile(nextSelected);
+        return { selectedFilePath: nextSelected, announcement: `Deleted ${cleanPath}.` };
+      },
+      `Failed to delete ${cleanPath}.`,
+    );
   };
 
   const runTerminalCommand = async (command: string): Promise<void> => {
@@ -153,21 +173,34 @@ function createStudioIdeFileAndTerminalActions(api: PlatformApiClient, kernel: S
     if (!trimmed) {
       return;
     }
+    const projectId = kernel.getState().activeWorkspace?.id;
+    const work = beginProjectWork(kernel);
+    const editedBefore = kernel.handEdits.ownsCrash();
+    typedCommand = trimmed;
+    kernel.handEdits.started();
     try {
       const controller = await kernel.ensureStudioController();
       kernel.setState({ urgentAlert: null, announcement: `Running: ${trimmed}` });
-      const result = await controller.runShell(trimmed, { cwd: "." });
+      const before = controller.getSnapshot().files;
+      const result = await controller.runShell(trimmed, { cwd: ".", signal: work.signal });
+      if (work.signal.aborted) return;
       const snap = controller.getSnapshot();
+      const changes = changesBetween(before, snap.files);
+      if (!isEmptyChange(changes)) recordHandEdit(projectId, changes);
+      else if (!editedBefore) kernel.handEdits.aiTookOver();
       kernel.setState({
         files: snap.files,
         envVars: snap.envVars,
         fileTree: buildLocalFileTree(snap.files),
         announcement:
-          result.exitCode && result.exitCode !== 0
-            ? `Command exited with status ${String(result.exitCode)}: ${trimmed}`
-            : `Completed: ${trimmed}`,
+          result.exitCode === STOPPED_EXIT_CODE
+            ? `Stopped: ${trimmed}`
+            : result.exitCode
+              ? `Command exited with status ${String(result.exitCode)}: ${trimmed}`
+              : `Completed: ${trimmed}`,
       });
     } catch (err) {
+      if (work.signal.aborted) return;
       const message = err instanceof Error ? err.message : `Command failed: ${trimmed}`;
       const cur = kernel.getState();
       kernel.setState({
@@ -178,6 +211,16 @@ function createStudioIdeFileAndTerminalActions(api: PlatformApiClient, kernel: S
         announcement: message,
       });
     }
+  };
+
+  const stopTerminalCommand = (): void => {
+    const controller = kernel.getStudioController();
+    const typed = controller
+      ?.getSnapshot()
+      .activeProcesses.findLast(
+        ({ command, isDevServer, running }) => running && !isDevServer && command === typedCommand,
+      );
+    if (typed) controller?.stopProcess(typed.id);
   };
 
   const renameFile = async (rawOldPath: string, rawNewPath: string): Promise<void> => {
@@ -192,115 +235,34 @@ function createStudioIdeFileAndTerminalActions(api: PlatformApiClient, kernel: S
       kernel.setState({ urgentAlert: `Unlock ${oldPath} before renaming.` });
       return;
     }
+    if (Object.hasOwn(cur.files, newPath)) {
+      kernel.setState({ urgentAlert: `${newPath} already exists. Choose another name.` });
+      return;
+    }
     const content = cur.files[oldPath];
     if (content === undefined) return;
-    try {
-      const controller = await kernel.ensureStudioController();
-      await controller.writeFile(newPath, content);
-      await controller.deleteFile(oldPath);
-      const nextFiles: Record<string, string> = { ...kernel.getState().files };
-      delete nextFiles[oldPath];
-      nextFiles[newPath] = content;
-      const nextLocked = kernel
-        .getState()
-        .lockedFiles.map((item) => (item === oldPath ? newPath : item));
-      const wsId = kernel.getState().activeWorkspace?.id;
-      if (wsId) saveLockedFiles(wsId, nextLocked);
-      controller.selectFile(newPath);
-      kernel.setState({
-        files: nextFiles,
-        fileTree: buildLocalFileTree(nextFiles),
-        selectedFilePath: newPath,
-        lockedFiles: nextLocked,
-        urgentAlert: null,
-        announcement: `Renamed ${oldPath} to ${newPath}.`,
-      });
-      persistWorkspaceFiles(nextFiles);
-    } catch (err) {
-      kernel.setState({
-        urgentAlert: err instanceof Error ? err.message : `Failed to rename ${oldPath}.`,
-      });
-    }
+    await changeByHand(
+      { files: { [newPath]: content }, deletedPaths: [oldPath] },
+      async (controller) => {
+        await controller.writeFile(newPath, content);
+        await controller.deleteFile(oldPath);
+        controller.selectFile(newPath);
+      },
+      () => {
+        const { activeWorkspace, lockedFiles } = kernel.getState();
+        const nextLocked = lockedFiles.map((item) => (item === oldPath ? newPath : item));
+        if (activeWorkspace) saveLockedFiles(activeWorkspace.id, nextLocked);
+        return {
+          selectedFilePath: newPath,
+          lockedFiles: nextLocked,
+          announcement: `Renamed ${oldPath} to ${newPath}.`,
+        };
+      },
+      `Failed to rename ${oldPath}.`,
+    );
   };
 
-  return { createFile, renameFile, deleteFile, runTerminalCommand };
-}
-
-function resolveDevServerCommand(files: Readonly<Record<string, string>>): string | null {
-  const rawPkg = files["package.json"];
-  if (typeof rawPkg !== "string" || !rawPkg.trim()) {
-    return null;
-  }
-  try {
-    const parsed = JSON.parse(rawPkg) as {
-      readonly scripts?: Readonly<Record<string, unknown>>;
-    };
-    const scripts = parsed.scripts;
-    if (scripts && typeof scripts === "object") {
-      if (typeof scripts.dev === "string" && scripts.dev.trim().length > 0) {
-        return "npm run dev";
-      }
-      if (typeof scripts.start === "string" && scripts.start.trim().length > 0) {
-        return "npm start";
-      }
-      if (typeof scripts.preview === "string" && scripts.preview.trim().length > 0) {
-        return "npm run preview";
-      }
-    }
-  } catch {
-    return "npm run dev";
-  }
-  return "npm run dev";
-}
-
-const runningWork = new WeakMap<StoreKernel, Set<AbortController>>();
-
-export function beginProjectWork(kernel: StoreKernel): AbortController {
-  const work = new AbortController();
-  runningWork.set(kernel, (runningWork.get(kernel) ?? new Set()).add(work));
-  return work;
-}
-
-export async function clearOpenProject(kernel: StoreKernel): Promise<void> {
-  runningWork.get(kernel)?.forEach((work) => work.abort());
-  runningWork.delete(kernel);
-  const controller = kernel.getStudioController();
-  if (controller) {
-    controller.stopAllDevServers();
-    await controller.mountFiles({}, { replace: true });
-  }
-  kernel.setState({
-    busyChat: false,
-    streamingDraft: null,
-    unsentPrompt: null,
-    files: {},
-    fileTree: [],
-    envVars: {},
-    selectedFilePath: null,
-    lockedFiles: [],
-    contextFiles: [],
-    autoRepair: DEFAULT_REPAIR,
-  });
-}
-
-export async function closeHomeProject(kernel: StoreKernel): Promise<void> {
-  if (kernel.getState().activeWorkspace?.mode !== "chat") return;
-  await clearOpenProject(kernel);
-  kernel.setState({ activeWorkspace: null, messages: [], snapshotHistory: DEFAULT_SNAPSHOT_HISTORY, urgentAlert: null });
-}
-
-export async function startAppPreview(
-  controller: VivariStudioController,
-  files: Readonly<Record<string, string>>,
-  options?: { readonly installed?: boolean; readonly signal?: AbortSignal },
-): Promise<void> {
-  const command = resolveDevServerCommand(files);
-  if (!command || controller.getSnapshot().activePreviewUrl) return;
-  if (!options?.installed) {
-    const install = await controller.runShell("npm install", { cwd: ".", signal: options?.signal });
-    if (install.exitCode !== 0) return;
-  }
-  await controller.runShell(command, { cwd: ".", waitForServerReady: true, signal: options?.signal });
+  return { createFile, updateFileContent, renameFile, deleteFile, runTerminalCommand, stopTerminalCommand };
 }
 
 function createWorkspaceCrudActions(
@@ -339,6 +301,7 @@ function createWorkspaceCrudActions(
       return;
     }
     try {
+      if (await kernel.saves.flush(workspaceId)) return;
       const duplicated = await api.duplicateWorkspace(workspaceId);
       const cur = kernel.getState();
       kernel.setState({
@@ -363,21 +326,11 @@ function createWorkspaceCrudActions(
       const cur = kernel.getState();
       const remaining = cur.workspaces.filter((item) => item.id !== workspaceId);
       const deletingActive = cur.activeWorkspace?.id === workspaceId;
+      kernel.saves.closeProject(workspaceId);
+      if (deletingActive) await clearOpenProject(kernel);
       kernel.setState({
         workspaces: remaining,
-        ...(deletingActive
-          ? {
-              activeWorkspace: null,
-              messages: [],
-              files: {},
-              fileTree: [],
-              selectedFilePath: null,
-              inspectorEnabled: false,
-              selectedElement: null,
-              snapshotHistory: DEFAULT_SNAPSHOT_HISTORY,
-              autoRepair: DEFAULT_REPAIR,
-            }
-          : {}),
+        ...(deletingActive ? { inspectorEnabled: false, selectedElement: null } : {}),
         urgentAlert: null,
         announcement: "Deleted workspace.",
       });
@@ -456,28 +409,19 @@ function createHistoryActions(
     const workspaceId = state.activeWorkspace?.id;
     if (!workspaceId || !api.createCheckpoint) return;
     try {
+      await kernel.saves.flush(workspaceId);
       const controller = kernel.getStudioController();
       const exported = controller ? await controller.exportSnapshot() : { files: state.files };
       const freeMode = resolveFreeWriteMode(state);
       const label = rawLabel?.trim();
       const res = await api.createCheckpoint(workspaceId, {
         ...(label ? { label } : {}),
-        files: exported.files,
+        files: withoutEnvValues(exported.files),
         ...(freeMode ? { freeMode } : {}),
         ...(freeMode === "starter" ? { freeStarter: true } : {}),
       });
-      const cur = kernel.getState();
-      const others = cur.snapshotHistory.snapshots
-        .filter((item) => item.id !== res.snapshot.id)
-        .map((item) => ({ ...item, isLatest: false }));
+      if (kernel.getState().activeWorkspace?.id === workspaceId) showNewestVersion(kernel, res.snapshot);
       kernel.setState({
-        activeWorkspace: cur.activeWorkspace
-          ? { ...cur.activeWorkspace, lastSnapshotId: res.snapshot.id }
-          : cur.activeWorkspace,
-        snapshotHistory: {
-          ...cur.snapshotHistory,
-          snapshots: [{ ...res.snapshot, isLatest: true }, ...others],
-        },
         urgentAlert: null,
         announcement: `Saved checkpoint ${res.snapshot.label}.`,
       });
@@ -500,7 +444,9 @@ function createHistoryActions(
       urgentAlert: null,
     });
     try {
+      await kernel.saves.flush(workspaceId);
       const res = await api.rewindWorkspace(workspaceId, input);
+      if (res.files) kernel.saves.forget(workspaceId);
       const controller = await kernel.ensureStudioController();
       let nextFiles = kernel.getState().files;
       if (res.files) {
@@ -548,6 +494,7 @@ function createHistoryActions(
     const workspaceId = state.activeWorkspace?.id;
     if (!workspaceId || !api.forkWorkspace) return;
     try {
+      if (await kernel.saves.flush(workspaceId)) return;
       const freeMode = resolveFreeWriteMode(state);
       const res = await api.forkWorkspace(workspaceId, {
         ...(input?.title ? { title: input.title } : {}),
@@ -586,12 +533,15 @@ function createImportExportActions(
 ) {
   const importProjectFiles = async (
     title: string,
-    files: Readonly<Record<string, string>>,
+    importedFiles: Readonly<Record<string, string>>,
   ): Promise<boolean> => {
-    if (Object.keys(files).length === 0) {
+    if (Object.keys(importedFiles).length === 0) {
       kernel.setState({ urgentAlert: "No supported text files were found to import." });
       return false;
     }
+    const isPlainPage =
+      importedFiles["index.html"] !== undefined && importedFiles["package.json"] === undefined;
+    const files = isPlainPage ? { ...importedFiles, "package.json": HTML_PAGE_PACKAGE } : importedFiles;
     try {
       if (!kernel.getState().auth.authenticated) {
         if (kernel.getState().health?.allowDemoMode === false) {
@@ -631,8 +581,11 @@ function createImportExportActions(
         contextFiles: [],
         openModal: null,
         urgentAlert: null,
-        announcement: `Imported ${cleanTitle} (${Object.keys(files).length} files).`,
+        announcement: isPlainPage
+          ? `Imported ${cleanTitle}. Added package.json, so the page can start here.`
+          : `Imported ${cleanTitle} (${Object.keys(files).length} files).`,
       });
+      kernel.handEdits.started();
       kernel.transitionToStudio(workspace.id, "STUDIO_BOOTING");
       const controller = await kernel.ensureStudioController();
       await controller.mountFiles(files, { replace: true, reloadPreview: true });
@@ -658,7 +611,15 @@ function createImportExportActions(
         repoUrl: cleanUrl,
         ...(branch?.trim() ? { branch: branch.trim() } : {}),
       });
-      return await importProjectFiles(res.title, res.files);
+      const imported = await importProjectFiles(res.title, res.files);
+      if (imported && res.leftOut.length > 0) {
+        kernel.setState({
+          urgentAlert: `Left out: ${listFileNames(res.leftOut)}. The app may not work without ${
+            res.leftOut.length === 1 ? "it" : "them"
+          }. Only text files up to 200 KB can be imported.`,
+        });
+      }
+      return imported;
     } catch (err) {
       kernel.setState({
         urgentAlert: err instanceof Error ? err.message : "Could not import GitHub repository.",
@@ -829,7 +790,9 @@ export function createWorkspaceParityActions(
       urgentAlert: null,
     });
     try {
+      await kernel.saves.flush(workspaceId);
       const restored = await api.restoreSnapshot(workspaceId, snapshotId);
+      kernel.saves.forget(workspaceId);
       const controller = await kernel.ensureStudioController();
       await controller.restoreSnapshot(restored.files, { preserveEnvVars: true, reloadPreview: true });
       const exported = await controller.exportSnapshot();
@@ -861,101 +824,36 @@ export function createWorkspaceParityActions(
     }
   };
 
-  const saveEnvVars = async (vars: Readonly<Record<string, string>>): Promise<void> => {
+  const saveEnvVars = async (vars: Readonly<Record<string, string>>): Promise<boolean> => {
+    const projectId = kernel.getState().activeWorkspace?.id;
     try {
       const controller = await kernel.ensureStudioController();
       await controller.setEnvVars(vars, { replace: true, reloadPreview: true });
       const snap = await controller.exportSnapshot();
+      if (projectId) kernel.saves.keepEnvFile(projectId, snap.files);
       kernel.setState({
         files: snap.files,
         envVars: controller.getEnvVars(),
         fileTree: buildLocalFileTree(snap.files),
         announcement: `Saved ${Object.keys(vars).length} environment variables to .env.local.`,
       });
+      return true;
     } catch (err) {
       kernel.setState({
         urgentAlert: err instanceof Error ? err.message : "Could not update environment variables.",
       });
+      return false;
     }
   };
 
-  const openWorkspaceWithTab = async (
-    workspaceId: string,
-    initialTab?: StudioTab,
-  ): Promise<void> => {
-    const { activeWorkspace, route } = kernel.getState();
-    if (route.kind !== "studio" || route.workspaceId !== workspaceId) kernel.setState({ urgentAlert: null });
-    kernel.transitionToStudio(workspaceId, "STUDIO_BOOTING");
-    if (activeWorkspace?.id !== workspaceId) await clearOpenProject(kernel);
-    kernel.setState({
-      autoRepair: DEFAULT_REPAIR,
-      snapshotHistory: DEFAULT_SNAPSHOT_HISTORY,
-      ...(initialTab ? { activeTab: initialTab } : {}),
-    });
-    try {
-      const [detail, snapshot, snapshotList, backendOverviewRes] = await Promise.all([
-        api.getWorkspace(workspaceId),
-        api.getLatestSnapshot(workspaceId),
-        api.listSnapshots ? api.listSnapshots(workspaceId).catch(() => null) : Promise.resolve(null),
-        api.getVibeCloudBackendOverview
-          ? api.getVibeCloudBackendOverview(workspaceId).catch(() => null)
-          : Promise.resolve(null),
-      ]);
-      const controller = await kernel.ensureStudioController();
-      if (snapshot && Object.keys(snapshot.files).length > 0) {
-        await controller.mountFiles(snapshot.files, { replace: true, reloadPreview: true });
-      }
-      const files = snapshot?.files ?? kernel.getState().files;
-      const curCloud = kernel.getState().cloud;
-      const lockedFiles = loadLockedFiles(detail.workspace.id);
-      kernel.setState({
-        activeWorkspace: detail.workspace,
-        messages: detail.messages,
-        files,
-        envVars: controller.getEnvVars(),
-        fileTree: buildLocalFileTree(files),
-        selectedFilePath: Object.keys(files)[0] ?? null,
-        lockedFiles,
-        contextFiles: [],
-        cloud: {
-          ...curCloud,
-          vibecloud: {
-            ...curCloud.vibecloud,
-            backend: null,
-            backendOverview: backendOverviewRes?.overview ?? null,
-            backendCapabilities:
-              backendOverviewRes?.backend?.capabilities ?? curCloud.vibecloud.backendCapabilities,
-            backendError: null,
-          },
-        },
-        snapshotHistory: {
-          ...DEFAULT_SNAPSHOT_HISTORY,
-          snapshots: snapshotList?.snapshots ?? [],
-        },
-        viewState: "STUDIO_READY",
-      });
-      if (onWorkspaceOpened) {
-        void onWorkspaceOpened(workspaceId);
-      }
-      await ensureWorkspacePreviewRunning(controller, detail.workspace.id, files);
-    } catch (err) {
-      if (err instanceof ApiHttpError && err.status === 404) {
-        kernel.setState({ route: { kind: "unavailable", reason: "project" } });
-        return;
-      }
-      kernel.setState({
-        urgentAlert: err instanceof Error ? err.message : "Could not open workspace.",
-        viewState: "STUDIO_READY",
-      });
-    }
-  };
+  const { openWorkspace, openWorkspaceTab, stopOpening } = createOpenProjectActions(
+    api,
+    kernel,
+    ensureWorkspacePreviewRunning,
+    onWorkspaceOpened,
+  );
 
-  const openWorkspace = (workspaceId: string): Promise<void> => openWorkspaceWithTab(workspaceId);
-
-  const openWorkspaceTab = (workspaceId: string, tab: StudioTab): Promise<void> =>
-    openWorkspaceWithTab(workspaceId, tab);
-
-  const ideActions = createStudioIdeFileAndTerminalActions(api, kernel);
+  const ideActions = createStudioIdeFileAndTerminalActions(kernel);
   const crudActions = createWorkspaceCrudActions(api, kernel, openWorkspace);
   const historyActions = createHistoryActions(
     api,
@@ -972,6 +870,7 @@ export function createWorkspaceParityActions(
   return {
     openWorkspace,
     openWorkspaceTab,
+    stopOpening,
     refreshSnapshots,
     inspectSnapshot,
     restoreSnapshot,

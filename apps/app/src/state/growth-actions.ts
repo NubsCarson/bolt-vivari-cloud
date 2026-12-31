@@ -14,25 +14,27 @@ import type {
 } from "@repo/contracts";
 import type { PlatformApiClient } from "../api/client.ts";
 import { buildLocalFileTree } from "../vivari/bridge.ts";
-import { clearOpenProject } from "./parity-actions.ts";
+import { changesByFileOps } from "./project-saves.ts";
+import { clearOpenProject } from "./project-work.ts";
 import type { StoreKernel } from "./types.ts";
 
 async function applyInjectedFileOps(
-  api: PlatformApiClient,
   kernel: StoreKernel,
   workspaceId: string,
   fileOps: readonly ChatFileAction[],
 ): Promise<void> {
   if (fileOps.length === 0) return;
-  const controller = await kernel.ensureStudioController();
-  await controller.applyFileOps(fileOps);
-  const nextSnap = await controller.exportSnapshot();
-  kernel.setState({
-    files: nextSnap.files,
-    fileTree: buildLocalFileTree(nextSnap.files),
-    selectedFilePath: fileOps[0]?.path ?? kernel.getState().selectedFilePath,
-  });
-  void api.saveSnapshot(workspaceId, nextSnap).catch(() => undefined);
+  if (kernel.getState().activeWorkspace?.id === workspaceId) {
+    const controller = await kernel.ensureStudioController();
+    await controller.applyFileOps(fileOps);
+    const nextSnap = await controller.exportSnapshot();
+    kernel.setState({
+      files: nextSnap.files,
+      fileTree: buildLocalFileTree(nextSnap.files),
+      selectedFilePath: fileOps[0]?.path ?? kernel.getState().selectedFilePath,
+    });
+  }
+  await kernel.saves.saveVersion(workspaceId, changesByFileOps(fileOps));
 }
 
 async function resolveCurrentWorkspaceFiles(kernel: StoreKernel): Promise<Readonly<Record<string, string>>> {
@@ -148,7 +150,7 @@ function createGrowthKitActions(
     try {
       const files = input?.files ?? (await resolveCurrentWorkspaceFiles(kernel));
       const result = await api.injectViralGrowth(workspaceId, { ...input, files });
-      await applyInjectedFileOps(api, kernel, workspaceId, result.fileOps);
+      await applyInjectedFileOps(kernel, workspaceId, result.fileOps);
       const cur = kernel.getState();
       kernel.setState({
         growth: {
@@ -178,7 +180,7 @@ function createGrowthKitActions(
     try {
       const files = input.files ?? (await resolveCurrentWorkspaceFiles(kernel));
       const result = await api.injectStripePaywall(workspaceId, { ...input, files });
-      await applyInjectedFileOps(api, kernel, workspaceId, result.fileOps);
+      await applyInjectedFileOps(kernel, workspaceId, result.fileOps);
       const cur = kernel.getState();
       kernel.setState({
         growth: {

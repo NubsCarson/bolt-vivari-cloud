@@ -4,7 +4,7 @@ import type {
   PersonalContextProfile,
   StudioViewState,
 } from "@repo/contracts";
-import { type PlatformApiClient, createPlatformApiClient } from "../api/client.ts";
+import { type PlatformApiClient, UnreachableError, createPlatformApiClient } from "../api/client.ts";
 import { saveLockedFiles } from "../lib/project-import.ts";
 import {
   buildPuterAuthBridgeUrl,
@@ -19,10 +19,14 @@ import {
   buildLocalFileTree,
   loadVivariStudioModule,
 } from "../vivari/bridge.ts";
-import { createChatAndRepairActions, savePendingPrompt } from "./chat-actions.ts";
+import { createChatAndRepairActions } from "./chat-actions.ts";
 import { createCloudAndBillingActions, deriveGitHubDeployState } from "./cloud-billing-actions.ts";
 import { createGrowthActions } from "./growth-actions.ts";
-import { closeHomeProject, createWorkspaceParityActions } from "./parity-actions.ts";
+import { createHandEdits } from "./hand-edits.ts";
+import { createWorkspaceParityActions } from "./parity-actions.ts";
+import { clearPendingPrompt, consumePendingPrompt, forgetRunningPrompt, keepRunningPrompt, savePendingPrompt } from "./pending-prompt.ts";
+import { createProjectSaves } from "./project-saves.ts";
+import { clearOpenProject, closeHomeProject } from "./project-work.ts";
 import {
   DEFAULT_AUTH,
   DEFAULT_BYOK,
@@ -222,6 +226,7 @@ function createInitialSnapshot(): PlatformSnapshot {
     resolvedTheme: applyThemeToDocument(initialTheme),
     announcement: "",
     urgentAlert: null,
+    projectNotOpened: false,
   };
 }
 
@@ -382,23 +387,6 @@ async function fetchAuthenticatedData(
   });
 }
 
-const PENDING_PROMPT_STORAGE_KEY = "vibecel_pending_prompt";
-const PENDING_PROMPT_TTL_MS = 5 * 60 * 1000;
-
-interface PendingPromptRecord {
-  readonly prompt: string;
-  readonly forceStudio: boolean;
-}
-
-function clearPendingPrompt(): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.sessionStorage.removeItem(PENDING_PROMPT_STORAGE_KEY);
-  } catch {
-    return;
-  }
-}
-
 function consumeOAuthErrorFromLocation(): string | null {
   if (typeof window === "undefined") return null;
   try {
@@ -417,36 +405,6 @@ function consumeOAuthErrorFromLocation(): string | null {
     window.history.replaceState({}, "", nextUrl);
     return description || `Google sign-in did not complete (${errorCode}).`;
   } catch {
-    return null;
-  }
-}
-
-function consumePendingPrompt(): PendingPromptRecord | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = window.sessionStorage.getItem(PENDING_PROMPT_STORAGE_KEY);
-    clearPendingPrompt();
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as {
-      readonly prompt?: unknown;
-      readonly forceStudio?: unknown;
-      readonly savedAt?: unknown;
-    };
-    if (typeof parsed.prompt !== "string" || !parsed.prompt.trim()) {
-      return null;
-    }
-    if (typeof parsed.savedAt === "number") {
-      const age = Date.now() - parsed.savedAt;
-      if (!Number.isFinite(age) || age < 0 || age > PENDING_PROMPT_TTL_MS) {
-        return null;
-      }
-    }
-    return {
-      prompt: parsed.prompt.trim(),
-      forceStudio: Boolean(parsed.forceStudio),
-    };
-  } catch {
-    clearPendingPrompt();
     return null;
   }
 }
@@ -497,19 +455,6 @@ async function downloadZipFromController(
   }
 }
 
-async function writeFileSafely(
-  controller: VivariStudioController | null,
-  filePath: string,
-  content: string,
-  setState: (patch: Partial<PlatformSnapshot>) => void,
-): Promise<void> {
-  try {
-    await controller?.writeFile(filePath, content);
-  } catch (err) {
-    setState({ urgentAlert: err instanceof Error ? err.message : "Failed to save file." });
-  }
-}
-
 function syncControllerSnapshot(
   controller: VivariStudioController,
   getState: () => PlatformSnapshot,
@@ -557,9 +502,12 @@ function syncControllerSnapshot(
 }
 
 function attachWindowStoreHandlers(
-  getState: () => PlatformSnapshot,
-  setState: (patch: Partial<PlatformSnapshot>) => void,
-  openWorkspace: (workspaceId: string) => Promise<void>,
+  { getState, saves, setState }: StoreKernel,
+  actions: {
+    readonly openWorkspace: (workspaceId: string) => Promise<void>;
+    readonly stopOpening: () => void;
+    readonly reconnect: () => void;
+  },
 ): () => void {
   if (typeof window === "undefined") {
     return () => undefined;
@@ -568,20 +516,38 @@ function attachWindowStoreHandlers(
     const nextRoute = parseRouteFromLocation();
     const cur = getState();
     if (nextRoute.kind === "home") {
+      actions.stopOpening();
       setState({ route: nextRoute, viewState: deriveHomeViewState(cur.auth, cur.context), urgentAlert: null });
     } else if (nextRoute.kind !== "studio") {
       setState({ route: nextRoute });
     } else if (!cur.auth.authenticated) {
       setState({ route: { kind: "unavailable", reason: "sign_in" } });
     } else {
-      void openWorkspace(nextRoute.workspaceId);
+      void actions.openWorkspace(nextRoute.workspaceId);
     }
+  };
+  const saveNow = async () => {
+    const problem = await saves.flush(getState().activeWorkspace?.id);
+    setState(problem ? { urgentAlert: problem } : { announcement: "Saved." });
+  };
+  const onOnline = () => {
+    saves.retry();
+    actions.reconnect();
+  };
+  const onLeave = () => {
+    if (document.visibilityState === "hidden") saves.leavePage();
+  };
+  const onBeforeUnload = (event: BeforeUnloadEvent) => {
+    if (saves.warnsBeforeLeaving()) event.preventDefault();
   };
   const onKeyDown = (event: KeyboardEvent) => {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
       event.preventDefault();
       const cur = getState();
       setState({ openModal: cur.openModal === "command" ? null : "command" });
+    } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s" && getState().route.kind === "studio") {
+      event.preventDefault();
+      void saveNow();
     } else if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key === "\\") {
       event.preventDefault();
       const cur = getState();
@@ -595,9 +561,17 @@ function attachWindowStoreHandlers(
   };
   window.addEventListener("popstate", onPopState);
   window.addEventListener("keydown", onKeyDown);
+  window.addEventListener("online", onOnline);
+  window.addEventListener("pagehide", saves.leavePage);
+  window.addEventListener("beforeunload", onBeforeUnload);
+  document.addEventListener("visibilitychange", onLeave);
   return () => {
     window.removeEventListener("popstate", onPopState);
     window.removeEventListener("keydown", onKeyDown);
+    window.removeEventListener("online", onOnline);
+    window.removeEventListener("pagehide", saves.leavePage);
+    window.removeEventListener("beforeunload", onBeforeUnload);
+    document.removeEventListener("visibilitychange", onLeave);
   };
 }
 
@@ -639,10 +613,10 @@ async function runHydrateFlow(
   openWorkspace: (workspaceId: string) => Promise<void>,
   sendPrompt: (prompt: string, forceStudio?: boolean) => Promise<void>,
   refreshPuterAuth: () => Promise<void>,
-): Promise<void> {
+): Promise<"reached" | "unreachable"> {
   if (getState().route.kind === "puter_auth") {
     setState({ initialized: true });
-    return;
+    return "reached";
   }
   const oauthError = consumeOAuthErrorFromLocation();
   try {
@@ -671,7 +645,10 @@ async function runHydrateFlow(
         }
       } else if (!auth.isDemo && !oauthError) {
         const pending = consumePendingPrompt();
-        if (pending) {
+        if (pending?.projectId) {
+          keepRunningPrompt(pending.projectId, pending.prompt);
+          await openWorkspace(pending.projectId);
+        } else if (pending) {
           const canRunNow =
             hasActivePaidEntitlement(cur) ||
             cur.puter.signedIn ||
@@ -696,13 +673,18 @@ async function runHydrateFlow(
         }
       }
     }
-  } catch {
+    return "reached";
+  } catch (error) {
+    const unreachable = error instanceof UnreachableError;
+    const alert = oauthError ?? (unreachable ? error.message : null);
     setState({
       initialized: true,
       auth: DEFAULT_AUTH,
-      ...(oauthError ? { urgentAlert: oauthError } : {}),
+      ...(alert ? { urgentAlert: alert } : {}),
+      projectNotOpened: unreachable && getState().route.kind === "studio",
       viewState: "ANON_HOME",
     });
+    return unreachable ? "unreachable" : "reached";
   }
 }
 
@@ -883,6 +865,41 @@ async function bootOrSayWhy(
   }
 }
 
+// spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+function createConnectionActions(
+  kernel: StoreKernel,
+  openProject: (workspaceId: string) => Promise<void>,
+  start: () => Promise<"reached" | "unreachable">,
+) {
+  let startedOffline = false;
+  const hydrate = async (): Promise<void> => {
+    startedOffline = (await start()) === "unreachable";
+  };
+  const startAgain = async (): Promise<void> => {
+    kernel.setState({ urgentAlert: null, projectNotOpened: false });
+    await hydrate();
+  };
+  const openWorkspace = (workspaceId: string): Promise<void> =>
+    startedOffline ? startAgain() : openProject(workspaceId);
+  const reconnect = (): void => {
+    const { projectNotOpened, route } = kernel.getState();
+    if (startedOffline) void startAgain();
+    else if (projectNotOpened && route.kind === "studio") void openProject(route.workspaceId);
+  };
+  return { hydrate, openWorkspace, reconnect };
+}
+
+async function signOut(api: PlatformApiClient, kernel: StoreKernel): Promise<string | null> {
+  const projectId = kernel.getState().activeWorkspace?.id;
+  await clearOpenProject(kernel).catch(() => undefined);
+  const notSaved = await kernel.saves.flush();
+  await api.logout().catch(() => undefined);
+  kernel.saves.closeAll();
+  clearPendingPrompt();
+  if (projectId) forgetRunningPrompt(projectId);
+  return notSaved;
+}
+
 export function createPlatformStore(
   api: PlatformApiClient = createPlatformApiClient(),
   options?: {
@@ -955,6 +972,7 @@ export function createPlatformStore(
   };
 
   const returnHome = () => {
+    parityActions.stopOpening();
     studioController?.setInspectorMode?.(false);
     pushBrowserPath("/");
     runWithViewTransition(() => {
@@ -974,19 +992,22 @@ export function createPlatformStore(
   const startDemoMode = (): Promise<void> =>
     runStartDemoFlow(api, () => state, setState, startGoogleAuth);
 
+  const storeAccess = { getState: () => state, setState, getStudioController: () => studioController };
   const kernel: StoreKernel = {
-    getState: () => state,
-    setState,
+    ...storeAccess,
     ensureStudioController,
-    getStudioController: () => studioController,
     startDemoMode,
     startGoogleAuth,
     returnHome,
     transitionToStudio,
+    saves: createProjectSaves(api, storeAccess),
+    handEdits: createHandEdits(storeAccess),
     applyEnvToWorkspace: async (env) => {
+      const projectId = state.activeWorkspace?.id;
       const controller = await ensureStudioController();
       await controller.setEnvVars(env, { replace: false, reloadPreview: true });
       const snap = await controller.exportSnapshot();
+      if (projectId) kernel.saves.keepEnvFile(projectId, snap.files);
       setState({
         files: snap.files,
         envVars: controller.getEnvVars(),
@@ -1018,7 +1039,7 @@ export function createPlatformStore(
     growthActions.refreshWorkspaceGrowth,
   );
 
-  const hydrate = (): Promise<void> =>
+  const { hydrate, openWorkspace, reconnect } = createConnectionActions(kernel, parityActions.openWorkspace, () =>
     runHydrateFlow(
       api,
       () => state,
@@ -1026,13 +1047,14 @@ export function createPlatformStore(
       parityActions.openWorkspace,
       chatActions.sendPrompt,
       puterActions.refreshPuterAuth,
-    );
+    ));
 
   return {
     subscribe: (listener) => {
       listeners.add(listener);
       if (listeners.size === 1) {
-        detachWindowHandlers = attachWindowStoreHandlers(() => state, setState, parityActions.openWorkspace);
+        const { stopOpening } = parityActions;
+        detachWindowHandlers = attachWindowStoreHandlers(kernel, { openWorkspace, stopOpening, reconnect });
       }
       if (!hydrated && options?.autoHydrate !== false) {
         hydrated = hydrate();
@@ -1051,16 +1073,18 @@ export function createPlatformStore(
     startGoogleAuth,
     logout: async () => {
       setState({ busyAuth: true });
-      await api.logout().catch(() => undefined);
+      const notSaved = await signOut(api, kernel);
       dropStudioController();
       clearedTerminalCount = 0;
       pushBrowserPath("/");
       setState({
         ...createInitialSnapshot(),
         initialized: true,
+        health: state.health,
         theme: state.theme,
         resolvedTheme: state.resolvedTheme,
         announcement: "Signed out and cleared session.",
+        urgentAlert: notSaved ? "Your last changes could not be saved before you signed out." : null,
       });
     },
     ...uiControlActions,
@@ -1071,13 +1095,6 @@ export function createPlatformStore(
     selectFile: (filePath) => {
       studioController?.selectFile(filePath);
       setState({ selectedFilePath: filePath });
-    },
-    updateFileContent: async (filePath, content) => {
-      const nextFiles = { ...state.files, [filePath]: content };
-      setState({ files: nextFiles, fileTree: buildLocalFileTree(nextFiles) });
-      chatActions.handEdits.started();
-      await writeFileSafely(studioController, filePath, content, setState);
-      void chatActions.handEdits.saved();
     },
     clearTerminal: () => {
       clearedTerminalCount = studioController?.getSnapshot().terminalChunks.length ?? 0;
@@ -1105,6 +1122,7 @@ export function createPlatformStore(
     returnHome: () => { returnHome(); void growthActions.refreshPortfolio(); },
     startNewProject: async () => { await closeHomeProject(kernel); returnHome(); void growthActions.refreshPortfolio(); },
     ...parityActions,
+    openWorkspace,
     attachPreviewIframe: (frame) => {
       attachedIframe = frame;
       detachIframeFromController?.();
