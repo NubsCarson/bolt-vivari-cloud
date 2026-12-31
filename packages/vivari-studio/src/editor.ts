@@ -1,4 +1,4 @@
-import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { css } from "@codemirror/lang-css";
 import { html } from "@codemirror/lang-html";
 import { javascript } from "@codemirror/lang-javascript";
@@ -18,6 +18,7 @@ export interface MountCodeEditorOptions {
 export interface MountedCodeEditor {
   setDocument(filePath: string, content: string): void;
   setTheme(theme: "light" | "dark"): void;
+  showLine(line: number): void;
   focus(): void;
   dispose(): void;
 }
@@ -128,7 +129,8 @@ export function mountCodeEditor(container: HTMLElement, options: MountCodeEditor
       lineNumbers(),
       highlightActiveLine(),
       history(),
-      keymap.of([...defaultKeymap, ...historyKeymap]),
+      keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
+      EditorView.contentAttributes.of({ "aria-label": "Code. Tab indents the line. To leave, press Escape and then Tab." }),
       languageCompartment.of(languageExtensionFor(options.filePath)),
       themeCompartment.of(buildEditorTheme(options.theme ?? "dark")),
       EditorState.readOnly.of(options.readOnly ?? false),
@@ -162,6 +164,10 @@ export function mountCodeEditor(container: HTMLElement, options: MountCodeEditor
       view.dispatch({
         effects: themeCompartment.reconfigure(buildEditorTheme(theme)),
       });
+    },
+    showLine(line: number): void {
+      const { from } = view.state.doc.line(Math.min(Math.max(line, 1), view.state.doc.lines));
+      view.dispatch({ selection: { anchor: from }, effects: EditorView.scrollIntoView(from, { y: "center" }) });
     },
     focus(): void {
       view.focus();
