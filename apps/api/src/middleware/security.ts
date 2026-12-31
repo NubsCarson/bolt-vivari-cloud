@@ -29,6 +29,10 @@ export function jsonResponse(
   return new Response(JSON.stringify(body), { status, headers });
 }
 
+export function signedOutResponse(): Response {
+  return jsonResponse({ code: "UNAUTHORIZED", error: "You are signed out. Sign in again to go on." }, 401);
+}
+
 export function checkFetchMetadata(request: Request): Response | null {
   if (SAFE_METHODS.has(request.method.toUpperCase())) {
     return null;

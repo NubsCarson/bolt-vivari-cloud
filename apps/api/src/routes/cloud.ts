@@ -56,7 +56,7 @@ const CLOUD_CIPHER_PURPOSE_PREFIX = "cloud_connection";
 const MAX_LOGS_TAIL_LINES = 40;
 const MAX_DEPLOY_FILES = 500;
 const MAX_DEPLOY_BYTES = 8 * 1024 * 1024;
-const PAID_PLAN_REQUIRED_ERROR = "Active paid Pro or Scale plan with settled usage balance required.";
+const PAID_PLAN_REQUIRED_ERROR = "This needs an active Pro or Scale plan.";
 const MANAGED_PROVISIONING_DISABLED_ERROR =
   "Managed cloud provisioning and deployment is disabled pending launch approval.";
 const BYOK_DISABLED_ERROR = "Bring Your Own Key (BYOK) inference is disabled.";
