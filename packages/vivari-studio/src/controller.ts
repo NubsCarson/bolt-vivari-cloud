@@ -44,6 +44,7 @@ import {
   sendPreviewTheme,
   type PreviewOriginOptions,
 } from "./preview-bridge.ts";
+import { clearProjectFolder } from "./project-folder.ts";
 import {
   bootVivariRuntime,
   type VivariAdapterOptions,
@@ -206,6 +207,7 @@ interface ControllerCoreState {
   snapshot: VivariStudioSnapshot;
   runtime: VivariWorkspaceRuntime | null;
   bootPromise: Promise<void> | null;
+  folderWork: Promise<unknown>;
   visibleIframe: HTMLIFrameElement | null;
   detachRuntimeIframe: (() => void) | null;
   previewReadyOrigin: string | null;
@@ -412,6 +414,7 @@ function createCoreState(options: VivariStudioControllerOptions): ControllerCore
     runtimeCleanups: [],
     runtime: null,
     bootPromise: null,
+    folderWork: Promise.resolve(),
     visibleIframe: null,
     detachRuntimeIframe: null,
     previewReadyOrigin: null,
@@ -473,21 +476,31 @@ async function syncFsChange(core: ControllerCoreState, absolutePath: string): Pr
   }
 }
 
+async function bootIntoEmptyFolder(core: ControllerCoreState, signal?: AbortSignal): Promise<VivariWorkspaceRuntime> {
+  const booted = await (core.options.bootRuntime ?? bootVivariRuntime)({
+    workdir: core.workdir,
+    ...(core.options.explicitPreviewOrigin ? { explicitPreviewOrigin: core.options.explicitPreviewOrigin } : {}),
+    ...(core.options.currentOrigin ? { currentOrigin: core.options.currentOrigin } : {}),
+    ...(core.options.previewHost ? { previewHost: core.options.previewHost } : {}),
+    ...(signal ? { signal } : {}),
+  });
+  try {
+    await clearProjectFolder(booted, []);
+  } catch (error) {
+    booted.teardown();
+    throw error;
+  }
+  return booted;
+}
+
 async function bootCore(core: ControllerCoreState, signal?: AbortSignal): Promise<void> {
   if (core.runtime) return;
   if (core.bootPromise) return core.bootPromise;
 
-  const bootRuntimeFn = core.options.bootRuntime ?? bootVivariRuntime;
   emitSnapshot(core, { status: "booting", error: null });
   core.bootPromise = (async () => {
     try {
-      const booted = await bootRuntimeFn({
-        workdir: core.workdir,
-        ...(core.options.explicitPreviewOrigin ? { explicitPreviewOrigin: core.options.explicitPreviewOrigin } : {}),
-        ...(core.options.currentOrigin ? { currentOrigin: core.options.currentOrigin } : {}),
-        ...(core.options.previewHost ? { previewHost: core.options.previewHost } : {}),
-        ...(signal ? { signal } : {}),
-      });
+      const booted = await bootIntoEmptyFolder(core, signal);
       if (core.disposed) {
         booted.teardown();
         return;
@@ -899,6 +912,13 @@ function reloadActivePreviewInCore(core: ControllerCoreState, port?: number): vo
   }));
 }
 
+function inFolderOrder(core: ControllerCoreState, work: () => Promise<void>): Promise<void> {
+  if (!core.runtime) return work();
+  const run = core.folderWork.then(work);
+  core.folderWork = run.catch(() => undefined);
+  return run;
+}
+
 async function mountFilesInCore(
   core: ControllerCoreState,
   files: Readonly<Record<string, string>>,
@@ -913,11 +933,11 @@ async function mountFilesInCore(
   }
 
   if (mountOptions?.replace && core.runtime) {
-    for (const existingPath of Object.keys(core.snapshot.files)) {
-      if (!(existingPath in cleaned)) {
-        await core.runtime.rm(existingPath, { recursive: true, force: true });
-      }
+    const projectPaths = Object.keys(cleaned);
+    if (projectPaths.length === 0) {
+      for (const processId of core.processes.keys()) stopProcessInCore(core, processId);
     }
+    await clearProjectFolder(core.runtime, projectPaths);
   }
 
   if (core.runtime && Object.keys(cleaned).length > 0) {
@@ -1016,7 +1036,7 @@ export function createVivariStudioController(options: VivariStudioControllerOpti
   });
 
   const mountFiles = (files: Readonly<Record<string, string>>, mountOptions?: MountFilesOptions): Promise<void> =>
-    mountFilesInCore(core, files, mountOptions);
+    inFolderOrder(core, () => mountFilesInCore(core, files, mountOptions));
 
   const restoreSnapshot = async (
     files: Readonly<Record<string, string>>,
@@ -1027,10 +1047,7 @@ export function createVivariStudioController(options: VivariStudioControllerOpti
     if (preserveEnv && !(".env.local" in nextFiles) && Object.keys(core.customEnvVars).length > 0) {
       nextFiles[".env.local"] = formatEnvFile(core.customEnvVars);
     }
-    await mountFilesInCore(core, nextFiles, {
-      replace: true,
-      reloadPreview: restoreOptions?.reloadPreview ?? true,
-    });
+    await mountFiles(nextFiles, { replace: true, reloadPreview: restoreOptions?.reloadPreview ?? true });
   };
 
   const setEnvVars = async (

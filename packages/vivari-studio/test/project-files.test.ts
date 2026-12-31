@@ -1,0 +1,113 @@
+// spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+import fs from "node:fs";
+import path from "node:path";
+import { describe, expect, test } from "vitest";
+import { createVivariStudioController } from "../src/index.ts";
+import { createFolderRuntime, createProjectFolder, listFolder } from "./folder-runtime.ts";
+
+const SHOP = {
+  ".env.local": 'SHOP_SECRET="s3cret"\n',
+  "package.json": '{"name":"shop"}',
+  "package-lock.json": '{"name":"shop"}',
+  "vite.config.ts": "export default {};",
+  "src/shop/Cart.tsx": "cart",
+  "src/App.tsx": "shop",
+  "dist/index.html": "built shop",
+  ".git/config": "shop history",
+  "assets/logo.png": new Uint8Array([0x89, 0x50, 0, 1]),
+  "node_modules/react/index.js": "react",
+};
+const SHARED = [".vivari-request-shim.cjs", "node_modules/", "node_modules/react/", "node_modules/react/index.js"];
+
+function openTab(root: string) {
+  const runtime = createFolderRuntime(root);
+  return { runtime, controller: createVivariStudioController({ bootRuntime: () => Promise.resolve(runtime) }) };
+}
+
+const zipText = async (zip: Promise<Uint8Array>): Promise<string> => new TextDecoder("latin1").decode(await zip);
+
+describe("a project only holds its own files", () => {
+  test("a new build after a page load starts without the files of the project opened before", async () => {
+    const root = createProjectFolder(SHOP);
+    const { controller } = openTab(root);
+    await controller.boot();
+    expect(listFolder(root)).toEqual(SHARED);
+
+    await controller.applyFileOps([{ op: "write", path: "src/App.tsx", content: "coin flip" }]);
+    expect(await controller.exportSnapshot()).toEqual({ files: { "src/App.tsx": "coin flip" } });
+    const zip = await zipText(controller.exportZip());
+    expect(zip).toContain("coin flip");
+    expect(zip).not.toMatch(/SHOP_SECRET|shop|logo/);
+    expect((await controller.runShell("ls -A src")).output.trim()).toBe("App.tsx");
+    controller.dispose();
+  });
+
+  test("files written while the page is still starting stay, and a folder that cannot be cleared stops the start", async () => {
+    const root = createProjectFolder(SHOP);
+    const { controller } = openTab(root);
+    const starting = controller.boot();
+    await controller.mountFiles({ "src/App.tsx": "early" }, { replace: true });
+    await starting;
+    expect(listFolder(root)).toEqual([...SHARED, "src/", "src/App.tsx"]);
+    controller.dispose();
+
+    let closed = false;
+    const broken = createVivariStudioController({
+      bootRuntime: () =>
+        Promise.resolve({
+          ...createFolderRuntime(root),
+          rm: () => Promise.reject(new Error("locked")),
+          teardown: () => { closed = true; },
+        }),
+    });
+    await expect(broken.boot()).rejects.toThrow("locked");
+    expect([closed, broken.getSnapshot().status]).toEqual([true, "error"]);
+  });
+
+  test("opening another project leaves nothing behind, whatever commands made and whatever still runs", async () => {
+    const root = createProjectFolder(SHOP);
+    const { controller } = openTab(root);
+    await controller.boot();
+    await controller.mountFiles({ "src/App.tsx": "first", "notes": "a file" }, { replace: true });
+    await controller.runShell("mkdir -p dist old/deep .next && echo built > dist/app.js && echo {} > package-lock.json");
+    const late = controller.runShell("sleep 0.2; echo late > late.txt");
+    await expect.poll(() => controller.getSnapshot().activeProcesses.at(-1)?.running).toBe(true);
+
+    await controller.mountFiles({}, { replace: true });
+    expect((await late).exitCode).not.toBe(0);
+    expect(listFolder(root)).toEqual(SHARED);
+    await controller.mountFiles({ "notes/today.md": "second", "constructor": "own" }, { replace: true });
+    expect(listFolder(root)).toEqual([...SHARED.slice(0, 1), "constructor", ...SHARED.slice(1), "notes/", "notes/today.md"].sort());
+    controller.dispose();
+  });
+
+  test("going back to an older version keeps the lock file and history, and copes with a file that became a folder", async () => {
+    const root = createProjectFolder();
+    const { controller } = openTab(root);
+    await controller.boot();
+    await controller.mountFiles({ "data/list.json": "[]", "src/App.tsx": "v2", "src/Extra.tsx": "x" }, { replace: true });
+    for (const kept of ["package-lock.json", ".git/config", ".next/trace"]) {
+      fs.mkdirSync(path.dirname(path.join(root, kept)), { recursive: true });
+      fs.writeFileSync(path.join(root, kept), "kept");
+    }
+    await controller.restoreSnapshot({ "data": "one file", "src/App.tsx/index.ts": "v1" });
+    expect(listFolder(root)).toEqual(
+      [".git/", ".git/config", ".next/", ".next/trace", ".vivari-request-shim.cjs", "data", "package-lock.json", "src/", "src/App.tsx/", "src/App.tsx/index.ts"],
+    );
+    controller.dispose();
+  });
+
+  test("two projects opened quickly one after the other never end up mixed", async () => {
+    const root = createProjectFolder();
+    const { controller } = openTab(root);
+    await controller.boot();
+    const first = Object.fromEntries(Array.from({ length: 30 }, (_, n) => [`first/${String(n)}.ts`, "1"]));
+    await Promise.all([
+      controller.mountFiles(first, { replace: true }),
+      controller.mountFiles({ "second.ts": "2" }, { replace: true }),
+    ]);
+    expect(listFolder(root)).toEqual([".vivari-request-shim.cjs", "second.ts"]);
+    expect(controller.listFiles()).toEqual(["second.ts"]);
+    controller.dispose();
+  });
+});
