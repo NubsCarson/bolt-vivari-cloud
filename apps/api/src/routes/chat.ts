@@ -1028,7 +1028,6 @@ function refuseUnreadablePrompt(rawBody: unknown, limit: number, code: string): 
 }
 
 interface StreamExecutionParams {
-  readonly requestSignal: AbortSignal;
   readonly personSignal: AbortSignal;
   readonly userId: string;
   readonly workspaceId: string;
@@ -1363,7 +1362,7 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
         const lockedFileSet = buildLockedFileSet(params.lockedFiles);
 
         for await (const rawEvent of params.sourceStream) {
-          if (params.requestSignal.aborted) {
+          if (params.personSignal.aborted) {
             finishReason = "aborted";
             break;
           }
@@ -1439,7 +1438,7 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
 
         const freeBuildUnanswered =
           params.onUnanswered !== undefined && !answered && !personLeft && !params.personSignal.aborted;
-        if (params.requestSignal.aborted || finishReason === "aborted" || streamErrorOccurred || freeBuildUnanswered) {
+        if (params.personSignal.aborted || finishReason === "aborted" || streamErrorOccurred || freeBuildUnanswered) {
           await finalizeHoldOnAbortOrError();
           if (freeBuildUnanswered) {
             params.onUnanswered?.();
@@ -1452,10 +1451,7 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
               });
             }
           }
-          enqueue({
-            type: "done",
-            finishReason: params.requestSignal.aborted ? "aborted" : finishReason,
-          });
+          enqueue({ type: "done", finishReason: "aborted" });
           closeStream();
           return;
         }
@@ -1479,7 +1475,7 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
         closeStream();
       } catch {
         await finalizeHoldOnAbortOrError();
-        if (!params.requestSignal.aborted) {
+        if (!params.personSignal.aborted) {
           if (!receivedUpstreamOutput) {
             params.onUnanswered?.();
           }
@@ -1933,7 +1929,6 @@ async function executeRepairRequest(
     const sourceStream = isPlatformFreeStarter ? retryWhileBusy(planRepair) : planRepair();
 
     return createMeteredSseResponse({
-      requestSignal: effectiveSignal,
       personSignal: request.signal,
       userId: session.user.id,
       workspaceId: workspace.id,
@@ -2286,7 +2281,6 @@ async function executeChatRequest(
     const sourceStream = isPlatformFreeStarter ? retryWhileBusy(streamTurn) : streamTurn();
 
     return createMeteredSseResponse({
-      requestSignal: effectiveSignal,
       personSignal: request.signal,
       userId: session.user.id,
       workspaceId: workspace.id,

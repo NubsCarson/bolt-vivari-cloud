@@ -41,7 +41,7 @@ import {
   type ProviderCompletionResult,
   type ProviderStreamChunk,
 } from "./providers/types.ts";
-import { composeAbortSignal } from "./sse.ts";
+import { composeAbortSignal, ranOutOfTime } from "./sse.ts";
 
 export type UpstreamDispatchHook = () => void | Promise<void>;
 
@@ -449,6 +449,16 @@ export class PlatformGatewayAdapter implements AgentRuntimeAdapter {
         yield { type: "done", finishReason };
         return;
       } catch (err) {
+        if (emittedAnyChunk && ranOutOfTime(signal)) {
+          for (const rawEv of parser.flush()) {
+            const ev = guardStreamEventForContext(rawEv, isDiscussMode, lockedPathSet);
+            if (ev) {
+              yield ev;
+            }
+          }
+          yield { type: "done", finishReason: "length" };
+          return;
+        }
         if (input.signal?.aborted) {
           yield { type: "done", finishReason: "aborted" };
           return;
@@ -681,6 +691,11 @@ export class PlatformGatewayAdapter implements AgentRuntimeAdapter {
         yield { type: "done", finishReason };
         return;
       } catch (err) {
+        if (emittedAnyChunk && ranOutOfTime(signal)) {
+          yield* parser.flush();
+          yield { type: "done", finishReason: "length" };
+          return;
+        }
         if (input.signal?.aborted) {
           yield { type: "done", finishReason: "aborted" };
           return;

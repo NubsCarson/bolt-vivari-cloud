@@ -23,6 +23,11 @@ export function composeAbortSignal(
   return AbortSignal.any(signals);
 }
 
+export function ranOutOfTime(signal: AbortSignal | undefined): boolean {
+  const reason: unknown = signal?.reason;
+  return reason instanceof Error && reason.name === "TimeoutError";
+}
+
 function flushSseEventBlock(block: string): SseFrame | null {
   const lines = block.split("\n");
   let eventName: string | null = null;
@@ -64,9 +69,7 @@ export async function* parseSseStream(
 
   try {
     for (;;) {
-      if (signal?.aborted) {
-        return;
-      }
+      signal?.throwIfAborted();
       const { done, value } = await reader.read();
       if (done) {
         break;

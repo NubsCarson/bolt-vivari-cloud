@@ -22,7 +22,7 @@ const NOT_IN_COPY =
 
 let db: DbStore;
 let app: ReturnType<typeof createApiApp>;
-let answer: { text: string; finish: string };
+let answer: { text: string; finish: string; stopsWith?: () => Error };
 let sentToAi: string[];
 
 function writeFile(path: string, content: string): string {
@@ -112,11 +112,19 @@ beforeEach(() => {
         choices: [{ delta: { content: answer.text }, finish_reason: answer.finish }],
         usage: { prompt_tokens: 40, completion_tokens: 30, cost: 0 },
       };
-      return Promise.resolve(
-        new Response(`data: ${JSON.stringify(data)}\n\ndata: [DONE]\n\n`, {
-          headers: { "content-type": "text/event-stream" },
-        }),
-      );
+      const { stopsWith } = answer;
+      const chunks = stopsWith
+        ? [JSON.stringify({ choices: [{ delta: { content: answer.text } }] })]
+        : [JSON.stringify(data), "[DONE]"];
+      const stream = new ReadableStream<Uint8Array>({
+        pull: (reply) => {
+          const chunk = chunks.shift();
+          if (chunk) reply.enqueue(new TextEncoder().encode(`data: ${chunk}\n\n`));
+          else if (stopsWith) reply.error(stopsWith());
+          else reply.close();
+        },
+      });
+      return Promise.resolve(new Response(stream, { headers: { "content-type": "text/event-stream" } }));
     },
   });
 });
@@ -228,6 +236,50 @@ describe("The AI works on the project as it is saved", () => {
     const whole = await walks.build("src/styles.css", ".fact { color: blue; }");
     expect(whole.done).toEqual({ type: "done", finishReason: "stop", messageId: walks.messages().at(-1)?.id });
     expect(walks.messages().at(-1)?.content).not.toHaveProperty("finishReason");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  test("an answer whose connection breaks is not finished, and nothing of it is saved", async () => {
+    const shop = newProject("breaks");
+    await shop.call(`${shop.path}/snapshots`, { files: { "src/App.tsx": "old" } });
+    const half = `I will split it.${writeFile("src/App.tsx", 'import "./Menu";')}`;
+    answer = { text: half, finish: "stop", stopsWith: () => new Error("socket hang up") };
+    const { events, done } = await shop.ask("Split the app");
+    expect(events.find((event) => event.type === "error")).toMatchObject({
+      message: "The AI stopped before it finished. Please try again.",
+    });
+    expect(done).toEqual({ type: "done", finishReason: "aborted" });
+    expect(shop.files()).toEqual({ "src/App.tsx": "old" });
+    expect(shop.messages().map(({ role }) => role)).toEqual(["user"]);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  test("an answer that takes too long keeps its whole files and says that it was cut, on the Free plan and on a paid one", async () => {
+    for (const plan of ["free", "paid"]) {
+      const shop = newProject(plan);
+      if (plan === "paid") await confirmTestPlan(app.billingService, shop.user.id);
+      await shop.call(`${shop.path}/snapshots`, { files: { "src/App.tsx": "old", "src/a.css": "old" } });
+      const limit = new AbortController();
+      const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+      const text = `Here it is.${writeFile("src/App.tsx", "new")}<bolt_file op="write" path="src/a.css">.a {`;
+      const stopsWith = () => {
+        const reason = new DOMException("The time is up", "TimeoutError");
+        limit.abort(reason);
+        return reason;
+      };
+      answer = { text, finish: "stop", stopsWith };
+      const { events, done } = await shop.ask("Make a big shop", { freeStarter: plan === "free" });
+      timeout.mockRestore();
+      expect(events.filter((event) => event.type === "error")).toEqual([]);
+      expect(done).toMatchObject({ finishReason: "length", unfinishedFile: "src/a.css" });
+      expect(shop.files()).toEqual({ "src/App.tsx": "new", "src/a.css": "old" });
+      expect(shop.messages().at(-1)?.content).toMatchObject({ finishReason: "length", unfinishedFile: "src/a.css" });
+    }
+
+    const quiet = newProject("quiet");
+    answer = { text: "", finish: "stop", stopsWith: () => new DOMException("The time is up", "TimeoutError") };
+    expect((await quiet.ask("Make a shop")).done.finishReason).toBe("aborted");
+    expect(app.repos.freeInferenceUsage.getStarterUsage(quiet.user.id, Date.now()).userTurns).toBe(0);
   });
 });
 
