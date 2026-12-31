@@ -8,12 +8,15 @@ import os from "node:os";
 import path from "node:path";
 import type { Readable } from "node:stream";
 import { text as readText } from "node:stream/consumers";
+import { parseEnv } from "node:util";
+import vm from "node:vm";
 import { chromium } from "playwright";
 import { buildTokenProject } from "vibestack/design/project";
 import { describe, expect, test, vi } from "vitest";
 import { commands, defineCommand, runCli, type CliIo } from "../src/index.ts";
 import { runDoctorCloudWithOptions } from "../src/commands/doctor-cloud.ts";
 import { auditProductionEnvConfig } from "../src/commands/predeploy-check.ts";
+import { patchProcessWorkerSource, VIVARI_UPSTREAM_REVISION } from "../src/commands/prepare-vivari.ts";
 import {
   runSetupStripeWithOptions,
   STRIPE_DASHBOARD_API_KEYS_URL,
@@ -967,6 +970,70 @@ describe("project CLI", () => {
     } finally {
       fs.rmSync(scratch, { recursive: true, force: true });
     }
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  test("prepare-vivari updates an older preview bridge, so the tab that comes to the front asks for the preview again", async () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "prepare-bridge-test-"));
+    try {
+      const appDir = path.join(scratch, "apps/app");
+      const bridge = path.join(appDir, ".cache/vivari-preview/__vv-bridge.html");
+      const write = (name: string, content: string) => {
+        fs.mkdirSync(path.dirname(path.join(appDir, name)), { recursive: true });
+        fs.writeFileSync(path.join(appDir, name), content);
+      };
+      write("public/inspector-script.js", "globalThis.__INSPECTOR_SENTINEL__ = true;\n");
+      write(".cache/vivari-vendor/.vivari-revision", VIVARI_UPSTREAM_REVISION);
+      write(".cache/vivari-vendor/npm-pack.bin", "pack");
+      write(".cache/vivari-preview/__vv-preview-boot.html", "boot");
+      write(
+        ".cache/vivari-preview/__vv-bridge.html",
+        "<script>\n        function toIde(msg) { asked.push(msg.type); }\n        var announced = false;\n        function ready() { announced = true; toIde({ type: \"vv-bridge-ready\" }); }\n</script>\n",
+      );
+      const prepare = () =>
+        runCli({
+          argv: ["prepare-vivari", "--app", path.relative(templateRoot, appDir), "--offline", "--json"],
+          commands,
+          rootDir: templateRoot,
+          cwd: templateRoot,
+          io: createRecorder().io,
+        });
+      expect(await prepare()).toBe(0);
+      const prepared = fs.readFileSync(bridge, "utf8");
+      expect(await prepare()).toBe(0);
+      expect(fs.readFileSync(bridge, "utf8")).toBe(prepared);
+
+      const asked: string[] = [];
+      const page = Object.assign(new EventTarget(), { visibilityState: "visible" });
+      const sandbox: { asked: string[]; document: typeof page; ready?: () => void } = { asked, document: page };
+      vm.runInNewContext(prepared.replace(/<\/?script>/g, ""), sandbox);
+      const turn = (visibilityState: string) => {
+        page.visibilityState = visibilityState;
+        page.dispatchEvent(new Event("visibilitychange"));
+      };
+      turn("visible");
+      expect(asked).toEqual([]);
+      sandbox.ready?.();
+      turn("hidden");
+      expect(asked).toEqual(["vv-bridge-ready"]);
+      turn("visible");
+      expect(asked).toEqual(["vv-bridge-ready", "vv-need-connect"]);
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  test("the prepared runtime reads env files the way Node does, which Vite 8 needs to start", () => {
+    const worker = "function installWebGlobals(g) {}\nglobalThis.binding = { isInsideNodeModules: () => false, };\n";
+    const sandbox: { binding?: { readonly parseEnv: typeof parseEnv } } = {};
+    vm.runInNewContext(patchProcessWorkerSource(worker).content, sandbox);
+    const file = [
+      "# note", "", "PLAIN=a b # note", 'DOUBLE="one\\ntwo \\$x" # note', `SINGLE='{"a":"b\\n"}'`, "BACK=`it's\nin \"two\" lines`",
+      "EMPTY=", "  SPACED = x ", "export SHARED=yes", "PATH_VALUE=C:\\dir\\", "URL=https://a.b/?c=d",
+    ].join("\r\n");
+    expect({ ...sandbox.binding?.parseEnv(file) }).toEqual({ ...parseEnv(file) });
+    expect(() => patchProcessWorkerSource("function installWebGlobals(g) {}")).toThrow("util binding");
   });
 
   test("doctor-cloud reports Vivari readiness and cloud env booleans without leaking values", async () => {

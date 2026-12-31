@@ -249,9 +249,11 @@ export function inspectVivariReadiness(appDir: string): DoctorCloudReport["vivar
   const publicDir = path.join(appDir, "public");
 
   const swPath = path.join(previewDir, "sw.js");
+  const bridgePath = path.join(previewDir, "__vv-bridge.html");
   const previewBridgeReady =
     fs.existsSync(swPath) &&
-    fs.existsSync(path.join(previewDir, "__vv-bridge.html")) &&
+    fs.existsSync(bridgePath) &&
+    fs.readFileSync(bridgePath, "utf8").includes("visibilitychange") &&
     fs.existsSync(path.join(previewDir, "__vv-preview-boot.html"));
   const inspectorInjected =
     previewBridgeReady && fs.readFileSync(swPath, "utf8").includes("BOLT_PREVIEW_CHECK");
@@ -266,7 +268,8 @@ export function inspectVivariReadiness(appDir: string): DoctorCloudReport["vivar
     const workerSource = fs.readFileSync(path.join(assetsDir, processWorker), "utf8");
     bugAShimIntact =
       workerSource.includes("bolt.vivari.requestBodyShimInstalled") &&
-      workerSource.includes("class __VivariRequest extends __VVNativeReq");
+      workerSource.includes("class __VivariRequest extends __VVNativeReq") &&
+      workerSource.includes("parseEnv: (content) =>");
   }
 
   const npmPackReady = fs.existsSync(path.join(vendorDir, "npm-pack.bin"));
