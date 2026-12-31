@@ -84,7 +84,7 @@ export function PlatformApp({ store }: PlatformAppProps) {
       )}
 
       {snapshot.urgentAlert && (
-        <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pt-3">
+        <div className={`mx-auto w-full max-w-3xl shrink-0 px-4 pt-3 ${isStudio ? "" : "sticky top-15 z-20"}`}>
           <Alert variant="destructive" className="flex items-center justify-between gap-3">
             <span>{snapshot.urgentAlert}</span>
             <Button

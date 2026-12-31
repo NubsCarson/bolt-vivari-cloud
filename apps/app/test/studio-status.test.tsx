@@ -1,0 +1,222 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { APP_FILES, closePages, message, type OpenPage, openPage, openProject, settle } from "./open-page.tsx";
+
+const SHOP = { id: "ws-1", title: "Shop", files: APP_FILES };
+
+const chat = (page: OpenPage) => page.container.querySelector("#studio-chat")?.textContent ?? "";
+const workbench = (page: OpenPage) =>
+  page.container.querySelector('[aria-label="Browser builder workbench"]')?.textContent ?? "";
+const button = (page: OpenPage, name: string) =>
+  [...page.container.querySelectorAll("button")].find(
+    (item) => item.textContent?.trim() === name || item.getAttribute("aria-label") === name,
+  );
+const press = (page: OpenPage, name: string) =>
+  act(async () => {
+    button(page, name)?.click();
+    await settle();
+  });
+const finish = (page: OpenPage, command: string, exitCode = 0) =>
+  act(async () => {
+    page.commands.findLast((item) => item.command === command)?.finish(exitCode);
+    await settle();
+  });
+const send = (page: OpenPage, text: string) =>
+  act(async () => {
+    const box = page.container.querySelector<HTMLTextAreaElement>('textarea[name="prompt"]');
+    if (!box) throw new Error("The page shows its message box");
+    box.focus();
+    Reflect.set(HTMLTextAreaElement.prototype, "value", text, box);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await settle();
+  });
+
+describe("what the page says about the app and the AI", () => {
+  afterEach(async () => {
+    vi.unstubAllGlobals();
+    await closePages();
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("says Starting until the app runs, Building while the AI works, and Ready only for a running app", async () => {
+    const page = await openPage({ projects: [SHOP], open: "ws-1" });
+    expect(page.commands.map((item) => item.command)).toEqual(["npm install"]);
+    expect(chat(page)).toContain("Starting");
+    expect(chat(page)).not.toContain("Ready");
+    expect(workbench(page)).toContain("Starting live preview");
+
+    await finish(page, "npm install");
+    expect(page.commands.map((item) => item.command)).toEqual(["npm install", "npm run dev"]);
+    expect(chat(page)).toContain("Starting");
+    expect(workbench(page)).toContain("Starting live preview");
+
+    await act(async () => {
+      page.serverReady();
+      await settle();
+    });
+    expect(chat(page)).toContain("Ready");
+
+    await send(page, "Make the title green");
+    expect(chat(page)).toContain("Building");
+    expect(chat(page)).not.toContain("Ready");
+    await page.answer({ type: "token", delta: "Done." }, { type: "done", finishReason: "stop" });
+    expect(chat(page)).toContain("Ready");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("offers to start the preview when it was stopped or failed, and starts it", async () => {
+    const page = await openPage({ projects: [SHOP], open: "ws-1" });
+    await finish(page, "npm install");
+    await finish(page, "npm run dev", 143);
+    expect(chat(page)).toContain("Not running");
+    expect(workbench(page)).toContain("The preview is not running");
+    expect(workbench(page)).not.toContain("Starting live preview");
+
+    act(() => page.store.setChatIntent("discuss"));
+    await send(page, "Which colors fit?");
+    expect(chat(page)).toContain("Thinking");
+    expect(chat(page)).not.toContain("Building");
+    expect(workbench(page)).toContain("The preview is not running");
+    await page.answer({ type: "token", delta: "Green." }, { type: "done", finishReason: "stop" });
+    expect(chat(page)).toContain("Not running");
+
+    await press(page, "Start preview");
+    expect(page.commands.at(-1)?.command).toBe("npm install");
+    expect(workbench(page)).toContain("Starting live preview");
+    await finish(page, "npm install");
+    expect(page.commands.at(-1)?.command).toBe("npm run dev");
+    expect(workbench(page)).toContain("Starting live preview");
+    await act(async () => {
+      page.serverReady();
+      await settle();
+    });
+    expect(chat(page)).toContain("Ready");
+    expect(page.container.querySelector("iframe")).not.toBeNull();
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("says why nothing can start in a project without package.json or without files", async () => {
+    const page = await openPage({
+      projects: [
+        { id: "ws-1", title: "Plain page", files: { "index.html": "<h1>Hi</h1>" } },
+        { id: "ws-2", title: "Empty", files: {}, messages: [message("m-1", "user", "A recipe box")] },
+      ],
+      open: "ws-1",
+    });
+    expect(workbench(page)).toContain("This project has no package.json, so there is nothing to start.");
+    expect(button(page, "Start preview")).toBeUndefined();
+
+    await openProject(page.store, "ws-2");
+    expect(workbench(page)).toContain("There is no app here yet");
+    expect(chat(page)).toContain("No app yet");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("says that a message without an answer was stopped, but never while the AI works on it", async () => {
+    const stopped = "This was stopped before it was finished. Send it again.";
+    const page = await openPage({
+      projects: [
+        { ...SHOP, messages: [message("m-1", "user", "A shop"), message("m-2", "assistant", "Here it is."), message("m-3", "user", "Make it green")] },
+        { ...SHOP, id: "ws-2", messages: [message("m-1", "user", "A shop"), message("m-2", "assistant", "Here it is.")] },
+      ],
+      open: "ws-1",
+    });
+    expect(chat(page)).toContain(stopped);
+
+    await send(page, "Make it blue");
+    expect(chat(page)).not.toContain(stopped);
+    expect(chat(page)).toContain("Applying changes...");
+    await press(page, "Stop generation");
+    expect(chat(page)).toContain(stopped);
+    expect(chat(page)).not.toContain("Applying changes...");
+
+    await openProject(page.store, "ws-2");
+    expect(chat(page)).toContain("Here it is.");
+    expect(chat(page)).not.toContain(stopped);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("shows on the home page that the AI works on the first idea, and keeps the cursor in the box", async () => {
+    const page = await openPage({});
+    expect(page.container.textContent).not.toContain("Working on it...");
+    await send(page, "What can I build?");
+    expect(page.container.textContent).toContain("What can I build?");
+    expect(page.container.textContent).toContain("Working on it...");
+    const box = page.container.querySelector<HTMLTextAreaElement>("#home-prompt-input");
+    expect(box?.value).toBe("");
+    expect(document.activeElement).toBe(box);
+
+    await page.answer({ type: "token", delta: "A shop, for example." }, { type: "done", finishReason: "stop" });
+    expect(page.container.textContent).toContain("A shop, for example.");
+    expect(page.container.textContent).not.toContain("Working on it...");
+    expect(page.container.textContent).not.toContain("This was stopped");
+    expect(document.activeElement).toBe(box);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("keeps the cursor in the message box of a project while the AI works, and takes no text then", async () => {
+    const page = await openPage({ projects: [SHOP], open: "ws-1" });
+    await send(page, "Make the title green");
+    const box = page.container.querySelector<HTMLTextAreaElement>("#studio-prompt-input");
+    expect(document.activeElement).toBe(box);
+    expect(box?.readOnly).toBe(true);
+    await page.answer({ type: "token", delta: "Done." }, { type: "done", finishReason: "stop" });
+    expect(document.activeElement).toBe(box);
+    expect(box?.readOnly).toBe(false);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("leaves the chat and its Stop button on a small phone while the AI works, and makes room for the code after that", async () => {
+    vi.stubGlobal("innerWidth", 360);
+    const page = await openPage({ projects: [SHOP], open: "ws-1" });
+    const chatOpen = () => button(page, "Collapse chat sidebar") !== undefined;
+    const showCode = () =>
+      act(async () => {
+        button(page, "Code")?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+        await settle();
+      });
+    await send(page, "Make the title green");
+    await showCode();
+    expect(page.store.getSnapshot().activeTab).toBe("code");
+    expect(chatOpen()).toBe(true);
+    expect(button(page, "Stop generation")).toBeDefined();
+    await page.answer({ type: "token", delta: "Done." }, { type: "done", finishReason: "stop" });
+    act(() => page.store.setActiveTab("preview"));
+    await showCode();
+    expect(chatOpen()).toBe(false);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("offers Rewind only where the version is still kept", async () => {
+    const answers = (...ids: readonly string[]) => ids.map((id) => message(`m-${id}`, "assistant", `Answer ${id}`, id));
+    const page = await openPage({
+      tier: "free",
+      projects: [
+        { ...SHOP, messages: answers("v1", "v6"), versions: ["v6", "v5", "v4", "v3", "v2"] },
+        { ...SHOP, id: "ws-2", messages: [...answers("v1"), message("m-old", "assistant", "No version named")], versions: [] },
+      ],
+      open: "ws-1",
+    });
+    const rewinds = () => [...page.container.querySelectorAll("article")].map((item) => item.textContent?.includes("Rewind here"));
+    expect(rewinds()).toEqual([false, true]);
+    await openProject(page.store, "ws-2");
+    expect(rewinds()).toEqual([true, true]);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("offers to try again when a project does not open", async () => {
+    const page = await openPage({ projects: [SHOP] });
+    const failing = vi.spyOn(Response, "json").mockImplementation(() => {
+      throw new TypeError("Failed to fetch");
+    });
+    await openProject(page.store, "ws-1");
+    failing.mockRestore();
+    expect(workbench(page)).toContain("This project did not open");
+    await press(page, "Try again");
+    expect(page.store.getSnapshot().activeWorkspace?.title).toBe("Shop");
+    expect(workbench(page)).toContain("Starting live preview");
+  });
+});

@@ -867,14 +867,14 @@ export function PromptComposer({
         placeholder={placeholder}
         value={draft}
         rows={compact ? 2 : 3}
-        disabled={disabled || busy}
+        disabled={disabled} readOnly={busy}
         onChange={(event) => {
           setDraft(event.target.value);
           setMentionIndex(0);
           setDismissedMentionDraft(null);
         }}
         onPaste={(event) => {
-          const files = event.clipboardData?.files;
+          const files = busy ? null : event.clipboardData?.files;
           if (files && files.length > 0) {
             const images = Array.from(files).filter((f) => f.type.startsWith("image/"));
             if (images.length > 0) {
@@ -916,8 +916,8 @@ export function PromptComposer({
             submitNow();
           }
         }}
-        className={`resize-none border-none bg-transparent px-1 py-0.5 text-base shadow-none focus-visible:ring-0 sm:text-sm ${
-          compact ? "max-h-32 min-h-8 lg:max-h-60 lg:min-h-15" : ""
+        className={`resize-none border-none bg-transparent px-1 py-0.5 text-base shadow-none read-only:opacity-50 focus-visible:ring-0 sm:text-sm ${
+          compact ? "max-h-32 min-h-8 lg:max-h-60 lg:min-h-15" : "max-h-[50dvh]"
         }`}
       />
 
