@@ -14,6 +14,11 @@ const PACK_RECIPE_FILES = [
   "scripts/lib/pack-version.mjs",
   "packages/kernel-host/node-gyp-stub.js",
 ] as const;
+const BRIDGE_ANCHOR = "        var announced = false;\n";
+const BRIDGE_FRONT_TAB = `        document.addEventListener("visibilitychange", function () {
+          if (announced && document.visibilityState === "visible") toIde({ type: "vv-need-connect" });
+        });
+`;
 const NPM_PACK_REL = "vendor/npm-pack.bin";
 const SW_INJECTION_POINT = "const tag =\n    flag +";
 const WORKER_GLOBALS_ANCHOR = "function installWebGlobals(g) {";
@@ -130,6 +135,14 @@ export function injectInspectorIntoPreviewSw(swSource: string, inspectorSource: 
   const safeInspector = inspectorSource.replace(/<\/script/gi, "<\\/script");
   const inspectorTag = `<script>${safeInspector}</script>`;
   return swSource.replace(SW_INJECTION_POINT, () => `const tag =\n    ${JSON.stringify(inspectorTag)} +\n    flag +`);
+}
+
+export function letFrontTabOwnPreview(bridgeHtml: string): string {
+  if (bridgeHtml.includes(BRIDGE_FRONT_TAB)) return bridgeHtml;
+  if (!bridgeHtml.includes(BRIDGE_ANCHOR)) {
+    throw new Error("Could not locate the connection state in the Vivari preview bridge.");
+  }
+  return bridgeHtml.replace(BRIDGE_ANCHOR, () => BRIDGE_ANCHOR + BRIDGE_FRONT_TAB);
 }
 
 async function fileExists(target: string): Promise<boolean> {
@@ -287,6 +300,10 @@ export async function runPrepareVivari(
   await fsp.writeFile(path.join(publicDir, "sw.js"), IDE_SERVICE_WORKER_SOURCE);
 
   const bridgeSource = await prepareBridgeAndVendor(ctx.rootDir, previewCacheDir, vendorCacheDir, args.flags);
+  const bridgePath = path.join(previewCacheDir, "__vv-bridge.html");
+  if (await fileExists(bridgePath)) {
+    await fsp.writeFile(bridgePath, letFrontTabOwnPreview(await fsp.readFile(bridgePath, "utf8")));
+  }
 
   if (args.flags["sync-public"]) {
     const publicAssetsDir = path.join(publicDir, "assets");
