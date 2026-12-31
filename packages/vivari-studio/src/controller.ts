@@ -209,7 +209,7 @@ interface ControllerCoreState {
   snapshot: VivariStudioSnapshot;
   runtime: VivariWorkspaceRuntime | null;
   bootPromise: Promise<void> | null;
-  folderWork: Promise<unknown>;
+  folderWork: Promise<void>;
   visibleIframe: HTMLIFrameElement | null;
   detachRuntimeIframe: (() => void) | null;
   previewReadyOrigin: string | null;
@@ -606,10 +606,10 @@ function waitForServerReadyOrAbort(
   return { promise, cancel: cleanup };
 }
 
-function inFolderOrder(core: ControllerCoreState, work: () => Promise<void>): Promise<void> {
+function inFolderOrder<T>(core: ControllerCoreState, work: () => Promise<T>): Promise<T> {
   if (!core.runtime) return work();
   const run = core.folderWork.then(work);
-  core.folderWork = run.catch(() => undefined);
+  core.folderWork = run.then(() => undefined, () => undefined);
   return run;
 }
 
@@ -770,21 +770,17 @@ async function restartDevServerInCore(
 }
 
 async function showEnvVarsInApp(core: ControllerCoreState): Promise<void> {
-  const outdated = [...core.processes.values()].find(
+  const outdated = [...core.processes.values()].filter(
     (rec) =>
       rec.running &&
       isLikelyDevServerCommand(rec.command) &&
       Object.entries(rec.envVars).some(([key, value]) => core.customEnvVars[key] !== value),
   );
-  if (!outdated) {
-    reloadActivePreviewInCore(core);
-    return;
+  if (outdated.length === 0) reloadActivePreviewInCore(core);
+  for (const { id, command, cwd } of outdated) {
+    stopProcessInCore(core, id);
+    await runShellInCore(core, command, { background: true, ...(cwd ? { cwd } : {}) });
   }
-  await restartDevServerInCore(core, outdated.command, {
-    background: true,
-    waitForServerReady: false,
-    ...(outdated.cwd ? { cwd: outdated.cwd } : {}),
-  });
 }
 
 async function checkAndRecoverPreview(
@@ -1195,20 +1191,22 @@ export function createVivariStudioController(options: VivariStudioControllerOpti
     setRepairAttempt: (attempt) => {
       emitSnapshot(core, { repairAttempt: Math.max(0, Math.min(attempt, core.maxRepairAttempts)) });
     },
-    exportSnapshot: async () => {
-      if (!core.runtime) return { files: { ...core.snapshot.files } };
-      const exported = await core.runtime.exportFiles();
-      return { files: projectFilesFrom(exported, core.snapshot.files) };
-    },
-    exportZip: async () => {
-      if (!core.runtime) return buildZipArchive(core.snapshot.files);
-      const exported = await core.runtime.exportFiles();
-      const entries: Record<string, Uint8Array> = {};
-      for (const file of exported.files) {
-        if (!isIgnoredWorkspacePath(file.path)) entries[file.path] = file.contents;
-      }
-      return buildZipArchive(entries);
-    },
+    exportSnapshot: () =>
+      inFolderOrder(core, async () => {
+        if (!core.runtime) return { files: { ...core.snapshot.files } };
+        const exported = await core.runtime.exportFiles();
+        return { files: projectFilesFrom(exported, core.snapshot.files) };
+      }),
+    exportZip: () =>
+      inFolderOrder(core, async () => {
+        if (!core.runtime) return buildZipArchive(core.snapshot.files);
+        const exported = await core.runtime.exportFiles();
+        const entries: Record<string, Uint8Array> = {};
+        for (const file of exported.files) {
+          if (!isIgnoredWorkspacePath(file.path)) entries[file.path] = file.contents;
+        }
+        return buildZipArchive(entries);
+      }),
     executeProjectTool: (name, args, signal) => toolExecutor.executeTool(name, args, signal),
     dispose: () => {
       core.disposed = true;

@@ -105,10 +105,12 @@ describe("a project only holds its own files", () => {
     const { controller } = openTab(root);
     await controller.boot();
     const first = Object.fromEntries(Array.from({ length: 30 }, (_, n) => [`first/${String(n)}.ts`, "1"]));
-    await Promise.all([
+    const [, , saved] = await Promise.all([
       controller.mountFiles(first, { replace: true }),
       controller.mountFiles({ "second.ts": "2" }, { replace: true }),
+      controller.exportSnapshot(),
     ]);
+    expect(saved).toEqual({ files: { "second.ts": "2" } });
     expect(listFolder(root)).toEqual([".vivari-request-shim.cjs", "second.ts"]);
     expect(controller.listFiles()).toEqual(["second.ts"]);
     controller.dispose();
