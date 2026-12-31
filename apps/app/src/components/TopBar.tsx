@@ -20,7 +20,7 @@ import {
   User,
   X,
 } from "lucide-react";
-import { Button, Input, Kbd, Popover, Separator } from "@repo/ui";
+import { Button, focusField, Input, Kbd, Popover, Separator } from "@repo/ui";
 import type { PlatformSnapshot, PlatformStore, ThemePreference } from "../state/platform-store.ts";
 import { isPersonalContextAvailable, isRealFreeTierAccount } from "../state/types.ts";
 import { VersionHistoryPopover } from "./VersionHistoryPopover.tsx";
@@ -68,7 +68,7 @@ function Wordmark({
         <rect x="38" y="25" width="3" height="3" fill="currentColor" />
         <rect x="42" y="28" width="3" height="3" fill="currentColor" />
       </svg>
-      <span className={compactOnMobile ? "hidden sm:inline" : undefined}>
+      <span className={compactOnMobile ? "hidden md:inline" : undefined}>
         <span className="text-muted-foreground">&lt;</span>
         <span>vibecel</span>
         <span className="text-muted-foreground">/&gt;</span>
@@ -269,10 +269,12 @@ function WorkspaceSwitcherList({
                 }}
               >
                 <Input
+                  ref={focusField}
                   id={`${idPrefix}-rename-ws-${ws.id}`}
                   name="workspaceTitle"
                   aria-label={`Rename ${ws.title}`}
                   value={renameDraft}
+                  maxLength={120}
                   onChange={(event) => setRenameDraft(event.target.value)}
                   onKeyDown={(event) => {
                     if (event.key === "Escape") {
@@ -346,7 +348,7 @@ function WorkspaceSwitcherList({
                 </button>
               </div>
             ) : (
-              <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+              <div className="flex shrink-0 items-center gap-0.5 transition-opacity focus-within:opacity-100 group-hover:opacity-100 pointer-fine:opacity-0">
                 <button
                   type="button"
                   aria-label={`Rename ${ws.title}`}

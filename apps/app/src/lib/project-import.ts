@@ -3,6 +3,7 @@ export interface ImportedProjectBundle {
   readonly files: Readonly<Record<string, string>>;
   readonly fileCount: number;
   readonly skippedCount: number;
+  readonly leftOut: readonly string[];
 }
 
 export interface ProjectImportLimits {
@@ -106,6 +107,21 @@ function sanitizeImportPath(rawPath: string): string | null {
   return segments.join("/");
 }
 
+function isProjectFile(rawPath: string): boolean {
+  const segments = rawPath.replace(/\\/g, "/").split("/");
+  const filename = segments.at(-1)?.toLowerCase() ?? "";
+  return (
+    filename !== ".ds_store" &&
+    !LOCKFILE_NAMES.has(filename) &&
+    !segments.some((segment) => IGNORED_SEGMENTS.has(segment))
+  );
+}
+
+export function listFileNames(names: readonly string[]): string {
+  const shown = names.length > 6 ? [...names.slice(0, 5), `${String(names.length - 5)} more`] : names;
+  return new Intl.ListFormat("en").format(shown);
+}
+
 function isBinaryBuffer(bytes: Uint8Array): boolean {
   const sampleLen = Math.min(bytes.byteLength, 2048);
   for (let i = 0; i < sampleLen; i += 1) {
@@ -124,9 +140,14 @@ function isOversizedEntry(path: string, byteLength: number): boolean {
 
 function stripSingleWrapperFolder(
   rawEntries: ReadonlyArray<{ readonly path: string; readonly content: string }>,
-): { readonly inferredTitle: string | null; readonly files: Readonly<Record<string, string>> } {
+  skipped: readonly string[],
+): Pick<ImportedProjectBundle, "files" | "fileCount" | "skippedCount" | "leftOut"> & {
+  readonly inferredTitle: string | null;
+} {
+  const skippedCount = skipped.length;
+  const leftOut = skipped.filter(isProjectFile);
   if (rawEntries.length === 0) {
-    return { inferredTitle: null, files: {} };
+    return { inferredTitle: null, files: {}, fileCount: 0, skippedCount, leftOut };
   }
   const firstSegments = new Set(
     rawEntries.map((entry) => {
@@ -136,16 +157,21 @@ function stripSingleWrapperFolder(
   );
   const singleRoot = firstSegments.size === 1 ? [...firstSegments][0] : "";
   const stripPrefix = singleRoot ? `${singleRoot}/` : "";
+  const strip = (path: string) => (path.startsWith(stripPrefix) ? path.slice(stripPrefix.length) : path);
   const files: Record<string, string> = {};
   for (const entry of rawEntries) {
-    const nextPath = stripPrefix && entry.path.startsWith(stripPrefix)
-      ? entry.path.slice(stripPrefix.length)
-      : entry.path;
+    const nextPath = strip(entry.path);
     if (nextPath) {
       files[nextPath] = entry.content;
     }
   }
-  return { inferredTitle: singleRoot || null, files };
+  return {
+    inferredTitle: singleRoot || null,
+    files,
+    fileCount: Object.keys(files).length,
+    skippedCount,
+    leftOut: leftOut.map(strip),
+  };
 }
 
 function cleanProjectTitle(raw: string): string {
@@ -165,42 +191,37 @@ export async function extractFolderFiles(
   const encoder = new TextEncoder();
   const collected: Array<{ readonly path: string; readonly content: string }> = [];
   let totalBytes = 0;
-  let skippedCount = 0;
+  const skipped: string[] = [];
 
   for (const file of Array.from(fileList)) {
     const rawRel =
       (file as File & { readonly webkitRelativePath?: string }).webkitRelativePath || file.name;
     const safePath = sanitizeImportPath(rawRel);
     if (!safePath || isOversizedEntry(safePath, file.size) || collected.length >= maxFiles) {
-      skippedCount += 1;
+      skipped.push(rawRel);
       continue;
     }
     try {
       const buf = new Uint8Array(await file.arrayBuffer());
       if (isBinaryBuffer(buf)) {
-        skippedCount += 1;
+        skipped.push(rawRel);
         continue;
       }
       const text = new TextDecoder("utf-8", { fatal: false }).decode(buf);
       const byteSize = encoder.encode(text).byteLength;
       if (totalBytes + byteSize > maxTotalBytes) {
-        skippedCount += 1;
+        skipped.push(rawRel);
         continue;
       }
       totalBytes += byteSize;
       collected.push({ path: safePath, content: text });
     } catch {
-      skippedCount += 1;
+      skipped.push(rawRel);
     }
   }
 
-  const { inferredTitle, files } = stripSingleWrapperFolder(collected);
-  return {
-    title: cleanProjectTitle(inferredTitle ?? "Imported Folder"),
-    files,
-    fileCount: Object.keys(files).length,
-    skippedCount,
-  };
+  const { inferredTitle, ...bundle } = stripSingleWrapperFolder(collected, skipped);
+  return { title: cleanProjectTitle(inferredTitle ?? "Imported Folder"), ...bundle };
 }
 
 async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
@@ -243,7 +264,7 @@ export async function extractZipArchiveFiles(
   const collected: Array<{ readonly path: string; readonly content: string }> = [];
   let cursor = cdOffset;
   let totalBytes = 0;
-  let skippedCount = 0;
+  const skipped: string[] = [];
 
   for (let i = 0; i < entryCount; i += 1) {
     if (cursor + 46 > bytes.byteLength || view.getUint32(cursor, true) !== 0x02014b50) {
@@ -267,14 +288,14 @@ export async function extractZipArchiveFiles(
       collected.length >= maxFiles ||
       (compressionMethod !== 0 && compressionMethod !== 8)
     ) {
-      skippedCount += 1;
+      skipped.push(rawName);
       continue;
     }
     if (
       localHeaderOffset + 30 > bytes.byteLength ||
       view.getUint32(localHeaderOffset, true) !== 0x04034b50
     ) {
-      skippedCount += 1;
+      skipped.push(rawName);
       continue;
     }
     const localNameLen = view.getUint16(localHeaderOffset + 26, true);
@@ -282,34 +303,29 @@ export async function extractZipArchiveFiles(
     const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
     const dataEnd = dataStart + compressedSize;
     if (dataEnd > bytes.byteLength) {
-      skippedCount += 1;
+      skipped.push(rawName);
       continue;
     }
     try {
       const slice = bytes.subarray(dataStart, dataEnd);
       const rawBytes = compressionMethod === 8 ? await inflateRawBytes(slice) : slice;
       if (isBinaryBuffer(rawBytes) || isOversizedEntry(safePath, rawBytes.byteLength)) {
-        skippedCount += 1;
+        skipped.push(rawName);
         continue;
       }
       if (totalBytes + rawBytes.byteLength > maxTotalBytes) {
-        skippedCount += 1;
+        skipped.push(rawName);
         continue;
       }
       totalBytes += rawBytes.byteLength;
       collected.push({ path: safePath, content: decoder.decode(rawBytes) });
     } catch {
-      skippedCount += 1;
+      skipped.push(rawName);
     }
   }
 
-  const { inferredTitle, files } = stripSingleWrapperFolder(collected);
-  return {
-    title: cleanProjectTitle(inferredTitle ?? fallbackName),
-    files,
-    fileCount: Object.keys(files).length,
-    skippedCount,
-  };
+  const { inferredTitle, ...bundle } = stripSingleWrapperFolder(collected, skipped);
+  return { title: cleanProjectTitle(inferredTitle ?? fallbackName), ...bundle };
 }
 
 export function loadLockedFiles(workspaceId: string): readonly string[] {

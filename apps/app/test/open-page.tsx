@@ -1,0 +1,260 @@
+import type { ChatMessage, Workspace, WorkspaceSnapshotSummary, WorkspaceSseEvent } from "@repo/contracts";
+import { createVivariStudioController } from "@repo/vivari-studio";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { createPlatformApiClient } from "../src/api/client.ts";
+import { PlatformApp } from "../src/PlatformApp.tsx";
+import { createPlatformStore, type PlatformStore } from "../src/state/platform-store.ts";
+
+type Files = Readonly<Record<string, string>>;
+type SandboxOptions = NonNullable<Parameters<typeof createVivariStudioController>[0]>;
+type Sandbox = Awaited<ReturnType<NonNullable<SandboxOptions["bootRuntime"]>>>;
+
+interface RunningCommand {
+  readonly command: string;
+  readonly finish: (exitCode: number) => void;
+}
+
+export interface TestProject {
+  readonly id: string;
+  readonly title: string;
+  readonly files: Files;
+  readonly messages?: readonly ChatMessage[];
+  readonly versions?: readonly string[];
+}
+
+export interface OpenPage {
+  readonly container: HTMLElement;
+  readonly store: PlatformStore;
+  readonly requests: readonly { readonly path: string; readonly body: string }[];
+  readonly commands: readonly RunningCommand[];
+  readonly serverReady: () => void;
+  readonly answer: (...events: readonly WorkspaceSseEvent[]) => Promise<void>;
+}
+
+const opened: Root[] = [];
+const environment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
+
+export const APP_FILES: Files = {
+  "package.json": JSON.stringify({ name: "shop", scripts: { dev: "vite" } }),
+  "src/App.tsx": "export const App = () => <h1>Shop</h1>;",
+  "src/styles.css": "h1 { color: red; }",
+};
+
+export function message(id: string, role: "user" | "assistant", text: string, snapshotId?: string): ChatMessage {
+  return {
+    id,
+    workspaceId: "ws-1",
+    role,
+    content: { text, ...(snapshotId ? { snapshotId } : {}) },
+    modelId: null,
+    lane: null,
+    inputTokens: 0,
+    outputTokens: 0,
+    costMicroUsd: 0,
+    creditsCharged: 0,
+    createdAt: 1,
+  };
+}
+
+function workspace(id: string, title: string, mode: Workspace["mode"] = "studio"): Workspace {
+  return {
+    id,
+    userId: "u-1",
+    orgId: null,
+    title,
+    mode,
+    templateId: null,
+    runtimeAdapter: "platform_gateway",
+    cloudAdapter: "supabase_vercel",
+    previewStatus: "ready",
+    lastSnapshotId: null,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+}
+
+function versions(project: TestProject): readonly WorkspaceSnapshotSummary[] {
+  return (project.versions ?? []).map((id, index) => ({
+    id,
+    workspaceId: project.id,
+    version: index + 1,
+    label: id,
+    fileCount: 1,
+    createdAt: 1,
+    isLatest: index === 0,
+  }));
+}
+
+function createSandbox() {
+  const files = new Map<string, string>();
+  const commands: RunningCommand[] = [];
+  let onReady: ((port: number, url: string) => void) | null = null;
+  const mount = (tree: Parameters<Sandbox["mount"]>[0], prefix: string): void => {
+    for (const [name, entry] of Object.entries(tree)) {
+      if ("directory" in entry) mount(entry.directory, `${prefix}${name}/`);
+      else files.set(`${prefix}${name}`, String(entry.file.contents));
+    }
+  };
+  const sandbox: Sandbox = {
+    workdir: "/home/project",
+    previewOrigin: "http://localhost:1",
+    readFile: (path) => Promise.resolve(files.get(path) ?? ""),
+    writeFile: (path, content) => Promise.resolve(void files.set(path, String(content))),
+    mkdir: () => Promise.resolve(),
+    rm: (path) => Promise.resolve(void files.delete(path)),
+    readdir: () => Promise.resolve([...files.keys()]),
+    mount: (tree) => Promise.resolve(mount(tree, "")),
+    exportFiles: () =>
+      Promise.resolve({
+        files: [...files].map(([path, text]) => ({ path, contents: new TextEncoder().encode(text) })),
+        truncated: false,
+      }),
+    snapshot: () => Promise.resolve(new Uint8Array()),
+    restore: () => Promise.resolve(),
+    spawn: (_shell, args, options) => {
+      const exit = Promise.withResolvers<number>();
+      options?.signal?.addEventListener("abort", () => exit.resolve(143));
+      commands.push({ command: args?.[1] ?? "", finish: exit.resolve });
+      return Promise.resolve({
+        output: new ReadableStream<string>({ start: (output) => output.close() }),
+        input: new WritableStream<string>(),
+        exit: exit.promise,
+        kill: () => exit.resolve(143),
+      });
+    },
+    attachPreview: () => () => undefined,
+    onServerReady: (listener) => {
+      onReady = listener;
+      return () => undefined;
+    },
+    onPortClose: () => () => undefined,
+    onFsChange: () => () => undefined,
+    teardown: () => undefined,
+  };
+  return { sandbox, commands, serverReady: () => onReady?.(5173, "about:blank") };
+}
+
+export async function openPage(options: {
+  readonly projects?: readonly TestProject[];
+  readonly tier?: "free" | "pro";
+  readonly open?: string;
+}): Promise<OpenPage> {
+  environment.IS_REACT_ACT_ENVIRONMENT = true;
+  const projects = new Map((options.projects ?? []).map((project) => [project.id, project]));
+  const requests: { readonly path: string; readonly body: string }[] = [];
+  const { sandbox, commands, serverReady } = createSandbox();
+  let chat: ReadableStreamDefaultController<Uint8Array> | null = null;
+
+  const respond = (path: string, body: string, init: RequestInit | undefined): Response => {
+    if (path === "/api/auth/me") {
+      return Response.json({
+        authenticated: true,
+        user: { id: "u-1", name: "Sam Stranger", email: "sam@example.test", avatarUrl: null },
+        scopes: [],
+        hasContextScopes: false,
+        isDemo: false,
+        billing: {
+          tier: options.tier ?? "pro",
+          availableBalanceCents: 0,
+          paidEntitlementActive: options.tier !== "free",
+          paidAiActive: options.tier !== "free",
+        },
+        freeStarter: { enabled: true, dailyLimit: 3, usedToday: 0, remainingToday: 3, globalExhausted: false },
+      });
+    }
+    if (path === "/api/health") return Response.json({ ok: true, allowDemoMode: false, freePlatformStarterEnabled: true });
+    if (path === "/api/workspaces" && init?.method === "POST") {
+      const { title, mode } = JSON.parse(body) as Pick<Workspace, "title" | "mode">;
+      return Response.json(workspace("ws-new", title, mode));
+    }
+    if (path === "/api/workspaces") {
+      return Response.json([...projects.values()].map(({ id, title }) => workspace(id, title)));
+    }
+    if (path.endsWith("/chat")) {
+      const stream = new ReadableStream<Uint8Array>({
+        start: (answer) => {
+          chat = answer;
+          init?.signal?.addEventListener("abort", () => answer.error(new DOMException("Stopped", "AbortError")));
+        },
+      });
+      return new Response(stream);
+    }
+    const [, id = "", rest = ""] = /^\/api\/workspaces\/([^/]+)(.*)$/.exec(path) ?? [];
+    const project = projects.get(id);
+    if (!project) return Response.json({ error: "Not part of this test" }, { status: 404 });
+    if (rest === "") {
+      return Response.json({ workspace: workspace(id, project.title), messages: project.messages ?? [], latestSnapshot: null });
+    }
+    if (rest === "/snapshots/latest") return Response.json({ files: project.files });
+    if (rest === "/snapshots") return Response.json({ workspaceId: id, snapshots: versions(project) });
+    return Response.json({ error: "Not part of this test" }, { status: 404 });
+  };
+
+  const store = createPlatformStore(
+    createPlatformApiClient((input, init) => {
+      const path = input instanceof Request ? input.url : input.toString();
+      const body = typeof init?.body === "string" ? init.body : "";
+      requests.push({ path, body });
+      return Promise.resolve(respond(path, body, init));
+    }),
+    {
+      autoHydrate: false,
+      controllerFactory: () => createVivariStudioController({ bootRuntime: () => Promise.resolve(sandbox) }),
+    },
+  );
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  opened.push(root);
+  await act(async () => {
+    root.render(<PlatformApp store={store} />);
+    await store.hydrate();
+  });
+  if (options.open) await openProject(store, options.open);
+
+  return {
+    container,
+    store,
+    requests,
+    commands,
+    serverReady,
+    answer: (...events) =>
+      act(async () => {
+        for (const event of events) {
+          chat?.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+          if (event.type === "done") chat?.close();
+        }
+        await settle();
+      }),
+  };
+}
+
+function nextTask(): Promise<void> {
+  return new Promise((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      port1.close();
+      resolve();
+    };
+    port2.postMessage(null);
+  });
+}
+
+export async function settle(): Promise<void> {
+  for (let turn = 0; turn < 20; turn += 1) await nextTask();
+}
+
+export async function openProject(store: PlatformStore, id: string): Promise<void> {
+  await act(async () => {
+    void store.openWorkspace(id);
+    await settle();
+  });
+}
+
+export async function closePages(): Promise<void> {
+  for (const root of opened.splice(0)) await act(() => Promise.resolve(root.unmount()));
+  document.body.replaceChildren();
+  localStorage.clear();
+  sessionStorage.clear();
+  history.replaceState({}, "", "/");
+}

@@ -15,6 +15,7 @@ import {
   extractFolderFiles,
   extractZipArchiveFiles,
   type ImportedProjectBundle,
+  listFileNames,
 } from "../lib/project-import.ts";
 import type { PlatformSnapshot, PlatformStore } from "../state/platform-store.ts";
 import { isRealFreeTierAccount } from "../state/types.ts";
@@ -28,6 +29,7 @@ function StagedImportCard({
   stagedBundle,
   projectTitle,
   busy,
+  limitLabel,
   onTitleChange,
   onClear,
   onConfirm,
@@ -35,6 +37,7 @@ function StagedImportCard({
   readonly stagedBundle: ImportedProjectBundle;
   readonly projectTitle: string;
   readonly busy: boolean;
+  readonly limitLabel: string;
   readonly onTitleChange: (value: string) => void;
   readonly onClear: () => void;
   readonly onConfirm: () => void;
@@ -56,6 +59,12 @@ function StagedImportCard({
           <span className="text-muted-foreground">{stagedBundle.skippedCount} skipped</span>
         )}
       </div>
+      {stagedBundle.leftOut.length > 0 && (
+        <p className="text-xs break-words text-foreground">
+          Left out: {listFileNames(stagedBundle.leftOut)}. The app may not work without{" "}
+          {stagedBundle.leftOut.length === 1 ? "it" : "them"}. Only text files can be imported. {limitLabel}.
+        </p>
+      )}
       <div className="flex flex-col gap-1.5">
         <Label htmlFor="import-project-title" className="text-xs text-muted-foreground">
           Project name
@@ -382,6 +391,7 @@ export function ImportProjectDialog({ snapshot, store }: ImportProjectDialogProp
             stagedBundle={stagedBundle}
             projectTitle={projectTitle}
             busy={busy}
+            limitLabel={limitLabel}
             onTitleChange={setProjectTitle}
             onClear={resetState}
             onConfirm={() => void handleConfirmStaged()}

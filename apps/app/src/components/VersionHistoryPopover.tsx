@@ -2,6 +2,8 @@ import { useState } from "react";
 import { BookmarkPlus, ChevronDown, History, RotateCcw } from "lucide-react";
 import { Button, Input, Popover, Separator, Spinner } from "@repo/ui";
 import type { PlatformSnapshot, PlatformStore } from "../state/platform-store.ts";
+import { isRealFreeTierAccount } from "../state/types.ts";
+import { FREE_KEPT_VERSIONS } from "./kept-versions.ts";
 
 export interface VersionHistoryPopoverProps {
   readonly snapshot: PlatformSnapshot;
@@ -79,6 +81,7 @@ export function VersionHistoryPopover({ snapshot, store }: VersionHistoryPopover
               aria-label="Checkpoint name"
               placeholder="Checkpoint name (optional)..."
               value={checkpointLabel}
+              maxLength={120}
               disabled={savingCheckpoint}
               onChange={(event) => setCheckpointLabel(event.target.value)}
               className="h-7 flex-1 text-xs"
@@ -139,6 +142,10 @@ export function VersionHistoryPopover({ snapshot, store }: VersionHistoryPopover
                 );
               })}
             </ul>
+          )}
+
+          {isRealFreeTierAccount(snapshot) && (
+            <p className="text-xs text-muted-foreground">Free keeps the last {FREE_KEPT_VERSIONS} versions.</p>
           )}
 
           {snapshotHistory.loadingDetail && (

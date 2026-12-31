@@ -115,6 +115,22 @@ dialog::backdrop {
   min-inline-size: 0;
 }
 
+@media (width < 64rem) and (height < 30rem) {
+  [data-layout="studio"] {
+    flex-direction: row;
+  }
+}
+
+[data-appear="late"] {
+  animation: appear-late 1ms 600ms both;
+}
+
+@keyframes appear-late {
+  from {
+    visibility: hidden;
+  }
+}
+
 @container (inline-size < 420px) {
   [data-toolbar-label] {
     display: none;

@@ -24,7 +24,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { Button, Input, Spinner } from "@repo/ui";
+import { Button, focusField, Input, Spinner } from "@repo/ui";
 import type { PlatformSnapshot, PlatformStore } from "../state/platform-store.ts";
 import { QUICK_BUILD_STARTERS } from "../state/starters.ts";
 import {
@@ -40,6 +40,7 @@ import { ChatMarkdown } from "./ChatMarkdown.tsx";
 import { FreeAiContinueCard } from "./FreeAiContinueCard.tsx";
 import { PortfolioPulseSection } from "./PortfolioPulseSection.tsx";
 import { PromptComposer } from "./PromptComposer.tsx";
+import { StoppedNote } from "./StoppedNote.tsx";
 
 export interface ChatHomeProps {
   readonly snapshot: PlatformSnapshot;
@@ -197,7 +198,7 @@ function DashboardProjectCard({
               aria-label={`Rename ${workspace.title}`}
               title="Rename"
               onClick={onStartRename}
-              className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+              className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100"
             >
               <Pencil className="size-3" aria-hidden="true" />
             </button>
@@ -206,7 +207,7 @@ function DashboardProjectCard({
               aria-label={`Duplicate ${workspace.title}`}
               title="Duplicate"
               onClick={onDuplicate}
-              className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+              className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100"
             >
               <Copy className="size-3" aria-hidden="true" />
             </button>
@@ -215,7 +216,7 @@ function DashboardProjectCard({
               aria-label={`Download ${workspace.title} ZIP`}
               title="Download ZIP"
               onClick={onDownloadZip}
-              className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+              className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100"
             >
               <Download className="size-3" aria-hidden="true" />
             </button>
@@ -224,7 +225,7 @@ function DashboardProjectCard({
               aria-label={`Delete ${workspace.title}`}
               title="Delete"
               onClick={onRequestDelete}
-              className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-destructive focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+              className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-100 transition-opacity hover:bg-background hover:text-destructive focus-visible:opacity-100 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100"
             >
               <Trash2 className="size-3" aria-hidden="true" />
             </button>
@@ -236,7 +237,7 @@ function DashboardProjectCard({
               className={`inline-flex size-6 items-center justify-center rounded-md transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 ${
                 workspace.pinned
                   ? "text-foreground opacity-100"
-                  : "text-muted-foreground opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+                  : "text-muted-foreground opacity-100 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100"
               }`}
             >
               <Star
@@ -257,10 +258,12 @@ function DashboardProjectCard({
           }}
         >
           <Input
+            ref={focusField}
             id={`home-rename-ws-${workspace.id}`}
             name="workspaceTitle"
             aria-label={`Rename ${workspace.title}`}
             value={renameDraft}
+            maxLength={120}
             onChange={(event) => onRenameDraftChange(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Escape") onCancelRename();
@@ -496,8 +499,8 @@ function HomeConversation({ snapshot }: Pick<ChatHomeProps, "snapshot">) {
   const turns = snapshot.messages.filter((message) =>
     message.content.text && (message.role === "user" || message.role === "assistant")
   );
-  const draft = snapshot.streamingDraft?.text;
-  if (turns.length === 0 && !draft) return null;
+  const draft = snapshot.busyChat ? snapshot.streamingDraft?.text : null;
+  if (turns.length === 0 && !snapshot.busyChat) return null;
 
   return (
     <section aria-label="Current conversation" className="flex flex-col gap-3">
@@ -508,7 +511,14 @@ function HomeConversation({ snapshot }: Pick<ChatHomeProps, "snapshot">) {
             : <ChatMarkdown content={message.content.text ?? ""} />}
         </div>
       ))}
+      {snapshot.busyChat && (
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <Spinner size="sm" aria-hidden />
+          <span>Working on it...</span>
+        </div>
+      )}
       {draft && <ChatMarkdown content={draft} />}
+      <StoppedNote snapshot={snapshot} />
     </section>
   );
 }
@@ -684,6 +694,11 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
     selectedLane,
     health,
   } = snapshot;
+  const chatId = snapshot.activeWorkspace?.mode === "chat" ? snapshot.activeWorkspace.id : null;
+  const [composer, setComposer] = useState({ chatId, box: 0 });
+  if (composer.chatId !== chatId) {
+    setComposer({ chatId, box: composer.chatId === null ? composer.box : composer.box + 1 });
+  }
   const allowDemoMode = health?.allowDemoMode !== false;
   const freeByok = isFreeOpenRouterAccount(snapshot);
   const freeStarter = getFreeStarterStatus(snapshot);
@@ -733,7 +748,7 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
         <section className="mx-auto flex w-full max-w-2xl flex-col gap-4">
           <HomeConversation snapshot={snapshot} />
           <PromptComposer
-            key={snapshot.activeWorkspace?.mode === "chat" ? snapshot.activeWorkspace.id : "new"}
+            key={composer.box}
             lane={selectedLane}
             tier={tier}
             busy={busyChat}

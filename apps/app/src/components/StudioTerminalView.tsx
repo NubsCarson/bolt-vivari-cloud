@@ -5,6 +5,7 @@ import {
   CornerDownLeft,
   Globe,
   RotateCw,
+  Square,
   Terminal as TerminalIcon,
   Trash2,
   Wrench,
@@ -22,6 +23,7 @@ export interface StudioTerminalViewProps {
   readonly autoRepairActive?: boolean;
   readonly onFixWithAi?: (errorTrace: string) => void;
   readonly onRunCommand?: (command: string) => Promise<void> | void;
+  readonly onStopCommand?: () => void;
   readonly onRestartServer?: () => Promise<void> | void;
   readonly onClear?: () => void;
   readonly onClearBrowserLogs?: () => void;
@@ -49,6 +51,35 @@ function browserLogBadgeVariant(level: VivariBrowserLogEntry["level"]): "destruc
   if (level === "error" || level === "network") return "destructive";
   if (level === "warn") return "warn";
   return "outline";
+}
+
+function RuntimeOutputPane({ chunks }: Pick<StudioTerminalViewProps, "chunks">) {
+  return (
+    <div
+      data-scroll="console"
+      data-obsidian="scroll"
+      role="log"
+      aria-label="Workspace console output"
+      className="flex min-h-0 flex-1 flex-col-reverse overflow-y-auto overscroll-contain bg-background p-3 font-mono text-xs leading-relaxed"
+    >
+      {chunks.length === 0 ? (
+        <p className="mb-auto text-muted-foreground">
+          Terminal ready. Run commands inside your browser workspace below.
+        </p>
+      ) : (
+        <div className="mb-auto flex flex-col gap-0.5">
+          {buildKeyedChunks(chunks).map(({ key, chunk }) => (
+            <span
+              key={key}
+              className={`whitespace-pre-wrap break-words ${chunkStreamClass(chunk.stream)}`}
+            >
+              {stripAnsi(chunk.data)}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function BrowserLogsPane({
@@ -126,6 +157,7 @@ function TerminalCommandForm({
   historyIndex,
   onCommandChange,
   onHistorySelect,
+  onStop,
   onSubmit,
 }: {
   readonly command: string;
@@ -134,6 +166,7 @@ function TerminalCommandForm({
   readonly historyIndex: number;
   readonly onCommandChange: (value: string) => void;
   readonly onHistorySelect: (nextIndex: number, value: string) => void;
+  readonly onStop?: () => void;
   readonly onSubmit: () => void;
 }) {
   return (
@@ -153,9 +186,10 @@ function TerminalCommandForm({
         aria-label="Run terminal command"
         placeholder="Run command (e.g. npm run build, npm install)..."
         value={command}
-        disabled={running}
+        readOnly={running}
         onChange={(event) => onCommandChange(event.target.value)}
         onKeyDown={(event) => {
+          if (running) return;
           if (event.key === "ArrowUp" && history.length > 0) {
             event.preventDefault();
             const nextIndex = Math.min(history.length - 1, historyIndex + 1);
@@ -166,19 +200,33 @@ function TerminalCommandForm({
             onHistorySelect(nextIndex, nextIndex >= 0 ? (history[nextIndex] ?? "") : "");
           }
         }}
-        className="h-8 flex-1 border-none bg-transparent px-1 font-mono text-xs shadow-none focus-visible:ring-0"
+        className="h-8 flex-1 border-none bg-transparent px-1 font-mono text-xs shadow-none read-only:opacity-50 focus-visible:ring-0"
       />
-      <Button
-        type="submit"
-        variant="outline"
-        size="sm"
-        loading={running}
-        disabled={command.trim().length === 0}
-        className="h-7 shrink-0 gap-1 px-2.5 text-xs"
-      >
-        <span>Run</span>
-        <CornerDownLeft className="size-3" aria-hidden="true" />
-      </Button>
+      {running && onStop ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-label="Stop command"
+          onClick={onStop}
+          className="h-7 shrink-0 gap-1 px-2.5 text-xs"
+        >
+          <span>Stop</span>
+          <Square className="size-3" aria-hidden="true" />
+        </Button>
+      ) : (
+        <Button
+          type="submit"
+          variant="outline"
+          size="sm"
+          loading={running}
+          disabled={command.trim().length === 0}
+          className="h-7 shrink-0 gap-1 px-2.5 text-xs"
+        >
+          <span>Run</span>
+          <CornerDownLeft className="size-3" aria-hidden="true" />
+        </Button>
+      )}
     </form>
   );
 }
@@ -191,6 +239,7 @@ export function StudioTerminalView({
   autoRepairActive = false,
   onFixWithAi,
   onRunCommand,
+  onStopCommand,
   onRestartServer,
   onClear,
   onClearBrowserLogs,
@@ -246,7 +295,6 @@ export function StudioTerminalView({
     (entry) => entry.level === "error" || entry.level === "network",
   ).length;
   const hasBrowserError = browserErrorCount > 0;
-  const keyedChunks = buildKeyedChunks(chunks);
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-panel">
@@ -391,30 +439,7 @@ export function StudioTerminalView({
       )}
 
       {pane === "runtime" ? (
-        <div
-          data-scroll="console"
-          data-obsidian="scroll"
-          role="log"
-          aria-label="Workspace console output"
-          className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-background p-3 font-mono text-xs leading-relaxed"
-        >
-          {chunks.length === 0 ? (
-            <p className="text-muted-foreground">
-              Terminal ready. Run commands inside your browser workspace below.
-            </p>
-          ) : (
-            <div className="flex flex-col gap-0.5">
-              {keyedChunks.map(({ key, chunk }) => (
-                <span
-                  key={key}
-                  className={`whitespace-pre-wrap break-words ${chunkStreamClass(chunk.stream)}`}
-                >
-                  {stripAnsi(chunk.data)}
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
+        <RuntimeOutputPane chunks={chunks} />
       ) : (
         <BrowserLogsPane
           browserLogs={browserLogs}
@@ -427,6 +452,7 @@ export function StudioTerminalView({
         <TerminalCommandForm
           command={command}
           running={running}
+          onStop={onStopCommand}
           history={history}
           historyIndex={historyIndex}
           onCommandChange={(value) => {

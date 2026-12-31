@@ -30,7 +30,10 @@ const MESSAGES = Array.from({ length: 12 }, (_, index) => ({
   id: `m-${String(index)}`,
   workspaceId: "ws-1",
   role: index % 2 === 0 ? "user" : "assistant",
-  content: { text: index === 11 ? "The newest answer." : `Message number ${String(index)} with a few words in it.` },
+  content: {
+    text: index === 11 ? "The newest answer." : `Message number ${String(index)} with a few words in it.`,
+    ...(index === 1 ? { fileOps: [{ op: "write", path: "src/App.tsx" }] } : {}),
+  },
   createdAt: index,
 }));
 const SIGNED_IN = {
@@ -172,6 +175,53 @@ describe("the Studio fits the screen", () => {
 
     act(() => store.openModal("command"));
     expect(document.activeElement?.id).toBe("command-palette-search");
+  });
+
+  it.for([[844, 390], [640, 360]] as const)("sideways at %i by %i Send stays in reach and the app has room", async ([width, height]) => {
+    const { container } = await open(width, height);
+    const screen = new DOMRect(0, 0, width, height);
+    const header = container.querySelector("header");
+    expect(overlapping(boxes(header ?? container, "button"))).toEqual([]);
+
+    const box = container.querySelector<HTMLTextAreaElement>("#studio-prompt-input");
+    if (!box) throw new Error("The Studio shows its message box");
+    await userEvent.fill(box, REQUEST);
+    const send = boxes(container, '#studio-chat [aria-label="Send prompt"]');
+    expect(send).toHaveLength(1);
+    expect(outside(send, container.querySelector("#studio-chat")?.getBoundingClientRect() ?? screen)).toEqual([]);
+    expect(outside(send, screen)).toEqual([]);
+    expect(container.querySelector('[data-scroll="chat"]')?.getBoundingClientRect().height).toBeGreaterThan(50);
+    expect(container.querySelector("iframe")?.getBoundingClientRect().height).toBeGreaterThan(120);
+
+    await userEvent.click(page.getByRole("button", { name: "Select model lane" }));
+    const menu = container.querySelector<HTMLElement>(":popover-open");
+    if (!menu) throw new Error("The list of AIs opens");
+    await expect.poll(() => outside([{ name: "menu", box: menu.getBoundingClientRect() }], screen)).toEqual([]);
+    menu.scrollTop = menu.scrollHeight;
+    expect(outside(boxes(menu, "button").slice(-1), screen)).toEqual([]);
+  });
+
+  it("on a small phone a tap on Code closes the chat, so the code shows", async () => {
+    const { store, container } = await open(360, 640);
+    const chat = container.querySelector("#studio-chat");
+    const codeHeight = () => container.querySelector('[data-scroll="editor"]')?.getBoundingClientRect().height;
+    await userEvent.click(page.getByRole("tab", { name: "Code" }));
+    expect(chat?.checkVisibility()).toBe(false);
+    expect(codeHeight()).toBeGreaterThan(150);
+
+    await userEvent.click(page.getByRole("button", { name: "Expand chat sidebar" }));
+    expect(chat?.checkVisibility()).toBe(true);
+    act(() => store.setActiveTab("preview"));
+    await userEvent.click(page.getByText("Edited 1 file"));
+    await userEvent.click(page.getByRole("button", { name: "src/App.tsx" }));
+    expect(chat?.checkVisibility()).toBe(false);
+    expect(codeHeight()).toBeGreaterThan(150);
+  });
+
+  it("on a desktop the chat stays open next to the code", async () => {
+    const { container } = await open(1280, 800);
+    await userEvent.click(page.getByRole("tab", { name: "Code" }));
+    expect(container.querySelector("#studio-chat")?.checkVisibility()).toBe(true);
   });
 
   it.for([[360, 740], [390, 844]] as const)("at %i by %i a long text leaves Send in reach when the free builds are used up", async ([width, height]) => {

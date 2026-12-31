@@ -46,21 +46,38 @@ import {
   isHybridFreeModeAvailable,
   isUsingFreeStarterLane,
 } from "../state/types.ts";
+import { type AppPhase, isWorkspaceOpening, resolveAppPhase } from "./app-phase.ts";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
 import { ElizaCeoPanel } from "./ElizaCeoPanel.tsx";
 import { FreeAiContinueCard } from "./FreeAiContinueCard.tsx";
+import { isVersionGone } from "./kept-versions.ts";
 import { LaunchGtmPanel } from "./LaunchGtmPanel.tsx";
 import { PromptComposer } from "./PromptComposer.tsx";
+import { StoppedNote } from "./StoppedNote.tsx";
 import { StudioCodeView } from "./StudioCodeView.tsx";
 import { StudioTerminalView } from "./StudioTerminalView.tsx";
 
 export interface StudioWorkbenchProps {
   readonly snapshot: PlatformSnapshot;
-  readonly store: PlatformStore;
+  readonly store: PlatformStore & { readonly stopTerminalCommand?: () => void };
 }
 
-function isWorkspaceOpening({ activeWorkspace, route }: PlatformSnapshot): boolean {
-  return route.kind === "studio" && activeWorkspace?.id !== route.workspaceId;
+const LAMP_LABELS: Readonly<Record<AppPhase, string>> = {
+  building: "Building",
+  starting: "Starting",
+  running: "Ready",
+  broken: "Error",
+  stopped: "Not running",
+  empty: "No app yet",
+};
+
+const NARROW_WIDTH = 1024;
+const PHONE_WIDTH = 640;
+const LOW_HEIGHT = 640;
+
+function hasNoRoomForChatAndCode(): boolean {
+  const { innerWidth, innerHeight } = window;
+  return innerWidth < PHONE_WIDTH || (innerWidth < NARROW_WIDTH && innerHeight < LOW_HEIGHT);
 }
 
 function viewportWidthClass(viewport: PreviewViewport): string {
@@ -149,12 +166,14 @@ function CollapsibleEditSummary({
 function AssistantMessageActions({
   message,
   busy,
+  versionGone,
   onBuildPlan,
   onRewind,
   onFork,
 }: {
   readonly message: ChatMessage;
   readonly busy: boolean;
+  readonly versionGone: boolean;
   readonly onBuildPlan: () => void;
   readonly onRewind: () => void;
   readonly onFork: () => void;
@@ -184,15 +203,17 @@ function AssistantMessageActions({
           <span>Build this plan</span>
         </Button>
       )}
-      <button
-        type="button"
-        disabled={busy}
-        onClick={onRewind}
-        className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-45"
-      >
-        <RotateCcw className="size-3" aria-hidden="true" />
-        <span>Rewind here</span>
-      </button>
+      {!versionGone && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onRewind}
+          className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-45"
+        >
+          <RotateCcw className="size-3" aria-hidden="true" />
+          <span>Rewind here</span>
+        </button>
+      )}
       <button
         type="button"
         disabled={busy}
@@ -223,16 +244,45 @@ function AssistantMessageActions({
   );
 }
 
+function StudioLamp({ snapshot }: Pick<StudioWorkbenchProps, "snapshot">) {
+  const phase = resolveAppPhase(snapshot);
+  const ready = phase === "running";
+  const thinking = snapshot.busyChat && snapshot.chatIntent === "discuss";
+  return (
+    <span className="inline-flex items-center gap-2 rounded-full border border-border bg-surface-elevated px-2.5 py-0.5 shadow-control">
+      <span
+        data-obsidian={ready ? "status-ping" : undefined}
+        className={`size-1.5 rounded-full ${
+          ready ? "bg-ok" : phase === "broken" ? "bg-destructive" : "bg-muted-foreground"
+        }`}
+      />
+      {ready && (
+        <span className="inline-flex items-end gap-0.5" aria-hidden="true">
+          <span data-obsidian="status-bar" className="h-2 w-0.5 rounded-full bg-ok/70" />
+          <span data-obsidian="status-bar" className="h-3 w-0.5 rounded-full bg-ok/85" />
+          <span data-obsidian="status-bar" className="h-2.5 w-0.5 rounded-full bg-ok" />
+          <span data-obsidian="status-bar" className="h-3 w-0.5 rounded-full bg-ok" />
+        </span>
+      )}
+      <span className="font-mono text-[11px] text-foreground">
+        {thinking ? "Thinking" : LAMP_LABELS[phase]}
+      </span>
+    </span>
+  );
+}
+
 function StudioChatRail({
   snapshot,
   store,
   splitPercent,
   detectedError,
   open,
+  onOpenFile,
 }: StudioWorkbenchProps & {
   readonly splitPercent: number;
   readonly detectedError: string | null;
   readonly open: boolean;
+  readonly onOpenFile: (path: string) => void;
 }) {
   const {
     activeWorkspace,
@@ -242,7 +292,6 @@ function StudioChatRail({
     auth,
     busyChat,
     busyEnhance,
-    runtimeStatus,
     autoRepair,
   } = snapshot;
   const tier = auth.billing?.tier ?? "free";
@@ -278,29 +327,7 @@ function StudioChatRail({
               </span>
             </span>
           ) : (
-            <span className="inline-flex items-center gap-2 rounded-full border border-border bg-surface-elevated px-2.5 py-0.5 shadow-control">
-              <span
-                data-obsidian={runtimeStatus === "ready" ? "status-ping" : undefined}
-                className={`size-1.5 rounded-full ${
-                  runtimeStatus === "ready"
-                    ? "bg-ok"
-                    : runtimeStatus === "error"
-                      ? "bg-destructive"
-                      : "bg-muted-foreground"
-                }`}
-              />
-              {runtimeStatus === "ready" && (
-                <span className="inline-flex items-end gap-0.5" aria-hidden="true">
-                  <span data-obsidian="status-bar" className="h-2 w-0.5 rounded-full bg-ok/70" />
-                  <span data-obsidian="status-bar" className="h-3 w-0.5 rounded-full bg-ok/85" />
-                  <span data-obsidian="status-bar" className="h-2.5 w-0.5 rounded-full bg-ok" />
-                  <span data-obsidian="status-bar" className="h-3 w-0.5 rounded-full bg-ok" />
-                </span>
-              )}
-              <span className="font-mono text-[11px] text-foreground">
-                {runtimeStatus === "ready" ? "Ready" : runtimeStatus}
-              </span>
-            </span>
+            <StudioLamp snapshot={snapshot} />
           )}
         </div>
       </div>
@@ -360,10 +387,7 @@ function StudioChatRail({
                   messageId={msg.id}
                   fileOps={msg.content.fileOps ?? []}
                   shellOps={msg.content.shellOps ?? []}
-                  onOpenFile={(path) => {
-                    store.selectFile(path);
-                    store.setActiveTab("code");
-                  }}
+                  onOpenFile={onOpenFile}
                 />
               )}
 
@@ -371,6 +395,7 @@ function StudioChatRail({
                 <AssistantMessageActions
                   message={msg}
                   busy={busyChat || snapshot.snapshotHistory.restoring}
+                  versionGone={isVersionGone(snapshot, msg.content.snapshotId)}
                   onBuildPlan={() => {
                     store.setChatIntent("build");
                     void store.sendPrompt(
@@ -392,7 +417,7 @@ function StudioChatRail({
             </article>
           ))}
 
-          {streamingDraft && (
+          {busyChat && streamingDraft && (
             <article className="flex flex-col gap-2 px-0.5 text-sm text-foreground">
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <Spinner size="sm" aria-hidden />
@@ -409,6 +434,8 @@ function StudioChatRail({
               )}
             </article>
           )}
+
+          <StoppedNote snapshot={snapshot} />
         </div>
       </div>
 
@@ -472,6 +499,52 @@ function StudioChatRail({
   );
 }
 
+function ProjectNotOpened({ snapshot, store }: StudioWorkbenchProps) {
+  const { route } = snapshot;
+  return (
+    <div className="flex flex-col items-center justify-center gap-3 p-8 text-center">
+      <p className="text-sm font-medium text-foreground">This project did not open</p>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={() => {
+          store.clearAlert();
+          if (route.kind === "studio") void store.openWorkspace(route.workspaceId);
+        }}
+      >
+        Try again
+      </Button>
+    </div>
+  );
+}
+
+function PreviewNotRunning({ snapshot, store }: StudioWorkbenchProps) {
+  const isEmpty = Object.keys(snapshot.files).length === 0;
+  const canStart = Boolean(snapshot.files["package.json"]?.trim());
+  return (
+    <div data-appear="late" className="flex flex-col items-center justify-center gap-3 p-8 text-center">
+      <div className="flex flex-col gap-1">
+        <p className="text-sm font-medium text-foreground">
+          {isEmpty ? "There is no app here yet" : "The preview is not running"}
+        </p>
+        <p className="max-w-xs text-xs text-muted-foreground">
+          {isEmpty
+            ? "Write in the chat what to build."
+            : canStart
+              ? "Start it to see your app."
+              : "This project has no package.json, so there is nothing to start. Ask in the chat to add one."}
+        </p>
+      </div>
+      {canStart && (
+        <Button type="button" variant="outline" size="sm" onClick={() => void store.restartDevServer()}>
+          Start preview
+        </Button>
+      )}
+    </div>
+  );
+}
+
 function StudioPreviewStage({
   snapshot,
   store,
@@ -482,6 +555,7 @@ function StudioPreviewStage({
   readonly isDragging: boolean;
 }) {
   const { previewViewport, previewState, autoRepair } = snapshot;
+  const phase = resolveAppPhase(snapshot);
   const overlayError = previewState?.crashed
     ? (previewState.lastError ?? "Runtime preview error")
     : autoRepair.manualError;
@@ -531,6 +605,10 @@ function StudioPreviewStage({
               Reload page
             </Button>
           </div>
+        ) : isWorkspaceOpening(snapshot) && snapshot.urgentAlert ? (
+          <ProjectNotOpened snapshot={snapshot} store={store} />
+        ) : phase !== "building" && phase !== "starting" ? (
+          <PreviewNotRunning snapshot={snapshot} store={store} />
         ) : (
           <div className="flex flex-col items-center justify-center gap-3 p-8 text-center">
             <Spinner size="md" aria-hidden />
@@ -826,6 +904,10 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
     resolvedTheme,
   } = snapshot;
 
+  const projectKey = isWorkspaceOpening(snapshot) ? null : (snapshot.activeWorkspace?.id ?? null);
+  const [codeProject, setCodeProject] = useState<string | null>(null);
+  if (activeTab === "code" && codeProject !== projectKey) setCodeProject(projectKey);
+
   const detectedError = extractStudioError(snapshot);
   const previewSrc = resolvePreviewSrc(activePreviewUrl, previewPath);
   const baselineFiles = snapshot.snapshotHistory.selectedDetail?.files;
@@ -851,6 +933,11 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
     return () => {
       window.removeEventListener("keydown", onKeyDown);
     };
+  };
+
+  const showCode = () => {
+    if (!snapshot.busyChat && hasNoRoomForChatAndCode()) setChatOpen(false);
+    store.setActiveTab("code");
   };
 
   const commitPreviewPath = () => {
@@ -884,6 +971,7 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
   return (
     <main
       ref={attachStudioShortcuts}
+      data-layout="studio"
       className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden bg-background p-2 lg:flex-row lg:gap-0 lg:p-2.5"
     >
       <h1 id="studio-heading" tabIndex={-1} className="sr-only">
@@ -895,6 +983,10 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
         splitPercent={splitPercent}
         detectedError={detectedError}
         open={chatOpen}
+        onOpenFile={(path) => {
+          store.selectFile(path);
+          showCode();
+        }}
       />
 
       {chatOpen && (
@@ -921,7 +1013,7 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
       >
         <Tabs
           value={activeTab}
-          onValueChange={(value) => store.setActiveTab(value as StudioTab)}
+          onValueChange={(value) => (value === "code" ? showCode() : store.setActiveTab(value as StudioTab))}
           className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden"
         >
           <StudioWorkbenchToolbar
@@ -945,8 +1037,14 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
             />
           </TabsContent>
 
-          <TabsContent value="code" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <TabsContent
+            value="code"
+            forceMount={projectKey !== null && codeProject === projectKey ? true : undefined}
+            className="flex min-h-0 flex-1 flex-col overflow-hidden data-[state=inactive]:hidden"
+          >
             <StudioCodeView
+              key={projectKey}
+              visible={activeTab === "code"}
               fileTree={fileTree}
               files={files}
               baselineFiles={baselineFiles}
@@ -972,6 +1070,7 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
               autoRepairActive={autoRepair.active}
               onFixWithAi={(trace) => void store.triggerRepair(trace, 1)}
               onRunCommand={(cmd) => store.runTerminalCommand(cmd)}
+              onStopCommand={store.stopTerminalCommand}
               onRestartServer={() => store.restartDevServer()}
               onClear={() => store.clearTerminal()}
               onClearBrowserLogs={() => store.clearBrowserLogs()}
