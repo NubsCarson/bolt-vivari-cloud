@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Workspace, WorkspaceSnapshot, WorkspaceSnapshotPayload } from "@repo/contracts";
-import { createPlatformApiClient, type PlatformApiClient } from "../src/api/client.ts";
+import { ApiHttpError, createPlatformApiClient, type PlatformApiClient } from "../src/api/client.ts";
+import { resolveAppPhase } from "../src/components/app-phase.ts";
 import { createPlatformStore } from "../src/state/platform-store.ts";
+import { DEFAULT_REPAIR } from "../src/state/types.ts";
 import { createTestStudioController, type VivariStudioController } from "../src/vivari/bridge.ts";
 
 interface RecordedShellCall {
@@ -381,6 +383,97 @@ describe("Saved workspace preview auto-boot", () => {
     expect(commands()).toEqual(["npm install", "npm install", "npm run dev"]);
     expect(store.getSnapshot().autoRepair.manualError).toBeNull();
     expect(store.getSnapshot().activePreviewUrl).toBe("https://preview.vibecel.dev/preview/5173/");
+  });
+
+  const askTwice = async () => {
+    const { controller } = createColdPreviewTestController({ initiallyRunningPreview: true });
+    const workspace = makeWorkspace("ws-ai", "a tip calculator");
+    const checks: Array<(passed: boolean) => void> = [];
+    const answers: Array<PromiseWithResolvers<undefined>> = [];
+    const repairs: string[] = [];
+    const now = Date.now();
+    const store = createPlatformStore({
+      ...makeSavedWorkspaceApi(workspace, { "README.md": "empty" }),
+      getHealth: () => Promise.resolve({ ok: true, demoMode: false, allowDemoMode: false }),
+      getAuthMe: () => Promise.resolve({
+        authenticated: true,
+        user: { id: "user-1", googleSub: "s", email: "a@example.test", name: "A", avatarUrl: null, isDemo: false, createdAt: now, updatedAt: now },
+        scopes: [], hasContextScopes: false, isDemo: false, billing: null,
+      }),
+      listWorkspaces: () => Promise.resolve([workspace]),
+      saveSnapshot: savedVersion,
+      streamChat: async function* (_id, body) {
+        const answer = Promise.withResolvers<undefined>();
+        answers.push(answer);
+        await answer.promise;
+        yield { type: "file_op", op: "write", path: "src/App.tsx", content: body.prompt };
+        yield { type: "done", finishReason: "stop" };
+      },
+      streamRepair: (_id, body) => {
+        repairs.push(body.errorTrace.split("\n")[0] ?? "");
+        throw new ApiHttpError(429, "Another answer is still being written.");
+      },
+    }, {
+      autoHydrate: false,
+      controllerFactory: () => ({
+        ...controller,
+        checkPreview: () => new Promise((resolve) => {
+          checks.push((passed) => resolve({
+            passed, visibleTextLength: 1, matchedExpectedText: true, errors: passed ? [] : ["Script failed to load"], hasViteOverlay: false, checkedAt: 1,
+          }));
+        }),
+      }),
+    });
+    await store.hydrate();
+    await store.openWorkspace(workspace.id);
+    const ask = async (prompt: string) => {
+      const turn = store.sendPrompt(prompt, true);
+      await vi.waitFor(() => expect(store.getSnapshot().busyChat).toBe(true));
+      return turn;
+    };
+    const answerAndCheck = async (answer: number, check: number) => {
+      await vi.waitFor(() => expect(answers).toHaveLength(answer));
+      answers[answer - 1]?.resolve(undefined);
+      await vi.waitFor(() => expect(checks).toHaveLength(check));
+    };
+    return { store, ask, answerAndCheck, checks, repairs };
+  };
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("shows why a repair was refused apart from the error of the app, and clears that error when the next answer works", async () => {
+    const { store, ask, answerAndCheck, checks, repairs } = await askTwice();
+    const first = ask("first");
+    await answerAndCheck(1, 1);
+    checks[0]?.(false);
+    await first;
+    await vi.waitFor(() => expect(store.getSnapshot().urgentAlert).toBe("Another answer is still being written."));
+    expect(repairs).toEqual(["Script failed to load"]);
+    expect(store.getSnapshot().autoRepair).toMatchObject({ active: false, manualError: "Script failed to load" });
+    expect(resolveAppPhase(store.getSnapshot())).toBe("broken");
+
+    const second = ask("second");
+    await answerAndCheck(2, 2);
+    checks[1]?.(true);
+    await second;
+    expect(store.getSnapshot().autoRepair).toEqual(DEFAULT_REPAIR);
+    expect(resolveAppPhase(store.getSnapshot())).toBe("running");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("starts no repair for an older answer while the next one is written, and checks the app after that one", async () => {
+    const { store, ask, answerAndCheck, checks, repairs } = await askTwice();
+    const first = ask("first");
+    await answerAndCheck(1, 1);
+    const second = ask("second");
+    await vi.waitFor(() => expect(store.getSnapshot().busyChat).toBe(true));
+    checks[0]?.(false);
+    await first;
+    expect([repairs, store.getSnapshot().autoRepair, store.getSnapshot().urgentAlert]).toEqual([[], DEFAULT_REPAIR, null]);
+
+    await answerAndCheck(2, 2);
+    checks[1]?.(false);
+    await second;
+    expect(repairs).toEqual(["Script failed to load"]);
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"

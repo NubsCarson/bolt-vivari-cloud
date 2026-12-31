@@ -615,13 +615,14 @@ async function runAutoRepair(
     if (signal.aborted) return;
     await undoAiWork(kernel, work);
     kernel.setState({
+      urgentAlert: err instanceof Error ? err.message : "The repair did not work.",
       viewState: "STUDIO_ERROR_MANUAL",
       autoRepair: {
         active: false,
         attempt,
         maxAttempts: 3,
         diagnosis: null,
-        manualError: err instanceof Error ? err.message : errorTrace,
+        manualError: errorTrace,
       },
     });
   } finally {
@@ -653,7 +654,14 @@ async function startAndCheckApp(
   await startAppPreview(kernel, controller, { installed: install?.exitCode === 0, signal });
   if (signal.aborted || kernel.getState().route.kind !== "studio") return;
   const check = await controller.checkPreview();
-  if (signal.aborted || check.passed || check.errors.length === 0) return;
+  const { autoRepair, busyChat, viewState } = kernel.getState();
+  if (signal.aborted || autoRepair.active) return;
+  if (check.passed) {
+    if (!autoRepair.manualError) return;
+    kernel.setState({ viewState: busyChat ? viewState : "STUDIO_READY", autoRepair: DEFAULT_REPAIR });
+    return;
+  }
+  if (busyChat || check.errors.length === 0) return;
   if (kernel.handEdits.ownsCrash()) void kernel.handEdits.crashed();
   else void runAutoRepair(api, kernel, check.errors.join("\n"), 1, puterSdk);
 }
