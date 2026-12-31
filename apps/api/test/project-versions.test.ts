@@ -461,7 +461,53 @@ describe("Saving your own files", () => {
     await shared.build("src/App.tsx", "two");
     await save("typed more");
     expect(shared.versions().at(-1)).toMatchObject({ handEdit: true });
+    expect(shared.versions()).toHaveLength(4);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  test("typing during two answers that change files leaves the first build in the list, and each answer keeps its own files", async () => {
+    const shared = newProject("two-answers");
+    const note = (text: string) => ({ "src/note.txt": text });
+    const save = (text: string) =>
+      shared.call(`${shared.path}/snapshots`, { onlyChanges: true, handEdit: true, files: note(text) });
+    const built = await shared.build("src/App.tsx", "one");
+    await save("first");
+    const second = await shared.build("src/App.tsx", "two");
+    const newest = shared.versions().at(-1);
+    expect(newest?.handEdit).toBe(false);
+    expect(await save("first")).toMatchObject({ status: 201, body: { snapshot: { id: newest?.id, handEdit: true } } });
+    expect(shared.versions().at(-1)).toMatchObject({ id: newest?.id, handEdit: true });
+    expect(shared.versions()).toHaveLength(3);
+    await save("second");
+    await shared.build("src/App.tsx", "three");
+    await save("second");
     expect(shared.versions()).toHaveLength(5);
+    expect(shared.files()).toEqual({ "src/App.tsx": "three", ...note("second") });
+    const secondAnswer = shared.messages().find(({ id }) => id === second.done.messageId);
+    expect(secondAnswer?.content.snapshotId).toBe(newest?.id);
+    expect(app.repos.snapshots.getFilesBySnapshotId(newest?.id ?? "")).toEqual({ "src/App.tsx": "two", ...note("first") });
+    expect(await shared.call(`${shared.path}/rewind`, { messageId: built.done.messageId })).toMatchObject({
+      status: 200,
+      body: { files: { "src/App.tsx": "one" } },
+    });
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  test("sending the newest text again never lets later typing replace a version that has a name or no answer", async () => {
+    const shared = newProject("named");
+    const save = (body: Record<string, unknown>) =>
+      shared.call(`${shared.path}/snapshots`, { onlyChanges: true, files: { "src/App.tsx": "one" }, ...body });
+    for (const { label, isAsked } of [{ label: "one" }, {}, { label: "two", isAsked: true }]) {
+      await save({ label, files: { "src/App.tsx": "one", "src/note.txt": label ?? "" } });
+      const kept = shared.versions().at(-1);
+      answer = { text: "It is a list.", finish: "stop" };
+      if (isAsked) await shared.ask("What is this?", { chatIntent: "discuss" });
+      await save({ handEdit: true });
+      await save({ handEdit: true, files: { "src/App.tsx": "typed" } });
+      expect(shared.versions().find(({ id }) => id === kept?.id)).toMatchObject({ label: label ?? null, createdAt: kept?.createdAt });
+      expect(app.repos.snapshots.getFilesBySnapshotId(kept?.id ?? "")).toMatchObject({ "src/App.tsx": "one" });
+      expect(shared.files()).toMatchObject({ "src/App.tsx": "typed" });
+    }
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"

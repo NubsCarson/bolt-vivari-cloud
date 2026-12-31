@@ -901,6 +901,14 @@ function createSnapshotsRepo(
     return staleRows.length;
   };
 
+  const hasAnswer = (workspaceId: string, { createdAt, id }: WorkspaceSnapshot): boolean =>
+    db.queryOne<{ readonly id: string }>(
+      `SELECT id FROM chat_messages
+       WHERE workspace_id = ? AND created_at >= ? AND json_extract(content_json, '$.snapshotId') = ?
+       LIMIT 1`,
+      [workspaceId, createdAt, id],
+    ) !== undefined;
+
   const findReplaceableHandEdit = (
     workspaceId: string,
     options: SnapshotSaveOptions | undefined,
@@ -912,13 +920,7 @@ function createSnapshotsRepo(
     if (!newest?.handEdit) {
       return undefined;
     }
-    const answer = db.queryOne<{ readonly id: string }>(
-      `SELECT id FROM chat_messages
-       WHERE workspace_id = ? AND created_at >= ? AND json_extract(content_json, '$.snapshotId') = ?
-       LIMIT 1`,
-      [workspaceId, newest.createdAt, newest.id],
-    );
-    return answer ? undefined : newest;
+    return hasAnswer(workspaceId, newest) ? undefined : newest;
   };
 
   const snapshots = {
@@ -987,6 +989,11 @@ function createSnapshotsRepo(
           createdAt: now,
         };
       });
+    },
+    markHandEdit(workspaceId: string, version: WorkspaceSnapshot): WorkspaceSnapshot | undefined {
+      if (!hasAnswer(workspaceId, version)) return undefined;
+      db.execute("UPDATE workspace_snapshots SET hand_edit = 1 WHERE id = ?", [version.id]);
+      return { ...version, handEdit: true };
     },
     bytesFreedBySave(workspaceId: string, options: SnapshotSaveOptions & { readonly maxSnapshots: number }): number {
       const replaced = findReplaceableHandEdit(workspaceId, options);
