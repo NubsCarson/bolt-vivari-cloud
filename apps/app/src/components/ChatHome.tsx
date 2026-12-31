@@ -703,9 +703,12 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
   } = snapshot;
   const busyChat = isSending(snapshot);
   const chatId = snapshot.activeWorkspace?.mode === "chat" ? snapshot.activeWorkspace.id : null;
-  const [composer, setComposer] = useState({ chatId, box: 0 });
-  if (composer.chatId !== chatId) {
-    setComposer({ chatId, box: composer.chatId === null ? composer.box : composer.box + 1 });
+  const userId = auth.user?.id ?? null;
+  const [composer, setComposer] = useState({ chatId, userId, box: 0 });
+  if (composer.chatId !== chatId || composer.userId !== userId) {
+    const hasLeftChat = composer.chatId !== null && composer.chatId !== chatId;
+    const hasSignedOut = composer.userId !== null && composer.userId !== userId;
+    setComposer({ chatId, userId, box: hasLeftChat || hasSignedOut ? composer.box + 1 : composer.box });
   }
   const allowDemoMode = health?.allowDemoMode !== false;
   const freeByok = isFreeOpenRouterAccount(snapshot);

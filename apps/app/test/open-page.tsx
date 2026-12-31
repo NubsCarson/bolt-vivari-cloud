@@ -44,7 +44,7 @@ export interface SentRequest {
 }
 
 export interface TestService {
-  readonly projects: ReadonlyMap<string, ServedProject>;
+  readonly projects: ReadonlyMap<string, TestProject & ServedProject>;
   reply: ((request: SentRequest) => Promise<Response | null> | null) | null;
 }
 
@@ -366,11 +366,21 @@ export async function openProject(store: PlatformStore, id: string): Promise<voi
   });
 }
 
-export async function closePages(): Promise<void> {
+async function leavePages(): Promise<void> {
   for (const root of opened.splice(0)) await act(() => Promise.resolve(root.unmount()));
   pauses.clear();
   AbortSignal.timeout = startTimeout;
   document.body.replaceChildren();
+}
+
+export async function reloadPage(page: OpenPage, options: Parameters<typeof openPage>[0] = {}): Promise<OpenPage> {
+  window.dispatchEvent(new Event("pagehide"));
+  await leavePages();
+  return openPage({ projects: [...page.service.projects.values()], ...options });
+}
+
+export async function closePages(): Promise<void> {
+  await leavePages();
   localStorage.clear();
   sessionStorage.clear();
   history.replaceState({}, "", "/");

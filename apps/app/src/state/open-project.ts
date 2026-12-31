@@ -3,9 +3,10 @@ import { ApiHttpError, type PlatformApiClient } from "../api/client.ts";
 import { loadLockedFiles } from "../lib/project-import.ts";
 import { buildLocalFileTree, type VivariStudioController } from "../vivari/bridge.ts";
 import { toFileOps } from "./ai-work.ts";
-import { findDraft, forgetRunningPrompt, keepDraft, readRunningPrompt } from "./pending-prompt.ts";
+import { forgetRunningPrompt, readRunningPrompt } from "./pending-prompt.ts";
 import { NO_CHANGES, applyChanges, isEmptyChange, mergeChanges, type FileChanges } from "./project-saves.ts";
 import { beginProjectWork, clearOpenProject } from "./project-work.ts";
+import { findDraft, keepDraft, pickUnsentPrompt } from "./prompt-drafts.ts";
 import {
   DEFAULT_REPAIR,
   DEFAULT_SNAPSHOT_HISTORY,
@@ -109,7 +110,7 @@ export function createOpenProjectActions(
       const isByHand = kernel.saves.isUnsaved(workspaceId) || !isMadeByAi(snapshot, detail.messages);
       const files = await mountWithEdits(controller, loaded, edits.take);
       if (work.signal.aborted) return;
-      const { cloud, selectedFilePath, unsentPrompt } = kernel.getState();
+      const { cloud, selectedFilePath } = kernel.getState();
       const keepsSelection = isOpen && selectedFilePath !== null && Object.hasOwn(files, selectedFilePath);
       const runningPrompt = readRunningPrompt(workspaceId);
       forgetRunningPrompt(workspaceId);
@@ -119,7 +120,7 @@ export function createOpenProjectActions(
       kernel.setState({
         activeWorkspace: detail.workspace,
         messages: detail.messages,
-        unsentPrompt: stoppedPrompt ? (findDraft(kernel, workspaceId) ?? stoppedPrompt) : unsentPrompt,
+        unsentPrompt: pickUnsentPrompt(kernel, workspaceId, detail.messages, stoppedPrompt),
         files,
         envVars: controller.getEnvVars(),
         fileTree: buildLocalFileTree(files),

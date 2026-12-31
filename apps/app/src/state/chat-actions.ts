@@ -48,14 +48,7 @@ import {
   type AiWork,
   type CommandResult,
 } from "./ai-work.ts";
-import {
-  clearPendingPrompt,
-  forgetRunningPrompt,
-  forgetSentDrafts,
-  keepForProject,
-  keepRunningPrompt,
-  savePendingPrompt,
-} from "./pending-prompt.ts";
+import { clearPendingPrompt, forgetRunningPrompt, keepRunningPrompt, savePendingPrompt } from "./pending-prompt.ts";
 import { showNewestVersion, withoutEnvValues } from "./project-saves.ts";
 import {
   beginProjectWork,
@@ -65,6 +58,7 @@ import {
   startAppPreview,
   waitForRunningStart,
 } from "./project-work.ts";
+import { forgetSentDrafts, giveBackUnsent, keepForProject } from "./prompt-drafts.ts";
 import { formatRecentTerminalTail } from "./studio-errors.ts";
 import {
   DEFAULT_REPAIR,
@@ -82,7 +76,6 @@ import {
   type StarterBlockReason,
   type StoreKernel,
   type StudioTab,
-  type UnsentPrompt,
 } from "./types.ts";
 
 const MAX_SEED_PROMPT_BYTES = 60_000;
@@ -290,12 +283,17 @@ async function refreshStarterQuotaSilently(api: PlatformApiClient, kernel: Store
   }
 }
 
-function toUnsentPrompt(
+function giveBackPrompt(
+  kernel: StoreKernel,
   text: string,
   attachments: readonly ImageAttachment[] | undefined,
   projectId: string | undefined,
-): UnsentPrompt {
-  return { text, ...(attachments ? { attachments } : {}), ...(projectId ? { projectId } : {}) };
+): Partial<PlatformSnapshot> {
+  return giveBackUnsent(kernel, {
+    text,
+    ...(attachments ? { attachments } : {}),
+    ...(projectId ? { projectId } : {}),
+  });
 }
 
 function handleTurnError(
@@ -306,7 +304,7 @@ function handleTurnError(
   attachments: readonly ImageAttachment[] | undefined,
   projectId: string | undefined,
 ): void {
-  const unsentPrompt = toUnsentPrompt(prompt, attachments, projectId);
+  const unsent = giveBackPrompt(kernel, prompt, attachments, projectId);
   const { activeWorkspace, route, viewState } = kernel.getState();
   const isHere = projectId === findShownProjectId(kernel.getState());
   const readyView = isHere && route.kind === "studio" ? "STUDIO_READY" : viewState;
@@ -336,7 +334,7 @@ function handleTurnError(
         busyChat: false,
         streamingDraft: null,
         starterNotice: reason,
-        unsentPrompt,
+        ...unsent,
         urgentAlert: describeStarterBlock(reason),
         viewState: readyView,
       });
@@ -346,7 +344,7 @@ function handleTurnError(
       kernel.setState({
         busyChat: false,
         streamingDraft: null,
-        unsentPrompt,
+        ...unsent,
         urgentAlert: "Image uploads require Pro ($20/mo) or your own API key.",
         viewState: readyView,
       });
@@ -357,7 +355,7 @@ function handleTurnError(
         kernel.setState({
           busyChat: false,
           streamingDraft: null,
-          unsentPrompt,
+          ...unsent,
           quotaBlocked: err.payload,
           openModal: "billing",
           urgentAlert: err.payload.message,
@@ -368,7 +366,7 @@ function handleTurnError(
       kernel.setState({
         busyChat: false,
         streamingDraft: null,
-        unsentPrompt,
+        ...unsent,
         openModal: "billing",
         urgentAlert: err.message,
         viewState: readyView,
@@ -379,10 +377,10 @@ function handleTurnError(
   kernel.setState({
     busyChat: false,
     streamingDraft: null,
-    unsentPrompt,
+    ...unsent,
     urgentAlert:
       err instanceof UnreachableError
-        ? `${err.message} Your text is still here.`
+        ? `${err.message} Your text is still ${isHere || projectId ? "here" : "on the home page"}.`
         : err instanceof Error
           ? err.message
           : "Streaming request failed.",
@@ -719,13 +717,13 @@ function cannotSendYet(
   attachments: readonly ImageAttachment[] | undefined,
   navigate: (path: string) => void,
 ): boolean {
-  const unsentPrompt = toUnsentPrompt(prompt, attachments, findShownProjectId(kernel.getState()));
+  const giveBack = () => giveBackPrompt(kernel, prompt, attachments, findShownProjectId(kernel.getState()));
   if (route.kind === "legacy_openrouter_modal") {
     savePendingPrompt(prompt, forceStudio);
     kernel.setState({
       openModal: "billing",
       billingTab: "models",
-      unsentPrompt,
+      ...giveBack(),
     });
     return true;
   }
@@ -734,7 +732,7 @@ function cannotSendYet(
     savePendingPrompt(prompt, forceStudio);
     kernel.setState({
       starterNotice: route.reason,
-      unsentPrompt,
+      ...giveBack(),
       urgentAlert: describeStarterBlock(route.reason),
     });
     return true;
@@ -742,6 +740,7 @@ function cannotSendYet(
 
   if (route.kind === "need_puter_auth") {
     savePendingPrompt(prompt, forceStudio);
+    giveBack();
     const returnPath =
       typeof window !== "undefined"
         ? `${window.location.pathname}${window.location.search}`
@@ -752,7 +751,7 @@ function cannotSendYet(
 
   if (route.kind === "server_starter" && attachments && attachments.length > 0) {
     kernel.setState({
-      unsentPrompt,
+      ...giveBack(),
       urgentAlert:
         "Image uploads require Pro ($20/mo) or your own API key. Remove the image to use a daily free build.",
     });
@@ -907,7 +906,7 @@ async function settleStoppedTurn(
   if (activeWorkspace?.id !== turn.workspaceId || busyChat) return;
   const answer = detail?.messages.at(-1);
   if (!detail || answer?.role !== "assistant" || detail.messages.at(-2)?.content.text !== prompt) {
-    kernel.setState({ unsentPrompt: toUnsentPrompt(prompt, attachments, turn.workspaceId) });
+    kernel.setState(giveBackPrompt(kernel, prompt, attachments, turn.workspaceId));
     return;
   }
   await applyFinishedAnswer(kernel, turn.work, answer.content.fileOps ?? [], turn.fileOps.length);
@@ -975,7 +974,7 @@ async function runPromptTurn(
   }
   if (prompt.length > MAX_PROMPT_CHARS) {
     kernel.setState({
-      unsentPrompt: toUnsentPrompt(prompt, safeAttachments, findShownProjectId(kernel.getState())),
+      ...giveBackPrompt(kernel, prompt, safeAttachments, findShownProjectId(kernel.getState())),
       urgentAlert: describeTooLongText(prompt.length, MAX_PROMPT_CHARS),
     });
     return;
@@ -1001,9 +1000,7 @@ async function runPromptTurn(
       }
     }
     if (!kernel.getState().auth.authenticated) {
-      kernel.setState({
-        unsentPrompt: toUnsentPrompt(prompt, safeAttachments, findShownProjectId(kernel.getState())),
-      });
+      kernel.setState(giveBackPrompt(kernel, prompt, safeAttachments, findShownProjectId(kernel.getState())));
       return;
     }
 
@@ -1111,7 +1108,7 @@ async function runPromptTurn(
       busyChat: false,
       streamingDraft: null,
       contextFiles: [],
-      unsentPrompt: answer ? null : toUnsentPrompt(prompt, safeAttachments, workspace.id),
+      ...(answer ? { unsentPrompt: null } : giveBackPrompt(kernel, prompt, safeAttachments, workspace.id)),
       messages: answer ? [...kernel.getState().messages, answer] : kernel.getState().messages,
       viewState: studioNow ? "STUDIO_READY" : kernel.getState().viewState,
       announcement: !answer

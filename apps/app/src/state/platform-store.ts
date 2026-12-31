@@ -24,9 +24,10 @@ import { createCloudAndBillingActions, deriveGitHubDeployState } from "./cloud-b
 import { createGrowthActions } from "./growth-actions.ts";
 import { createHandEdits } from "./hand-edits.ts";
 import { createWorkspaceParityActions } from "./parity-actions.ts";
-import { clearPendingPrompt, consumePendingPrompt, forgetRunningPrompt, keepRunningPrompt, savePendingPrompt } from "./pending-prompt.ts";
+import { clearPendingPrompt, consumePendingPrompt, forgetRunningPrompts, keepRunningPrompt, savePendingPrompt } from "./pending-prompt.ts";
 import { createProjectSaves } from "./project-saves.ts";
 import { clearOpenProject, closeHomeProject } from "./project-work.ts";
+import { forgetDrafts, leaveHomeBox, takeHomeDraft } from "./prompt-drafts.ts";
 import {
   DEFAULT_AUTH,
   DEFAULT_BYOK,
@@ -507,7 +508,7 @@ function syncControllerSnapshot(
 }
 
 function attachWindowStoreHandlers(
-  { getState, saves, setState }: StoreKernel,
+  kernel: StoreKernel,
   actions: {
     readonly openWorkspace: (workspaceId: string) => Promise<void>;
     readonly stopOpening: () => void;
@@ -517,12 +518,18 @@ function attachWindowStoreHandlers(
   if (typeof window === "undefined") {
     return () => undefined;
   }
+  const { getState, saves, setState } = kernel;
   const onPopState = () => {
     const nextRoute = parseRouteFromLocation();
     const cur = getState();
     if (nextRoute.kind === "home") {
       actions.stopOpening();
-      setState({ route: nextRoute, viewState: deriveHomeViewState(cur.auth, cur.context), urgentAlert: null });
+      setState({
+        ...takeHomeDraft(kernel),
+        route: nextRoute,
+        viewState: deriveHomeViewState(cur.auth, cur.context),
+        urgentAlert: null,
+      });
     } else if (nextRoute.kind !== "studio") {
       setState({ route: nextRoute });
     } else if (!cur.auth.authenticated) {
@@ -618,6 +625,7 @@ async function runHydrateFlow(
   openWorkspace: (workspaceId: string) => Promise<void>,
   sendPrompt: (prompt: string, forceStudio?: boolean) => Promise<void>,
   refreshPuterAuth: () => Promise<void>,
+  showHomeDraft: () => void,
 ): Promise<"reached" | "unreachable"> {
   if (getState().route.kind === "puter_auth") {
     setState({ initialized: true });
@@ -636,6 +644,7 @@ async function runHydrateFlow(
         ? { route: { kind: "unavailable", reason: "sign_in" } }
         : {}),
     });
+    if (getState().route.kind === "home") showHomeDraft();
     if (auth.authenticated) {
       await fetchAuthenticatedData(api, getState, setState);
       const cur = getState();
@@ -673,6 +682,7 @@ async function runHydrateFlow(
               });
             }
           } else {
+            if (getState().unsentPrompt?.text === pending.prompt) setState({ unsentPrompt: null });
             await sendPrompt(pending.prompt, pending.forceStudio);
           }
         }
@@ -895,13 +905,13 @@ function createConnectionActions(
 }
 
 async function signOut(api: PlatformApiClient, kernel: StoreKernel): Promise<string | null> {
-  const projectId = kernel.getState().activeWorkspace?.id;
   await clearOpenProject(kernel).catch(() => undefined);
   const notSaved = await kernel.saves.flush();
   await api.logout().catch(() => undefined);
   kernel.saves.closeAll();
   clearPendingPrompt();
-  if (projectId) forgetRunningPrompt(projectId);
+  forgetRunningPrompts();
+  forgetDrafts(kernel);
   return notSaved;
 }
 
@@ -971,6 +981,7 @@ export function createPlatformStore(
 
   const transitionToStudio = (workspaceId: string, nextViewState: StudioViewState) => {
     pushBrowserPath(`/w/${encodeURIComponent(workspaceId)}`);
+    leaveHomeBox(kernel);
     runWithViewTransition(() => {
       setState({ route: { kind: "studio", workspaceId }, viewState: nextViewState });
     }, "studio-heading");
@@ -982,6 +993,7 @@ export function createPlatformStore(
     pushBrowserPath("/");
     runWithViewTransition(() => {
       setState({
+        ...takeHomeDraft(kernel),
         route: { kind: "home" },
         viewState: deriveHomeViewState(state.auth, state.context),
         inspectorEnabled: false,
@@ -1026,11 +1038,7 @@ export function createPlatformStore(
   const navigate = options?.navigate ?? defaultBrowserNavigate;
   const puterActions = createPuterAuthActions(() => state, setState, navigate, options?.puterSdk);
 
-  const uiControlActions = createStudioUiControlActions(
-    () => state,
-    setState,
-    () => studioController,
-  );
+  const uiControlActions = createStudioUiControlActions(() => state, setState, () => studioController);
   const chatActions = createChatAndRepairActions(api, kernel, {
     puterSdk: options?.puterSdk,
     navigate,
@@ -1052,6 +1060,7 @@ export function createPlatformStore(
       parityActions.openWorkspace,
       chatActions.sendPrompt,
       puterActions.refreshPuterAuth,
+      () => setState(takeHomeDraft(kernel)),
     ));
 
   return {

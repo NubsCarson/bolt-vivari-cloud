@@ -92,6 +92,7 @@ export interface PromptDraft {
 
 export interface UnsentPrompt extends PromptDraft {
   readonly projectId?: string;
+  readonly isTyped?: boolean;
 }
 
 export type StarterBlockReason = "limit_reached" | "pool_exhausted" | "disabled" | null;

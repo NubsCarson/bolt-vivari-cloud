@@ -9,6 +9,7 @@ import {
   type OpenPage,
   openPage,
   openProject,
+  reloadPage,
   type SentRequest,
   settle,
 } from "./open-page.tsx";
@@ -16,6 +17,14 @@ import {
 const SHOP = { id: "ws-1", title: "Shop", files: APP_FILES };
 const CLOCK = { id: "ws-2", title: "Clock", files: { "README.md": "a clock" } };
 const OFFLINE = () => Promise.reject(new TypeError("Failed to fetch"));
+const SIGNED_IN = {
+  authenticated: true,
+  user: { id: "u-1", name: "Sam Stranger", email: "sam@example.test", avatarUrl: null },
+  scopes: [],
+  hasContextScopes: false,
+  isDemo: false,
+  billing: { tier: "pro", availableBalanceCents: 0, paidEntitlementActive: true, paidAiActive: true },
+};
 
 const isSave = ({ method, path }: SentRequest) => method === "POST" && path.endsWith("/snapshots");
 const saves = (page: OpenPage) =>
@@ -495,14 +504,6 @@ describe("making a project on slow internet", () => {
   afterEach(closePages);
   const isCreate = ({ method, path }: SentRequest) => method === "POST" && path === "/api/workspaces";
   const created = (page: OpenPage) => page.requests.filter(isCreate).length;
-  const SIGNED_IN = {
-    authenticated: true,
-    user: { id: "u-1", name: "Sam Stranger", email: "sam@example.test", avatarUrl: null },
-    scopes: [],
-    hasContextScopes: false,
-    isDemo: false,
-    billing: { tier: "pro", availableBalanceCents: 0, paidEntitlementActive: true, paidAiActive: true },
-  };
   const MADE = { id: "ws-1", title: "Coins", mode: "chat", runtimeAdapter: "platform_gateway" };
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
@@ -891,5 +892,183 @@ describe("a text written in place of a stopped request", () => {
     await press(page, "Stop generation");
     await goHomeAndBack(page);
     expect(box(page)).toBe("Finish it");
+  });
+});
+
+describe("a text in the message box that was not sent", () => {
+  afterEach(closePages);
+  const ASKED = [message("m-1", "user", "A shop"), message("m-2", "assistant", "Here it is.")];
+  const ANSWERED = { ...SHOP, messages: ASKED };
+  const BAKERY = { ...SHOP, id: "ws-2", title: "Bakery" };
+  const keptTexts = () => Object.keys(sessionStorage).filter((key) => key.startsWith("vibecel_draft_"));
+  const isSendOf = (text: string) => ({ body, path }: SentRequest) => path.endsWith("/chat") && body.includes(text);
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("is there again after a reload, at home and in the project, and an emptied box stays empty", async () => {
+    let page = await openPage({ projects: [ANSWERED, BAKERY] });
+    await write(page, "an idea for later");
+    page = await reloadPage(page);
+    expect(box(page)).toBe("an idea for later");
+
+    await openProject(page.store, "ws-1");
+    expect(box(page)).toBe("");
+    await write(page, "Make it blue");
+    page = await reloadPage(page);
+    expect([page.store.getSnapshot().activeWorkspace?.id, box(page)]).toEqual(["ws-1", "Make it blue"]);
+    await openProject(page.store, "ws-2");
+    expect(box(page)).toBe("Make it blue");
+    page = await reloadPage(page);
+    expect([page.store.getSnapshot().activeWorkspace?.id, box(page)]).toEqual(["ws-2", "Make it blue"]);
+
+    await write(page, "");
+    page = await reloadPage(page);
+    expect(box(page)).toBe("");
+    await openProject(page.store, "ws-1");
+    expect(box(page)).toBe("");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("behaves after a reload as if it had just been typed", async () => {
+    let page = await openPage({ projects: [ANSWERED, BAKERY], open: "ws-1" });
+    await write(page, "Make it blue");
+    page = await reloadPage(page);
+    await openProject(page.store, "ws-2");
+    expect(box(page)).toBe("Make it blue");
+    await openProject(page.store, "ws-1");
+    expect(box(page)).toBe("Make it blue");
+    await write(page, "");
+    await run(() => page.store.returnHome());
+    expect(box(page)).toBe("");
+    await openProject(page.store, "ws-1");
+    expect(box(page)).toBe("");
+
+    await run(() => page.store.returnHome());
+    await write(page, "an idea for later");
+    page = await reloadPage(page);
+    await write(page, "");
+    await openProject(page.store, "ws-1");
+    await run(() => page.store.returnHome());
+    expect(box(page)).toBe("");
+    page = await reloadPage(page);
+    expect(box(page)).toBe("");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("does not come back once it was sent, also when it was sent in another project or on another page", async () => {
+    let page = await openPage({ projects: [ANSWERED, BAKERY], open: "ws-1" });
+    await write(page, "Make it blue");
+    await openProject(page.store, "ws-2");
+    page = await reloadPage(page);
+    await run(() => enter(page));
+    expect(page.requests.filter(isSendOf("Make it blue")).map(({ path }) => path)).toEqual(["/api/workspaces/ws-2/chat"]);
+    await page.answer({ type: "token", delta: "Done." }, { type: "done", finishReason: "stop", messageId: "m-9" });
+    expect(keptTexts()).toEqual([]);
+    const bakery = page.service.projects.get("ws-2");
+    if (bakery) bakery.messages = [...bakery.messages, message("m-9", "assistant", "Done.")];
+    page = await reloadPage(page);
+    expect(box(page)).toBe("");
+    await openProject(page.store, "ws-1");
+    expect(box(page)).toBe("");
+
+    await write(page, "Make it round");
+    const shop = page.service.projects.get("ws-1");
+    const elsewhere = [message("m-3", "user", "Make it round"), message("m-4", "assistant", "Round now.")];
+    if (shop) shop.messages = [...ASKED, ...elsewhere, message("m-5", "user", "Add a menu"), message("m-6", "assistant", "Added.")];
+    page = await reloadPage(page);
+    expect(box(page)).toBe("");
+
+    await run(() => page.store.returnHome());
+    await write(page, "a coin flip game");
+    await run(() => enter(page));
+    history.replaceState({}, "", "/");
+    page = await reloadPage(page);
+    expect(box(page)).toBe("");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("leaves the text of a running or stopped request alone, unless the person had replaced it", async () => {
+    let page = await openPage({ projects: [ANSWERED], open: "ws-1" });
+    await write(page, "an old idea");
+    const shop = page.service.projects.get("ws-1");
+    if (shop) shop.messages = [...ASKED, message("m-3", "user", "Asked in another window")];
+    page = await reloadPage(page);
+    expect(box(page)).toBe("Asked in another window");
+
+    await run(() => page.store.sendPrompt("Make the title green", true));
+    page = await reloadPage(page);
+    expect(box(page)).toBe("Make the title green");
+    await run(() => enter(page));
+    await press(page, "Stop generation");
+    page = await reloadPage(page);
+    expect(box(page)).toBe("Make the title green");
+
+    await write(page, "second draft");
+    page = await reloadPage(page);
+    expect(box(page)).toBe("second draft");
+    await run(() => page.store.returnHome());
+    await openProject(page.store, "ws-1");
+    expect(box(page)).toBe("second draft");
+    await write(page, "");
+    page = await reloadPage(page);
+    expect(box(page)).toBe("");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("is there again too when it could not be sent, but not when the service got it all the same", async () => {
+    const failSending = (page: OpenPage) => {
+      page.service.reply = (request) =>
+        request.path.endsWith("/chat") || (request.method === "POST" && request.path === "/api/workspaces") ? OFFLINE() : null;
+    };
+    let page = await openPage({ projects: [ANSWERED] });
+    failSending(page);
+    await write(page, "a coin flip game");
+    await run(() => enter(page));
+    expect(alertText(page)).toContain("Your text is still here.");
+    page = await reloadPage(page);
+    expect(box(page)).toBe("a coin flip game");
+
+    await openProject(page.store, "ws-1");
+    failSending(page);
+    await write(page, "Make it blue");
+    await run(() => enter(page));
+    page = await reloadPage(page);
+    expect(box(page)).toBe("Make it blue");
+    failSending(page);
+    await run(() => enter(page));
+    const shop = page.service.projects.get("ws-1");
+    if (shop) shop.messages = [...ASKED, message("m-3", "user", "Make it blue"), message("m-4", "assistant", "Blue now.")];
+    page = await reloadPage(page);
+    expect(box(page)).toBe("");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("is never shown to another person, and signing out clears it", async () => {
+    const as = (id: string | null) => ({
+      reply: ({ path }: SentRequest) =>
+        path === "/api/auth/me"
+          ? Promise.resolve(
+              Response.json(id ? { ...SIGNED_IN, user: { ...SIGNED_IN.user, id } } : { authenticated: false, user: null, scopes: [] }),
+            )
+          : null,
+    });
+    let page = await openPage({ projects: [ANSWERED], ...as("u-1") });
+    await write(page, "a private idea");
+    for (const id of [null, "u-2"]) {
+      page = await reloadPage(page, as(id));
+      expect([id, box(page)]).toEqual([id, ""]);
+    }
+    page = await reloadPage(page, as("u-1"));
+    expect(box(page)).toBe("a private idea");
+
+    const slow = Promise.withResolvers<null>();
+    page.service.reply = ({ method, path }) => (method === "POST" && path === "/api/workspaces" ? slow.promise : null);
+    await run(() => page.store.sendPrompt("a private request", true));
+    await run(() => page.store.openWorkspace("ws-1"));
+    await run(() => slow.resolve(null));
+    await write(page, "another private idea");
+    await run(() => page.store.logout());
+    expect([box(page), sessionStorage.length]).toEqual(["", 0]);
+    page = await reloadPage(page, as("u-1"));
+    expect(box(page)).toBe("");
   });
 });
