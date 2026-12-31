@@ -205,7 +205,8 @@ export function resolveTurnExecutionRoute(
 }
 
 function hasOpenedProject({ getState }: StoreKernel): boolean {
-  return getState().route.kind === "studio" || window.location.pathname.startsWith("/w/");
+  if (getState().route.kind === "studio") return true;
+  return typeof window !== "undefined" && window.location.pathname.startsWith("/w/");
 }
 
 function leaveForLater(kernel: StoreKernel, { id, title }: Workspace, request: PromptDraft): void {
