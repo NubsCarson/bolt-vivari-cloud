@@ -213,6 +213,10 @@ export function pickUnsentPrompt(
   return unsent ?? unsentNow;
 }
 
+export function hasKeptHomeText(): boolean {
+  return readKept().has(HOME);
+}
+
 export function takeHomeDraft(kernel: StoreKernel): UnsentPatch {
   const drafts = draftsOf(kernel);
   const { activeWorkspace, route } = kernel.getState();

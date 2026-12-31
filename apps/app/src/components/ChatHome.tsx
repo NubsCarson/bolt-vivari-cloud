@@ -763,6 +763,7 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
             lane={selectedLane}
             tier={tier}
             busy={busyChat}
+            disabled={snapshot.homeTextWaits}
             busyEnhance={busyEnhance}
             hero={!auth.authenticated}
             freeStarter={freeStarter}
@@ -770,7 +771,11 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
             hybridFreeEnabled={hybridFree}
             usingFreeStarter={usingFreeStarter}
             onConnectPuter={() => store.openPuterAuthBridge()}
-            placeholder="Describe an app to build, or attach a screenshot..."
+            placeholder={
+              snapshot.homeTextWaits
+                ? "Your text comes back in a moment..."
+                : "Describe an app to build, or attach a screenshot..."
+            }
             unsentPrompt={findUnsentPrompt(snapshot)}
             onLaneChange={(lane) => store.setLane(lane)}
             onSubmit={(prompt, attachments) => void store.sendPrompt(prompt, false, attachments)}

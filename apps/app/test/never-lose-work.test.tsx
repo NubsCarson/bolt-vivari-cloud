@@ -1106,6 +1106,33 @@ describe("a text in the message box that was not sent", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("cannot be typed over at home before the page knows who is there, also when it cannot reach the service at first", async () => {
+    const field = (page: OpenPage) => page.container.querySelector<HTMLTextAreaElement>("#home-prompt-input");
+    const isWho = ({ path }: SentRequest) => path === "/api/auth/me";
+    for (const { id, isOffline } of [
+      { id: "u-1", isOffline: false },
+      { id: "u-1", isOffline: true },
+      { id: "u-2", isOffline: false },
+    ]) {
+      let page = await openPage({ projects: [ANSWERED] });
+      expect(field(page)?.disabled).toBe(false);
+      await write(page, "a long idea for later");
+      const slow = Promise.withResolvers<Response>();
+      page = await reloadPage(page, { loadsItself: true, reply: (request) => (isWho(request) ? slow.promise : null) });
+      expect([field(page)?.disabled, field(page)?.placeholder, box(page)]).toEqual([true, "Your text comes back in a moment...", ""]);
+      const who = Response.json({ ...SIGNED_IN, user: { ...SIGNED_IN.user, id } });
+      if (isOffline) {
+        await run(() => slow.reject(new TypeError("Failed to fetch")));
+        expect([alertText(page)?.includes("Could not reach Vibecel."), field(page)?.disabled]).toEqual([true, true]);
+        page.service.reply = null;
+        await run(() => window.dispatchEvent(new Event("online")));
+      } else await run(() => slow.resolve(who));
+      expect([id, isOffline, field(page)?.disabled, box(page)]).toEqual([id, isOffline, false, id === "u-1" ? "a long idea for later" : ""]);
+      await closePages();
+    }
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("is never shown to another person, and signing out clears it", async () => {
     const as = (id: string | null) => ({
       reply: ({ path }: SentRequest) =>

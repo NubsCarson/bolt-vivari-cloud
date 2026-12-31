@@ -359,6 +359,7 @@ export interface PlatformSnapshot {
   readonly puter: PuterAuthState;
   readonly starterNotice: StarterBlockReason;
   readonly unsentPrompt: UnsentPrompt | null;
+  readonly homeTextWaits: boolean;
   readonly byok: ByokState;
   readonly cloud: CloudDeployState;
   readonly growth: GrowthState;

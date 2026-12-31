@@ -27,7 +27,7 @@ import { createWorkspaceParityActions } from "./parity-actions.ts";
 import { clearPendingPrompt, consumePendingPrompt, forgetRunningPrompts, keepRunningPrompt, savePendingPrompt } from "./pending-prompt.ts";
 import { createProjectSaves } from "./project-saves.ts";
 import { clearOpenProject, closeHomeProject } from "./project-work.ts";
-import { forgetDrafts, leaveHomeBox, takeHomeDraft } from "./prompt-drafts.ts";
+import { forgetDrafts, hasKeptHomeText, leaveHomeBox, takeHomeDraft } from "./prompt-drafts.ts";
 import {
   DEFAULT_AUTH,
   DEFAULT_BYOK,
@@ -208,6 +208,7 @@ function createInitialSnapshot(): PlatformSnapshot {
     inspectorEnabled: false,
     selectedElement: null,
     unsentPrompt: null,
+    homeTextWaits: hasKeptHomeText(),
     runtimeStatus: "idle",
     startingApp: false,
     snapshotHistory: DEFAULT_SNAPSHOT_HISTORY,
@@ -628,7 +629,7 @@ async function runHydrateFlow(
   showHomeDraft: () => void,
 ): Promise<"reached" | "unreachable"> {
   if (getState().route.kind === "puter_auth") {
-    setState({ initialized: true });
+    setState({ initialized: true, homeTextWaits: false });
     return "reached";
   }
   const oauthError = consumeOAuthErrorFromLocation();
@@ -638,6 +639,7 @@ async function runHydrateFlow(
       auth,
       health,
       initialized: true,
+      homeTextWaits: false,
       ...(oauthError ? { urgentAlert: oauthError } : {}),
       viewState: auth.authenticated ? "CHAT_HOME" : "ANON_HOME",
       ...(!auth.authenticated && getState().route.kind === "studio"
@@ -694,6 +696,7 @@ async function runHydrateFlow(
     const alert = oauthError ?? (unreachable ? error.message : null);
     setState({
       initialized: true,
+      homeTextWaits: unreachable && getState().homeTextWaits,
       auth: DEFAULT_AUTH,
       ...(alert ? { urgentAlert: alert } : {}),
       projectNotOpened: unreachable && getState().route.kind === "studio",
