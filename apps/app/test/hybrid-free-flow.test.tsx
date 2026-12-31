@@ -627,6 +627,7 @@ describe("Hybrid Free AI & /auth/puter Bridge", () => {
     expect(box()).toBe("");
   });
 
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("starts a separate project after a first idea that got no answer", async () => {
     const mock = makeHybridMockApi({
       freeStarter: { enabled: true, dailyLimit: 3, usedToday: 0, remainingToday: 3, globalExhausted: false },
@@ -675,6 +676,7 @@ describe("Hybrid Free AI & /auth/puter Bridge", () => {
     expect(said.map((message) => message.content.text)).toEqual(["a water tracker"]);
   });
 
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("runs client-side Puter AI when connected, updates Vivari files, syncs messages, and saves snapshots with freeMode puter", async () => {
     const mock = makeHybridMockApi({
       freeStarter: {
