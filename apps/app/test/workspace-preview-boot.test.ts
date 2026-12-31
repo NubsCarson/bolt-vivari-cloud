@@ -508,4 +508,54 @@ describe("Saved workspace preview auto-boot", () => {
     expect(after.messages).toEqual([]);
     expect([after.busyChat, after.autoRepair.active, after.urgentAlert]).toEqual([false, false, null]);
   });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("stops a second request that was sent while the first app was still starting", async () => {
+    const { controller: base } = createColdPreviewTestController({ initiallyRunningPreview: true });
+    const firstCheck = Promise.withResolvers<undefined>();
+    const secondAnswer = Promise.withResolvers<undefined>();
+    const now = Date.now();
+    let checks = 0;
+    const controller: VivariStudioController = {
+      ...base,
+      async checkPreview(options) {
+        checks += 1;
+        await firstCheck.promise;
+        return { ...(await base.checkPreview(options)), passed: true, errors: [] };
+      },
+    };
+    const store = createPlatformStore({
+      ...makeSavedWorkspaceApi(makeWorkspace("ws-a", "A"), {}),
+      getHealth: () => Promise.resolve({ ok: true, demoMode: false, allowDemoMode: false }),
+      getAuthMe: () => Promise.resolve({
+        authenticated: true,
+        user: { id: "user-1", googleSub: "s", email: "a@example.test", name: "A", avatarUrl: null, isDemo: false, createdAt: now, updatedAt: now },
+        scopes: [], hasContextScopes: false, isDemo: false, billing: null,
+      }),
+      streamChat: async function* (_id, body) {
+        await Promise.resolve();
+        yield { type: "file_op", op: "write", path: `src/${body.prompt}.tsx`, content: body.prompt };
+        if (body.prompt === "second") {
+          await secondAnswer.promise;
+          yield { type: "file_op", op: "write", path: "src/afterStop.tsx", content: "late" };
+        }
+        yield { type: "done", finishReason: "stop" };
+      },
+    }, { autoHydrate: false, controllerFactory: () => controller });
+    await store.hydrate();
+    await store.openWorkspace("ws-a");
+    checks = 0;
+
+    const first = store.sendPrompt("first", true);
+    await vi.waitFor(() => expect([checks, store.getSnapshot().busyChat]).toEqual([1, false]));
+    const second = store.sendPrompt("second", true);
+    await vi.waitFor(() => expect(Object.keys(store.getSnapshot().files)).toContain("src/second.tsx"));
+    firstCheck.resolve(undefined);
+    await first;
+
+    store.stopStreaming();
+    secondAnswer.resolve(undefined);
+    await second;
+    expect(Object.keys((await controller.exportSnapshot()).files).sort()).toEqual(["src/first.tsx", "src/second.tsx"]);
+  });
 });

@@ -619,7 +619,7 @@ async function runPromptTurn(
   forceStudio: boolean,
   attachments: readonly ImageAttachment[] | undefined,
   overrideChatIntent: ChatIntent | undefined,
-  setAbort: (abort: AbortController | null) => void,
+  setAbort: (abort: AbortController) => void,
   puterSdk: PuterSdkClient | undefined,
   navigate: (path: string) => void,
   onGoalCommand?: (goalText: string) => Promise<void>,
@@ -878,8 +878,6 @@ async function runPromptTurn(
     }
   } catch (err) {
     if (!work?.aborted) handleTurnError(err, kernel, prompt, forceStudio, safeAttachments);
-  } finally {
-    setAbort(null);
   }
 }
 
@@ -893,7 +891,7 @@ export function createChatAndRepairActions(
   },
 ) {
   let activeAbort: AbortController | null = null;
-  const setAbort = (next: AbortController | null) => {
+  const setAbort = (next: AbortController) => {
     activeAbort = next;
   };
   const navigate =
