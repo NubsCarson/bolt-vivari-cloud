@@ -935,7 +935,7 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
-  it("offers to publish only when a project is open", async () => {
+  it("offers to publish and to set environment variables only when a project is open", async () => {
     const { store, container, root } = mountApp(makeMockApi({ initialAuthenticatedRealUser: true }));
     await act(async () => {
       await store.hydrate();
@@ -944,17 +944,18 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
     const offers = () => {
       act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Account menu"]')?.click());
       const menu = [...container.querySelectorAll("button")].filter((button) => button.textContent === "Publish").length;
+      const env = [...container.querySelectorAll("button")].filter((button) => button.textContent === "Environment variables").length;
       act(() => store.openModal("command"));
       const palette = container.querySelector("dialog")?.textContent ?? "";
       act(() => store.openModal(null));
       act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Account menu"]')?.click());
-      return [menu, palette.includes("Publish app"), palette.includes("Push to GitHub"), palette.includes("Environment variables")];
+      return [menu, env, palette.includes("Publish app"), palette.includes("Push to GitHub"), palette.includes("Environment variables")];
     };
-    expect(offers()).toEqual([0, false, false, false]);
+    expect(offers()).toEqual([0, 0, false, false, false]);
     await act(async () => {
       await store.openWorkspace("ws-1");
     });
-    expect(offers()).toEqual([2, true, true, true]);
+    expect(offers()).toEqual([2, 1, true, true, true]);
   });
 
   // spec/billingQuota.md, "Story: Meter credits safely without overspend"
