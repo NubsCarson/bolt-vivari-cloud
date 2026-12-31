@@ -20,7 +20,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import type { VivariFileNode } from "@repo/contracts";
+import { readTextFile, type VivariFileNode } from "@repo/contracts";
 import { Badge, Button, focusField, Input, Textarea } from "@repo/ui";
 import { listFileNames } from "../lib/project-import.ts";
 import { createEditorBinding, type EditorBinding } from "../vivari/editor-binding.ts";
@@ -59,6 +59,7 @@ interface ContentSearchMatch {
 
 interface UploadReport {
   readonly skipped: readonly string[];
+  readonly folders: readonly string[];
   readonly existing: readonly { readonly path: string; readonly text: string }[];
 }
 
@@ -74,8 +75,13 @@ function cleanFilePath(rawPath: string): string {
     .replace(/\/$/, "");
 }
 
-function isPathTaken(files: Readonly<Record<string, string>>, path: string): boolean {
-  return Object.keys(files).some((existing) => existing === path || existing.startsWith(`${path}/`));
+function describeNameClash(files: Readonly<Record<string, string>>, path: string): string | null {
+  const paths = Object.keys(files);
+  if (paths.some((existing) => existing === path || existing.startsWith(`${path}/`))) {
+    return `${path} already exists. Choose another name.`;
+  }
+  const parent = paths.find((existing) => path.startsWith(`${existing}/`));
+  return parent === undefined ? null : `${parent} is a file, not a folder. Choose another name.`;
 }
 
 function focusFileName(node: HTMLInputElement | null): void {
@@ -847,14 +853,20 @@ function UploadReportNotice({
   readonly onReplace: () => void;
   readonly onClose: () => void;
 }) {
-  const { skipped, existing } = report;
+  const { skipped, folders, existing } = report;
   const asks = existing.length > 0;
   return (
     <div role="alert" className="flex flex-col gap-1.5 text-xs break-words text-foreground">
       {skipped.length > 0 && (
         <p>
-          {listFileNames(skipped)} {skipped.length === 1 ? "was" : "were"} not added. Only text files up to 512 KB
-          can be added here.
+          {listFileNames(skipped)} {skipped.length === 1 ? "was" : "were"} not added. Only text files up to 512 KB,
+          saved as UTF-8, can be added here.
+        </p>
+      )}
+      {folders.length > 0 && (
+        <p>
+          {listFileNames(folders)} {folders.length === 1 ? "is already a folder" : "are already folders"} in this
+          project. Rename the {folders.length === 1 ? "file, then add it" : "files, then add them"} again.
         </p>
       )}
       {asks && (
@@ -1256,15 +1268,18 @@ function useUploads(
 
   const importFiles = async (fileList: FileList) => {
     const skipped: string[] = [];
+    const folders: string[] = [];
     const existing: { readonly path: string; readonly text: string }[] = [];
     for (const file of Array.from(fileList)) {
       const path = cleanFilePath(file.name);
-      const text = file.size <= MAX_UPLOAD_BYTES ? await file.text().catch(() => null) : null;
+      const bytes = file.size <= MAX_UPLOAD_BYTES ? await file.arrayBuffer().catch(() => null) : null;
+      const text = bytes && readTextFile(path, new Uint8Array(bytes));
       if (!path || text === null || text.includes("\0")) skipped.push(file.name);
       else if (Object.hasOwn(files, path)) existing.push({ path, text });
+      else if (describeNameClash(files, path)) folders.push(path);
       else addFile(path, text);
     }
-    setReport(skipped.length > 0 || existing.length > 0 ? { skipped, existing } : null);
+    setReport(skipped.length + folders.length + existing.length > 0 ? { skipped, folders, existing } : null);
   };
 
   const replaceExisting = () => {
@@ -1397,8 +1412,9 @@ export function StudioCodeView({
   const submitNewItem = () => {
     const clean = cleanFilePath(newItemPath);
     if (!clean || !onCreateFile) return;
-    if (isPathTaken(files, clean)) {
-      setNewItemError(`${clean} already exists. Choose another name.`);
+    const clash = describeNameClash(files, clean);
+    if (clash) {
+      setNewItemError(clash);
       return;
     }
     const targetPath = createKind === "folder" ? `${clean}/index.ts` : clean;
@@ -1416,8 +1432,9 @@ export function StudioCodeView({
 
   const commitRename = (oldPath: string) => {
     const clean = cleanFilePath(renameDraft);
-    if (clean && clean !== oldPath && isPathTaken(files, clean)) {
-      setRenameError(`${clean} already exists. Choose another name.`);
+    const clash = clean && clean !== oldPath ? describeNameClash(files, clean) : null;
+    if (clash) {
+      setRenameError(clash);
       return;
     }
     closeRename();

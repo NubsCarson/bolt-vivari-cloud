@@ -104,7 +104,12 @@ function createStudioIdeFileAndTerminalActions(kernel: StoreKernel) {
       kernel.setState({ files, fileTree: buildLocalFileTree(files), urgentAlert: null, ...describe(files) });
       void kernel.handEdits.saved();
     } catch (err) {
-      kernel.setState({ urgentAlert: err instanceof Error ? err.message : failure });
+      const reason = err instanceof Error ? err.message : failure;
+      kernel.setState({
+        urgentAlert: /\b(?:EISDIR|ENOTDIR)\b/.test(reason)
+          ? `${failure} A folder or a file already uses this name. Choose another name.`
+          : reason,
+      });
     }
   };
 
@@ -568,7 +573,7 @@ function createImportExportActions(
           leftOut.length > 0
             ? `Left out: ${listFileNames(leftOut)}. The app may not work without ${
                 leftOut.length === 1 ? "it" : "them"
-              }. Only text files up to 200 KB can be imported.`
+              }. Only text files up to 200 KB, saved as UTF-8, can be imported.`
             : null,
         announcement: isPlainPage
           ? `Imported ${cleanTitle}. Added package.json, so the page can start here.`

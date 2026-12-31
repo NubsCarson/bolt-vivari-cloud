@@ -1,4 +1,4 @@
-import type { ImportGitHubRepoResponse, SubscriptionTier } from "@repo/contracts";
+import { readTextFile, type ImportGitHubRepoResponse, type SubscriptionTier } from "@repo/contracts";
 import { z } from "zod";
 import { jsonResponse, type AuthenticatedSession } from "../middleware/index.ts";
 import { validateRelativeWorkspacePath } from "./snapshot-utils.ts";
@@ -320,8 +320,8 @@ async function downloadSelectedFiles(params: {
           if (buf.byteLength > MAX_SINGLE_FILE_BYTES) {
             return { path: candidate.path, content: null as string | null };
           }
-          const text = new TextDecoder("utf-8", { fatal: false }).decode(buf);
-          if (text.includes("\0")) {
+          const text = readTextFile(candidate.path, new Uint8Array(buf));
+          if (text === null || text.includes("\0")) {
             return { path: candidate.path, content: null as string | null };
           }
           return { path: candidate.path, content: text };
