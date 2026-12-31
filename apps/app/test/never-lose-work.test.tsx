@@ -1071,4 +1071,34 @@ describe("a text in the message box that was not sent", () => {
     page = await reloadPage(page, as("u-1"));
     expect(box(page)).toBe("");
   });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("is only changed by Enhance while its own box is there, so the next person never sees it", async () => {
+    const goHome = (page: OpenPage) => page.store.returnHome();
+    const openShop = (page: OpenPage) => page.store.openWorkspace("ws-1");
+    const signOut = (page: OpenPage) => page.store.logout();
+    const ways = [
+      { way: "stays at home", steps: [], shows: "an idea, with details" },
+      { way: "to another project", open: "ws-2", steps: [openShop], shows: "an idea, with details" },
+      { way: "signs out at home", steps: [signOut], shows: "" },
+      { way: "signs out in a project", open: "ws-1", steps: [signOut], shows: "" },
+      { way: "home from a project", open: "ws-1", steps: [goHome], shows: "for later" },
+      { way: "from home to a project", steps: [openShop], shows: "for later" },
+      { way: "from home and back", steps: [openShop, goHome], shows: "for later" },
+    ];
+    for (const { open, shows, steps, way } of ways) {
+      const slow = Promise.withResolvers<Response>();
+      let page = await openPage({ projects: [ANSWERED, BAKERY], open });
+      page.service.reply = ({ path }) => (path.endsWith("/enhance") ? slow.promise : null);
+      await write(page, "an idea");
+      await press(page, "Enhance prompt");
+      for (const step of steps) await run(() => step(page));
+      if (shows === "for later") await write(page, shows);
+      await run(() => slow.resolve(Response.json({ enhancedPrompt: "an idea, with details" })));
+      expect([way, box(page)]).toEqual([way, shows]);
+      page = await reloadPage(page);
+      expect([way, "after a reload", box(page)]).toEqual([way, "after a reload", shows]);
+      await closePages();
+    }
+  });
 });

@@ -742,6 +742,7 @@ export function PromptComposer({
   const [mentionIndex, setMentionIndex] = useState(0);
   const [dismissedMentionDraft, setDismissedMentionDraft] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const boxRef = useRef<HTMLFormElement | null>(null);
   const canUseReasoning = tier === "scale";
 
   const addImageFiles = async (fileList: FileList | readonly File[]) => {
@@ -808,7 +809,7 @@ export function PromptComposer({
   const triggerEnhance = async () => {
     if (!onEnhance || disabled || busy || busyEnhance || draft.trim().length === 0) return;
     const res = await onEnhance(draft);
-    if (res?.enhancedPrompt) {
+    if (res?.enhancedPrompt && boxRef.current) {
       writeDraft(res.enhancedPrompt);
     }
   };
@@ -835,6 +836,7 @@ export function PromptComposer({
 
   return (
     <form
+      ref={boxRef}
       data-vt="composer"
       onDragOver={(event) => {
         event.preventDefault();
