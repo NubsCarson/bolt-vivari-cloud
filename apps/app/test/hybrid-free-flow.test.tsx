@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type {
   AuthMeResponse,
   BillingSummaryResponse,
@@ -567,6 +567,114 @@ describe("Hybrid Free AI & /auth/puter Bridge", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("puts the idea back in the box when nothing was built, and leaves the box empty after a build", async () => {
+    const mock = makeHybridMockApi({
+      freeStarter: { enabled: true, dailyLimit: 3, usedToday: 0, remainingToday: 3, globalExhausted: false },
+    });
+    const full = "Your Free plan holds 3 projects. Delete one to add another.";
+    const busy = "The AI is busy right now. Wait a minute, then try again.";
+    let mode: "full" | "busy" | "works" = "full";
+    const store = createPlatformStore(
+      {
+        ...mock.api,
+        createWorkspace: (body) =>
+          mode === "full"
+            ? Promise.reject(new ApiHttpError(403, full, { code: "WORKSPACE_LIMIT_REACHED", error: full }))
+            : mock.api.createWorkspace(body),
+        streamChat: (workspaceId, body, signal) =>
+          mode === "busy"
+            ? (async function* () {
+                await Promise.resolve();
+                yield { type: "error" as const, code: "OPENROUTER_HTTP_429", message: busy, retryable: true };
+                yield { type: "done" as const, finishReason: "stop" as const };
+              })()
+            : mock.api.streamChat(workspaceId, body, signal),
+      },
+      {
+        autoHydrate: false,
+        controllerFactory: () => createTestStudioController(),
+        puterSdk: makeMockPuterSdk({ signedIn: false }),
+        navigate: () => undefined,
+      },
+    );
+    const { container, root } = mountNode(<PlatformApp store={store} />);
+    await act(async () => {
+      await store.hydrate();
+      root.render(<PlatformApp store={store} />);
+    });
+    const box = () => container.querySelector<HTMLTextAreaElement>('textarea[name="prompt"]')?.value;
+    const send = (prompt: string) => act(() => store.sendPrompt(prompt));
+
+    await send("a water tracker");
+    expect(store.getSnapshot().urgentAlert).toBe(full);
+    expect(box()).toBe("a water tracker");
+
+    mode = "busy";
+    await act(async () => {
+      container.querySelector<HTMLFormElement>('form[data-vt="composer"]')?.requestSubmit();
+      await vi.waitFor(() => expect(store.getSnapshot().urgentAlert).toBe(busy));
+    });
+    expect(store.getSnapshot().urgentAlert).toBe(busy);
+    expect(box()).toBe("a water tracker");
+
+    mode = "works";
+    await act(async () => {
+      container.querySelector<HTMLFormElement>('form[data-vt="composer"]')?.requestSubmit();
+      await vi.waitFor(() => expect(store.getSnapshot().viewState).toBe("STUDIO_READY"));
+    });
+    expect(mock.chatCalls.map((call) => call.prompt)).toEqual(["a water tracker"]);
+    expect(store.getSnapshot().unsentPrompt).toBeNull();
+    expect(box()).toBe("");
+  });
+
+  it("starts a separate project after a first idea that got no answer", async () => {
+    const mock = makeHybridMockApi({
+      freeStarter: { enabled: true, dailyLimit: 3, usedToday: 0, remainingToday: 3, globalExhausted: false },
+    });
+    let busy = true;
+    const store = createPlatformStore(
+      {
+        ...mock.api,
+        streamChat: (workspaceId, body, signal) =>
+          busy
+            ? (async function* () {
+                await Promise.resolve();
+                yield { type: "error" as const, code: "OPENROUTER_HTTP_429", message: "busy", retryable: true };
+                yield { type: "done" as const, finishReason: "stop" as const };
+              })()
+            : mock.api.streamChat(workspaceId, body, signal),
+      },
+      {
+        autoHydrate: false,
+        controllerFactory: () => createTestStudioController(),
+        puterSdk: makeMockPuterSdk({ signedIn: false }),
+        navigate: () => undefined,
+      },
+    );
+    const { container, root } = mountNode(<PlatformApp store={store} />);
+    await act(async () => {
+      await store.hydrate();
+      root.render(<PlatformApp store={store} />);
+    });
+    const box = () => container.querySelector<HTMLTextAreaElement>('textarea[name="prompt"]')?.value;
+
+    await act(() => store.sendPrompt("a dice game"));
+    expect(box()).toBe("a dice game");
+
+    await act(async () => {
+      [...container.querySelectorAll("button")].find((btn) => btn.textContent === "New project")?.click();
+      await vi.waitFor(() => expect(store.getSnapshot().activeWorkspace).toBeNull());
+    });
+    expect(box()).toBe("");
+    expect(container.querySelector('[aria-label="Current conversation"]')).toBeNull();
+
+    busy = false;
+    await act(() => store.sendPrompt("a water tracker"));
+    expect(mock.createWorkspaceCalls.map((call) => call.title)).toEqual(["a dice game", "a water tracker"]);
+    const said = store.getSnapshot().messages.filter((message) => message.role === "user");
+    expect(said.map((message) => message.content.text)).toEqual(["a water tracker"]);
+  });
+
   it("runs client-side Puter AI when connected, updates Vivari files, syncs messages, and saves snapshots with freeMode puter", async () => {
     const mock = makeHybridMockApi({
       freeStarter: {

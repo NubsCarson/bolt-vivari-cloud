@@ -705,7 +705,7 @@ async function handleForkWorkspace(
     return jsonResponse(
       {
         code: "WORKSPACE_LIMIT_REACHED",
-        error: `Your ${TIER_DEFINITIONS[tier].displayName} plan allows up to ${String(maxWorkspaces)} workspaces.`,
+        error: `Your ${TIER_DEFINITIONS[tier].displayName} plan holds ${String(maxWorkspaces)} projects. Delete one to add another.`,
         tier,
         maxWorkspaces,
       },
@@ -1103,7 +1103,7 @@ async function handleDuplicateWorkspace(
     return jsonResponse(
       {
         code: "WORKSPACE_LIMIT_REACHED",
-        error: `Your ${TIER_DEFINITIONS[tier].displayName} plan allows up to ${String(maxWorkspaces)} workspaces.`,
+        error: `Your ${TIER_DEFINITIONS[tier].displayName} plan holds ${String(maxWorkspaces)} projects. Delete one to add another.`,
         tier,
         maxWorkspaces,
       },
@@ -1205,7 +1205,7 @@ export function createWorkspaceRoutes(deps: WorkspaceRouteDeps) {
           return jsonResponse(
             {
               code: "WORKSPACE_LIMIT_REACHED",
-              error: `Your ${TIER_DEFINITIONS[tier].displayName} plan allows up to ${String(maxWorkspaces)} workspaces.`,
+              error: `Your ${TIER_DEFINITIONS[tier].displayName} plan holds ${String(maxWorkspaces)} projects. Delete one to add another.`,
               tier,
               maxWorkspaces,
             },

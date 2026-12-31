@@ -423,6 +423,52 @@ describe("Hybrid Free AI: Free Platform Starter, Puter message sync, and statele
   });
 
   // spec/billingQuota.md, "Story: Meter credits safely without overspend"
+  test("a free build that got no answer is given back, up to three times a day, and still counts in the shared pool", async () => {
+    const db = createNodeSqliteDbStore(":memory:");
+    let busy = true;
+    const app = createApiApp({
+      db,
+      env: {
+        ALLOW_DEMO_MODE: "false",
+        MASTER_ENCRYPTION_KEY: "hybrid-free-failure-master-key-32",
+        OPENROUTER_API_KEY: "sk-or-v1-platform-starter-key",
+        STRIPE_SECRET_KEY: "sk_test_fixture",
+      },
+      fetchImpl: () =>
+        Promise.resolve(
+          busy
+            ? Response.json({ error: { message: "Too many requests" } }, { status: 429 })
+            : new Response('data: {"choices":[{"delta":{"content":"Here is"}}]}\n\ndata: {"error":{"code":502,"message":"gone"}}\n\n', {
+                headers: { "content-type": "text/event-stream" },
+              }),
+        ),
+    });
+    try {
+      const user = app.repos.users.upsertGoogleUser({ googleSub: "busy-user", email: "b@example.test", name: "B", avatarUrl: null });
+      const cookie = createAuthedCookie(app, user.id);
+      const project = app.repos.workspaces.create({ userId: user.id, title: "Dice", mode: "studio" });
+      const ask = async (path: string, body: Record<string, unknown>) => {
+        await (await authedRequest(app, cookie, path, { ...body, freeStarter: true })).text();
+        return app.repos.freeInferenceUsage.getStarterUsage(user.id, Date.now());
+      };
+      const chat = () => ask(`/api/workspaces/${project.id}/chat`, { prompt: "Build a dice game" });
+
+      expect(await chat()).toEqual({ userTurns: 0, globalTurns: 1 });
+      busy = false;
+      expect(await chat()).toEqual({ userTurns: 1, globalTurns: 2 });
+      busy = true;
+      expect(await ask("/api/chat/enhance", { prompt: "Dice game" })).toEqual({ userTurns: 1, globalTurns: 3 });
+      expect(
+        await ask(`/api/workspaces/${project.id}/repair`, { errorTrace: "ReferenceError: x", relevantFiles: {}, attempt: 1 }),
+      ).toEqual({ userTurns: 1, globalTurns: 4 });
+      expect(await chat()).toEqual({ userTurns: 2, globalTurns: 5 });
+    } finally {
+      app.close();
+      db.close();
+    }
+  });
+
+  // spec/billingQuota.md, "Story: Meter credits safely without overspend"
   test("Enhance and the profile sync tell a failure in plain words too, on the free and on the paid plan", async () => {
     const db = createNodeSqliteDbStore(":memory:");
     const masterKey = "hybrid-free-failure-master-key-32";

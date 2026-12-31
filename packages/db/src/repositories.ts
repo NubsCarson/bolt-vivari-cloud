@@ -1179,6 +1179,32 @@ function createFreeInferenceUsageRepo(db: DbStore) {
         return "allowed";
       });
     },
+    returnStarterTurn(userId: string, takenAt: number, userLimit: number): void {
+      const day = utcDay(takenAt);
+      const starterUserKey = `${STARTER_USAGE_PREFIX}${userId}`;
+      const unansweredKey = `${STARTER_USAGE_PREFIX}unanswered:${userId}`;
+      db.transaction(() => {
+        const usage = db.queryOne<{ readonly taken: number; readonly returned: number }>(
+          `SELECT COALESCE(SUM(CASE WHEN user_id = ? THEN turns ELSE 0 END), 0) AS taken,
+                  COALESCE(SUM(CASE WHEN user_id = ? THEN turns ELSE 0 END), 0) AS returned
+           FROM free_inference_usage
+           WHERE utc_day = ? AND user_id IN (?, ?)`,
+          [starterUserKey, unansweredKey, day, starterUserKey, unansweredKey],
+        );
+        if ((usage?.taken ?? 0) < 1 || (usage?.returned ?? 0) >= userLimit) {
+          return;
+        }
+        db.execute("UPDATE free_inference_usage SET turns = turns - 1 WHERE utc_day = ? AND user_id = ?", [
+          day,
+          starterUserKey,
+        ]);
+        db.execute(
+          `INSERT INTO free_inference_usage (utc_day, user_id, turns) VALUES (?, ?, 1)
+           ON CONFLICT (utc_day, user_id) DO UPDATE SET turns = turns + 1`,
+          [day, unansweredKey],
+        );
+      });
+    },
     getStarterUsage(
       userId: string,
       now: number,

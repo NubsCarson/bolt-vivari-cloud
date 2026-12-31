@@ -272,6 +272,7 @@ export async function clearOpenProject(kernel: StoreKernel): Promise<void> {
   kernel.setState({
     busyChat: false,
     streamingDraft: null,
+    unsentPrompt: null,
     files: {},
     fileTree: [],
     envVars: {},
@@ -280,6 +281,12 @@ export async function clearOpenProject(kernel: StoreKernel): Promise<void> {
     contextFiles: [],
     autoRepair: DEFAULT_REPAIR,
   });
+}
+
+export async function closeHomeProject(kernel: StoreKernel): Promise<void> {
+  if (kernel.getState().activeWorkspace?.mode !== "chat") return;
+  await clearOpenProject(kernel);
+  kernel.setState({ activeWorkspace: null, messages: [], snapshotHistory: DEFAULT_SNAPSHOT_HISTORY, urgentAlert: null });
 }
 
 export async function startAppPreview(

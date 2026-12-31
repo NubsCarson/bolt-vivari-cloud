@@ -69,6 +69,11 @@ export type ModalKind = "billing" | "privacy" | "publish" | "env" | "command" | 
 export type BillingModalTab = "plans" | "models";
 export type ImportModalTab = "github" | "folder" | "zip";
 export type PublishModalTab = "zip" | "github" | "vercel" | "supabase" | "slop";
+export interface UnsentPrompt {
+  readonly text: string;
+  readonly attachments?: readonly ImageAttachment[];
+}
+
 export type StarterBlockReason = "limit_reached" | "pool_exhausted" | "disabled" | null;
 
 export interface PuterAuthState {
@@ -327,6 +332,7 @@ export interface PlatformSnapshot {
   readonly health: ApiHealthResponse | null;
   readonly puter: PuterAuthState;
   readonly starterNotice: StarterBlockReason;
+  readonly unsentPrompt: UnsentPrompt | null;
   readonly byok: ByokState;
   readonly cloud: CloudDeployState;
   readonly growth: GrowthState;
@@ -391,6 +397,7 @@ export interface PlatformStore {
   readonly setPublishTab: (tab: PublishModalTab) => void;
   readonly clearAlert: () => void;
   readonly returnHome: () => void;
+  readonly startNewProject: () => Promise<void>;
   readonly openWorkspace: (workspaceId: string) => Promise<void>;
   readonly openWorkspaceTab: (workspaceId: string, tab: StudioTab) => Promise<void>;
   readonly createElizaWorkspace: () => Promise<void>;

@@ -19,6 +19,7 @@ import {
   PUTER_MODEL_PRESETS,
 } from "../lib/puter-ai.ts";
 import type { LaneSelection, PuterAuthState } from "../state/platform-store.ts";
+import type { UnsentPrompt } from "../state/types.ts";
 
 export interface PromptComposerProps {
   readonly lane: LaneSelection;
@@ -42,6 +43,7 @@ export interface PromptComposerProps {
   readonly onRemoveContextFile?: (path: string) => void;
   readonly selectedElement?: VivariSelectedElement | null;
   readonly onClearSelectedElement?: () => void;
+  readonly unsentPrompt?: UnsentPrompt | null;
   readonly onLaneChange: (lane: LaneSelection) => void;
   readonly onSubmit: (prompt: string, attachments?: readonly ImageAttachment[]) => void;
   readonly onEnhance?: (prompt: string) => Promise<EnhancePromptResponse | null>;
@@ -667,6 +669,20 @@ function InlineMentionListbox({
   );
 }
 
+function useUnsentPrompt(
+  unsentPrompt: UnsentPrompt | null,
+  draft: string,
+  setDraft: (text: string) => void,
+  setAttachments: (attachments: readonly ImageAttachment[]) => void,
+): void {
+  const [seen, setSeen] = useState<UnsentPrompt | null>(null);
+  if (unsentPrompt === seen) return;
+  setSeen(unsentPrompt);
+  if (!unsentPrompt || draft.trim().length > 0) return;
+  setDraft(unsentPrompt.text);
+  setAttachments(unsentPrompt.attachments ?? []);
+}
+
 export function PromptComposer({
   lane,
   tier,
@@ -689,6 +705,7 @@ export function PromptComposer({
   onRemoveContextFile,
   selectedElement = null,
   onClearSelectedElement,
+  unsentPrompt = null,
   onLaneChange,
   onSubmit,
   onEnhance,
@@ -702,6 +719,7 @@ export function PromptComposer({
   const [dismissedMentionDraft, setDismissedMentionDraft] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const canUseReasoning = tier === "scale";
+  useUnsentPrompt(unsentPrompt, draft, setDraft, setAttachments);
 
   const addImageFiles = async (fileList: FileList | readonly File[]) => {
     const incoming = Array.from(fileList);
@@ -775,14 +793,13 @@ export function PromptComposer({
 
   const mentionMatch = onAddContextFile ? /(?:^|\s)@([a-zA-Z0-9_./-]*)$/.exec(draft) : null;
   const mentionQuery = mentionMatch?.[1]?.toLowerCase() ?? null;
-  const rawMentionFiles =
+  const inlineMentionFiles =
     mentionQuery !== null && dismissedMentionDraft !== draft
       ? availableFiles
           .filter((filePath) => !contextFiles.includes(filePath))
           .filter((filePath) => filePath.toLowerCase().includes(mentionQuery))
           .slice(0, 5)
       : [];
-  const inlineMentionFiles = rawMentionFiles;
   const activeMentionIndex =
     inlineMentionFiles.length > 0 ? mentionIndex % inlineMentionFiles.length : 0;
 

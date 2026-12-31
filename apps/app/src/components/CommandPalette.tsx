@@ -94,7 +94,7 @@ export function CommandPalette({ snapshot, store }: CommandPaletteProps) {
       label: "New chat or app",
       hint: "Home",
       icon: "new",
-      run: () => closeAnd(() => store.returnHome()),
+      run: () => closeAnd(() => void store.startNewProject()),
     },
     ...(isAuthenticated
       ? [

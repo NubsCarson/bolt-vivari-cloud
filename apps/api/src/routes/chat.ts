@@ -236,6 +236,7 @@ export interface ChatRouteDeps {
     userLimit: number,
     globalLimit: number,
   ) => "allowed" | "user_limit" | "global_limit";
+  readonly returnFreeStarterTurn?: (userId: string, takenAt: number, userLimit: number) => void;
   readonly billing: ChatBillingPort;
   readonly resolveRuntimeAdapter: (
     session: ChatRouteSession,
@@ -264,7 +265,9 @@ interface StreamGuardState {
 }
 
 interface FreeDailyLimiterState {
-  consume(userId: string): { readonly ok: true } | { readonly ok: false; readonly response: Response };
+  consume(
+    userId: string,
+  ): { readonly ok: true; readonly giveBack?: () => void } | { readonly ok: false; readonly response: Response };
 }
 
 const imageAttachmentSchema = z.object({
@@ -449,6 +452,7 @@ function createFreeDailyTurnLimiter(
 
 function createFreeStarterTurnLimiter(
   consumeStarterTurn: ChatRouteDeps["consumeFreeStarterTurn"],
+  returnStarterTurn: ChatRouteDeps["returnFreeStarterTurn"],
   userLimit: number,
   globalLimit: number,
   clock: () => number,
@@ -467,7 +471,8 @@ function createFreeStarterTurnLimiter(
           ),
         };
       }
-      const admission = consumeStarterTurn(userId, clock(), userLimit, globalLimit);
+      const takenAt = clock();
+      const admission = consumeStarterTurn(userId, takenAt, userLimit, globalLimit);
       if (admission === "global_limit") {
         return {
           ok: false,
@@ -492,7 +497,7 @@ function createFreeStarterTurnLimiter(
           ),
         };
       }
-      return { ok: true };
+      return { ok: true, giveBack: () => returnStarterTurn?.(userId, takenAt, userLimit) };
     },
   };
 }
@@ -998,6 +1003,7 @@ interface StreamExecutionParams {
   readonly worstCaseModel: string;
   readonly wasUpstreamDispatched: () => boolean;
   readonly onStreamFinished?: () => void;
+  readonly onUnanswered?: () => void;
   readonly sourceStream: AsyncIterable<AgentStreamEvent>;
   readonly billing: ChatBillingPort;
   readonly appendChatMessage?: ChatRouteDeps["appendChatMessage"];
@@ -1357,6 +1363,9 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
 
         if (params.requestSignal.aborted || finishReason === "aborted" || streamErrorOccurred) {
           await finalizeHoldOnAbortOrError();
+          if (streamErrorOccurred && !receivedUpstreamOutput) {
+            params.onUnanswered?.();
+          }
           enqueue({
             type: "done",
             finishReason: params.requestSignal.aborted ? "aborted" : finishReason,
@@ -1384,6 +1393,9 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
       } catch {
         await finalizeHoldOnAbortOrError();
         if (!params.requestSignal.aborted) {
+          if (!receivedUpstreamOutput) {
+            params.onUnanswered?.();
+          }
           enqueue({
             type: "error",
             code: "CHAT_STREAM_ERROR",
@@ -1445,6 +1457,7 @@ async function executeEnhanceRequest(
     );
   }
 
+  let giveBackFreeTurn: (() => void) | undefined;
   if (byok?.freeOnly) {
     const dailyCheck = freeDailyLimiter.consume(session.user.id);
     if (!dailyCheck.ok) {
@@ -1455,6 +1468,7 @@ async function executeEnhanceRequest(
     if (!starterCheck.ok) {
       return starterCheck.response;
     }
+    giveBackFreeTurn = starterCheck.giveBack;
   }
 
   const { prompt, workspaceId, stack } = parsed.data;
@@ -1594,6 +1608,7 @@ async function executeEnhanceRequest(
     }
 
     if (isFreeRoute && result.mode !== "live") {
+      giveBackFreeTurn?.();
       return jsonResponse(
         {
           code: "FREE_MODEL_UNAVAILABLE",
@@ -1644,6 +1659,9 @@ async function executeEnhanceRequest(
       }
     }
     if (isFreeRoute) {
+      if (!(err instanceof EnhancePromptError && err.usage)) {
+        giveBackFreeTurn?.();
+      }
       return jsonResponse(
         {
           code: "FREE_MODEL_UNAVAILABLE",
@@ -1716,6 +1734,7 @@ async function executeRepairRequest(
     return slot.response;
   }
 
+  let giveBackFreeTurn: (() => void) | undefined;
   try {
     if (isFreeOnly) {
       const dailyCheck = freeDailyLimiter.consume(session.user.id);
@@ -1729,6 +1748,7 @@ async function executeRepairRequest(
         slot.release();
         return starterCheck.response;
       }
+      giveBackFreeTurn = starterCheck.giveBack;
     }
 
     const meter: UsageMeter = byok ? "OwnInference" : "MeteredInference";
@@ -1841,6 +1861,7 @@ async function executeRepairRequest(
         : resolveWorstCaseLaneModel("frontier_code"),
       wasUpstreamDispatched: () => upstreamDispatched,
       onStreamFinished: slot.release,
+      ...(giveBackFreeTurn ? { onUnanswered: giveBackFreeTurn } : {}),
       sourceStream,
       billing: deps.billing,
       appendChatMessage: deps.appendChatMessage,
@@ -2061,6 +2082,7 @@ async function executeChatRequest(
     return slot.response;
   }
 
+  let giveBackFreeTurn: (() => void) | undefined;
   try {
     if (isFreeOnly) {
       const dailyCheck = freeDailyLimiter.consume(session.user.id);
@@ -2074,6 +2096,7 @@ async function executeChatRequest(
         slot.release();
         return starterCheck.response;
       }
+      giveBackFreeTurn = starterCheck.giveBack;
     }
 
     const [history, personalContext, contextFileContents] = await Promise.all([
@@ -2193,6 +2216,7 @@ async function executeChatRequest(
         : resolveWorstCaseLaneModel(lane),
       wasUpstreamDispatched: () => upstreamDispatched,
       onStreamFinished: slot.release,
+      ...(giveBackFreeTurn ? { onUnanswered: giveBackFreeTurn } : {}),
       sourceStream,
       billing: deps.billing,
       appendChatMessage: deps.appendChatMessage,
@@ -2217,6 +2241,7 @@ export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
   );
   const freeStarterLimiter = createFreeStarterTurnLimiter(
     deps.consumeFreeStarterTurn,
+    deps.returnFreeStarterTurn,
     deps.freeStarterTurnsPerUser ?? DEFAULT_FREE_STARTER_TURNS_PER_USER,
     deps.freeStarterDailyCap ?? DEFAULT_FREE_STARTER_DAILY_CAP,
     clock,

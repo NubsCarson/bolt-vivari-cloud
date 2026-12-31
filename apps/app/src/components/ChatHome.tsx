@@ -733,6 +733,7 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
         <section className="mx-auto flex w-full max-w-2xl flex-col gap-4">
           <HomeConversation snapshot={snapshot} />
           <PromptComposer
+            key={snapshot.activeWorkspace?.mode === "chat" ? snapshot.activeWorkspace.id : "new"}
             lane={selectedLane}
             tier={tier}
             busy={busyChat}
@@ -744,6 +745,7 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
             usingFreeStarter={usingFreeStarter}
             onConnectPuter={() => store.openPuterAuthBridge()}
             placeholder="Describe an app to build, or attach a screenshot..."
+            unsentPrompt={snapshot.unsentPrompt}
             onLaneChange={(lane) => store.setLane(lane)}
             onSubmit={(prompt, attachments) => void store.sendPrompt(prompt, false, attachments)}
             onEnhance={auth.authenticated ? (prompt) => store.enhancePrompt(prompt) : undefined}

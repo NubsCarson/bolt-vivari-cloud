@@ -719,6 +719,8 @@ function buildApiChatRoutes(params: {
       repos.freeInferenceUsage.consumeTurn(userId, now, userLimit, globalLimit),
     consumeFreeStarterTurn: (userId, now, userLimit, globalLimit) =>
       repos.freeInferenceUsage.consumeStarterTurn(userId, now, userLimit, globalLimit),
+    returnFreeStarterTurn: (userId, takenAt, userLimit) =>
+      repos.freeInferenceUsage.returnStarterTurn(userId, takenAt, userLimit),
     freePlatformStarterEnabled,
     freeStarterTurnsPerUser,
     freeStarterDailyCap,

@@ -268,7 +268,7 @@ export function WorkspaceSidebar({ snapshot, store }: WorkspaceSidebarProps) {
             variant="outline"
             size="sm"
             onClick={() => {
-              store.returnHome();
+              void store.startNewProject();
               closeOnMobile();
             }}
             className="h-8 flex-1 justify-start gap-1.5 rounded-lg bg-surface-elevated px-2.5 text-xs font-medium text-foreground shadow-control hover:bg-accent"

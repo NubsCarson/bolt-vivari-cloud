@@ -425,7 +425,7 @@ export function TopBar({ snapshot, store }: TopBarProps) {
                   type="button"
                   onClick={() => {
                     close();
-                    store.returnHome();
+                    void store.startNewProject();
                   }}
                   className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-foreground hover:bg-accent"
                 >

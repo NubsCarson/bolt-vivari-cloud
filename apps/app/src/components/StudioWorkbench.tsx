@@ -454,6 +454,7 @@ function StudioChatRail({
           onRemoveContextFile={(path) => store.removeContextFile(path)}
           selectedElement={snapshot.selectedElement}
           onClearSelectedElement={() => store.clearSelectedElement()}
+          unsentPrompt={snapshot.unsentPrompt}
           placeholder={
             workspaceOpening
               ? "Opening workspace…"

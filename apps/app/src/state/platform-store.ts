@@ -22,7 +22,7 @@ import {
 import { createChatAndRepairActions, savePendingPrompt } from "./chat-actions.ts";
 import { createCloudAndBillingActions, deriveGitHubDeployState } from "./cloud-billing-actions.ts";
 import { createGrowthActions } from "./growth-actions.ts";
-import { createWorkspaceParityActions } from "./parity-actions.ts";
+import { closeHomeProject, createWorkspaceParityActions } from "./parity-actions.ts";
 import {
   DEFAULT_AUTH,
   DEFAULT_BYOK,
@@ -198,6 +198,7 @@ function createInitialSnapshot(): PlatformSnapshot {
     activePreviewUrl: null,
     inspectorEnabled: false,
     selectedElement: null,
+    unsentPrompt: null,
     runtimeStatus: "idle",
     snapshotHistory: DEFAULT_SNAPSHOT_HISTORY,
     autoRepair: DEFAULT_REPAIR,
@@ -1097,6 +1098,7 @@ export function createPlatformStore(
     dismissStarterNotice: () => setState({ starterNotice: null }),
     ...puterActions,
     returnHome: () => { returnHome(); void growthActions.refreshPortfolio(); },
+    startNewProject: async () => { await closeHomeProject(kernel); returnHome(); void growthActions.refreshPortfolio(); },
     ...parityActions,
     attachPreviewIframe: (frame) => {
       attachedIframe = frame;

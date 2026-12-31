@@ -44,6 +44,7 @@ import {
   type PlatformSnapshot,
   type StarterBlockReason,
   type StoreKernel,
+  type UnsentPrompt,
 } from "./types.ts";
 
 const PENDING_PROMPT_STORAGE_KEY = "vibecel_pending_prompt";
@@ -254,12 +255,18 @@ async function refreshStarterQuotaSilently(api: PlatformApiClient, kernel: Store
   }
 }
 
+function toUnsentPrompt(text: string, attachments: readonly ImageAttachment[] | undefined): UnsentPrompt {
+  return attachments ? { text, attachments } : { text };
+}
+
 function handleTurnError(
   err: unknown,
   kernel: StoreKernel,
   prompt: string,
   forceStudio: boolean,
+  attachments: readonly ImageAttachment[] | undefined,
 ): void {
+  const unsentPrompt = toUnsentPrompt(prompt, attachments);
   const readyView = kernel.getState().route.kind === "studio" ? "STUDIO_READY" : kernel.getState().viewState;
   if (err instanceof ApiHttpError) {
     const code = getApiErrorCode(err.payload);
@@ -293,6 +300,7 @@ function handleTurnError(
       kernel.setState({
         busyChat: false,
         streamingDraft: null,
+        unsentPrompt,
         urgentAlert: "Image uploads require Pro ($20/mo) or your own API key.",
         viewState: readyView,
       });
@@ -303,6 +311,7 @@ function handleTurnError(
         kernel.setState({
           busyChat: false,
           streamingDraft: null,
+          unsentPrompt,
           quotaBlocked: err.payload,
           openModal: "billing",
           urgentAlert: err.payload.message,
@@ -313,6 +322,7 @@ function handleTurnError(
       kernel.setState({
         busyChat: false,
         streamingDraft: null,
+        unsentPrompt,
         openModal: "billing",
         urgentAlert: err.message,
         viewState: readyView,
@@ -323,6 +333,7 @@ function handleTurnError(
   kernel.setState({
     busyChat: false,
     streamingDraft: null,
+    unsentPrompt,
     urgentAlert: err instanceof Error ? err.message : "Streaming request failed.",
     viewState: readyView,
   });
@@ -660,6 +671,7 @@ async function runPromptTurn(
 
     if (route.kind === "server_starter" && safeAttachments && safeAttachments.length > 0) {
       kernel.setState({
+        unsentPrompt: toUnsentPrompt(prompt, safeAttachments),
         urgentAlert:
           "Image uploads require Pro ($20/mo) or your own API key. Remove the image to use a daily free build.",
       });
@@ -709,7 +721,7 @@ async function runPromptTurn(
       busyChat: true,
       urgentAlert: null,
       quotaBlocked: null,
-      starterNotice: null,
+      starterNotice: null, unsentPrompt: null,
       messages: [...priorMessages, userMessage],
       streamingDraft: { text: "", fileOps: [], shellOps: [], modelId: null, lane: usedLane },
       viewState: kernel.getState().route.kind === "studio" ? "STUDIO_BUILDING" : kernel.getState().viewState,
@@ -804,6 +816,7 @@ async function runPromptTurn(
       busyChat: false,
       streamingDraft: null,
       contextFiles: [],
+      unsentPrompt: hasAnswer ? null : toUnsentPrompt(prompt, safeAttachments),
       messages: hasAnswer ? [...kernel.getState().messages, assistantMessage] : kernel.getState().messages,
       viewState: kernel.getState().route.kind === "studio" ? "STUDIO_READY" : kernel.getState().viewState,
       announcement:
@@ -862,7 +875,7 @@ async function runPromptTurn(
       await startAndCheckApp(api, kernel, controller, outcome.install, abort.signal, puterSdk);
     }
   } catch (err) {
-    if (!work?.aborted) handleTurnError(err, kernel, prompt, forceStudio);
+    if (!work?.aborted) handleTurnError(err, kernel, prompt, forceStudio, safeAttachments);
   } finally {
     setAbort(null);
   }
