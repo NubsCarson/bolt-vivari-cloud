@@ -1,7 +1,7 @@
 import { KeyRound, Sparkles, X, Zap } from "lucide-react";
 import { Button } from "@repo/ui";
 import type { PlatformSnapshot, PlatformStore } from "../state/platform-store.ts";
-import { getFreeStarterStatus, shouldShowFreeAiContinueCard } from "../state/types.ts";
+import { getFreeStarterStatus, nextFreeBuildsAt, shouldShowFreeAiContinueCard } from "../state/types.ts";
 
 export interface FreeAiContinueCardProps {
   readonly snapshot: PlatformSnapshot;
@@ -26,7 +26,9 @@ export function FreeAiContinueCard({ snapshot, store, compact = false }: FreeAiC
       ? "Choose how to keep building"
       : `You've used your ${dailyLimit} free builds today`;
 
+  const resets = isDisabled ? "" : `New ones come ${nextFreeBuildsAt()}. `;
   const description =
+    resets +
     "Connect a free Puter account to keep building with no limits, or upgrade to Pro for smarter models and image uploads.";
 
   return (

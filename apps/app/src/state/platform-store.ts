@@ -681,6 +681,7 @@ async function runHydrateFlow(
             if (isHybridFreeModeAvailable(cur)) {
               setState({
                 starterNotice: "limit_reached",
+                unsentPrompt: { text: pending.prompt },
                 announcement: "Continue free with Puter or upgrade to Pro.",
               });
             } else {
@@ -892,7 +893,7 @@ export function createPlatformStore(
   },
 ): PlatformStore {
   const listeners = new Set<() => void>();
-  let hydrated = false;
+  let hydrated: Promise<void> | null = null;
   let studioController: VivariStudioController | null = null;
   let studioUnsubscribe: (() => void) | null = null;
   let studioElementUnsubscribe: (() => void) | null = null;
@@ -1006,7 +1007,7 @@ export function createPlatformStore(
   const chatActions = createChatAndRepairActions(api, kernel, {
     puterSdk: options?.puterSdk,
     navigate,
-    onGoalCommand: growthActions.submitGoal,
+    onGoalCommand: growthActions.submitGoal, whenReady: () => hydrated,
   });
   const cloudBillingActions = createCloudAndBillingActions(api, kernel);
   const contextActions = createContextActions(api, () => state, setState);
@@ -1033,8 +1034,7 @@ export function createPlatformStore(
         detachWindowHandlers = attachWindowStoreHandlers(() => state, setState, parityActions.openWorkspace);
       }
       if (!hydrated && options?.autoHydrate !== false) {
-        hydrated = true;
-        void hydrate();
+        hydrated = hydrate();
       }
       return () => {
         listeners.delete(listener);

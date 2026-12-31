@@ -69,6 +69,20 @@ export type ModalKind = "billing" | "privacy" | "publish" | "env" | "command" | 
 export type BillingModalTab = "plans" | "models";
 export type ImportModalTab = "github" | "folder" | "zip";
 export type PublishModalTab = "zip" | "github" | "vercel" | "supabase" | "slop";
+export function nextFreeBuildsAt(now = new Date()): string {
+  const day = 86_400_000;
+  const reset = new Date((Math.floor(now.getTime() / day) + 1) * day);
+  const time = reset.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  return `${reset.toDateString() === now.toDateString() ? "today" : "tomorrow"} at ${time}`;
+}
+
+export function describeStarterBlock(reason: Exclude<StarterBlockReason, null>): string {
+  const wayOn = "To go on now, use Puter for free, a plan or your own key.";
+  if (reason === "disabled") return `Free builds are switched off right now. ${wayOn}`;
+  const none = reason === "pool_exhausted" ? "Today's free builds are full." : "You have no free builds left today.";
+  return `${none} New ones come ${nextFreeBuildsAt()}. ${wayOn}`;
+}
+
 export interface UnsentPrompt {
   readonly text: string;
   readonly attachments?: readonly ImageAttachment[];

@@ -678,6 +678,10 @@ function useUnsentPrompt(
   const [seen, setSeen] = useState<UnsentPrompt | null>(null);
   if (unsentPrompt === seen) return;
   setSeen(unsentPrompt);
+  if (!unsentPrompt && draft === seen?.text) {
+    setDraft("");
+    setAttachments([]);
+  }
   if (!unsentPrompt || draft.trim().length > 0) return;
   setDraft(unsentPrompt.text);
   setAttachments(unsentPrompt.attachments ?? []);

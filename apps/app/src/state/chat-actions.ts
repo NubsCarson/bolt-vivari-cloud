@@ -35,6 +35,7 @@ import { formatRecentTerminalTail } from "./studio-errors.ts";
 import {
   DEFAULT_REPAIR,
   DEFAULT_SNAPSHOT_HISTORY,
+  describeStarterBlock,
   getFreeStarterStatus,
   hasFreeStarterRemaining,
   hasOpenRouterKey,
@@ -292,7 +293,8 @@ function handleTurnError(
         busyChat: false,
         streamingDraft: null,
         starterNotice: reason,
-        urgentAlert: null,
+        unsentPrompt,
+        urgentAlert: describeStarterBlock(reason),
         viewState: readyView,
       });
       return;
@@ -612,6 +614,55 @@ async function startAndCheckApp(
   }
 }
 
+function cannotSendYet(
+  route: TurnExecutionRoute,
+  kernel: StoreKernel,
+  prompt: string,
+  forceStudio: boolean,
+  attachments: readonly ImageAttachment[] | undefined,
+  navigate: (path: string) => void,
+): boolean {
+  if (route.kind === "legacy_openrouter_modal") {
+    savePendingPrompt(prompt, forceStudio);
+    kernel.setState({
+      openModal: "billing",
+      billingTab: "models",
+      unsentPrompt: toUnsentPrompt(prompt, attachments),
+    });
+    return true;
+  }
+
+  if (route.kind === "starter_exhausted") {
+    savePendingPrompt(prompt, forceStudio);
+    kernel.setState({
+      starterNotice: route.reason,
+      unsentPrompt: toUnsentPrompt(prompt, attachments),
+      urgentAlert: describeStarterBlock(route.reason),
+    });
+    return true;
+  }
+
+  if (route.kind === "need_puter_auth") {
+    savePendingPrompt(prompt, forceStudio);
+    const returnPath =
+      typeof window !== "undefined"
+        ? `${window.location.pathname}${window.location.search}`
+        : "/";
+    navigate(buildPuterAuthBridgeUrl(returnPath));
+    return true;
+  }
+
+  if (route.kind === "server_starter" && attachments && attachments.length > 0) {
+    kernel.setState({
+      unsentPrompt: toUnsentPrompt(prompt, attachments),
+      urgentAlert:
+        "Image uploads require Pro ($20/mo) or your own API key. Remove the image to use a daily free build.",
+    });
+    return true;
+  }
+  return false;
+}
+
 async function runPromptTurn(
   api: PlatformApiClient,
   kernel: StoreKernel,
@@ -649,36 +700,7 @@ async function runPromptTurn(
     const current = kernel.getState();
     const route = resolveTurnExecutionRoute(current, forceStudio);
 
-    if (route.kind === "legacy_openrouter_modal") {
-      savePendingPrompt(prompt, forceStudio);
-      kernel.setState({ openModal: "billing", billingTab: "models" });
-      return;
-    }
-
-    if (route.kind === "starter_exhausted") {
-      savePendingPrompt(prompt, forceStudio);
-      kernel.setState({ starterNotice: route.reason, urgentAlert: null });
-      return;
-    }
-
-    if (route.kind === "need_puter_auth") {
-      savePendingPrompt(prompt, forceStudio);
-      const returnPath =
-        typeof window !== "undefined"
-          ? `${window.location.pathname}${window.location.search}`
-          : "/";
-      navigate(buildPuterAuthBridgeUrl(returnPath));
-      return;
-    }
-
-    if (route.kind === "server_starter" && safeAttachments && safeAttachments.length > 0) {
-      kernel.setState({
-        unsentPrompt: toUnsentPrompt(prompt, safeAttachments),
-        urgentAlert:
-          "Image uploads require Pro ($20/mo) or your own API key. Remove the image to use a daily free build.",
-      });
-      return;
-    }
+    if (cannotSendYet(route, kernel, prompt, forceStudio, safeAttachments, navigate)) return;
 
     const freeMode: FreeWorkspaceMode | undefined =
       route.kind === "puter"
@@ -890,6 +912,7 @@ export function createChatAndRepairActions(
     readonly puterSdk?: PuterSdkClient;
     readonly navigate?: (path: string) => void;
     readonly onGoalCommand?: (goalText: string) => Promise<void>;
+    readonly whenReady?: () => Promise<void> | null;
   },
 ) {
   let activeAbort: AbortController | null = null;
@@ -910,14 +933,15 @@ export function createChatAndRepairActions(
     return runAutoRepair(api, kernel, errorTrace, explicitAttempt, options?.puterSdk);
   };
 
-  const sendPrompt = (
+  const sendPrompt = async (
     rawPrompt: string,
     forceStudio = false,
     attachments?: readonly ImageAttachment[],
     overrideChatIntent?: ChatIntent,
-  ) => {
+  ): Promise<void> => {
+    if (!kernel.getState().initialized) await options?.whenReady?.();
     handEdits.aiTookOver();
-    return runPromptTurn(
+    await runPromptTurn(
       api,
       kernel,
       rawPrompt,

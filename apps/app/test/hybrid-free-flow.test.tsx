@@ -678,6 +678,69 @@ describe("Hybrid Free AI & /auth/puter Bridge", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("waits for the page to know who is signed in when someone sends an idea right away", async () => {
+    const mock = makeHybridMockApi({
+      freeStarter: { enabled: true, dailyLimit: 3, usedToday: 0, remainingToday: 3, globalExhausted: false },
+    });
+    const answer = Promise.withResolvers<void>();
+    const demo = vi.fn(() => Promise.reject(new Error("no demo here")));
+    const store = createPlatformStore(
+      { ...mock.api, getAuthMe: () => answer.promise.then(() => mock.api.getAuthMe()), startDemoSession: demo },
+      {
+        controllerFactory: () => createTestStudioController(),
+        puterSdk: makeMockPuterSdk({ signedIn: false }),
+        navigate: () => undefined,
+      },
+    );
+    const { root } = mountNode(<PlatformApp store={store} />);
+    await act(async () => {
+      root.render(<PlatformApp store={store} />);
+      await Promise.resolve();
+    });
+    expect(store.getSnapshot().initialized).toBe(false);
+    const sent = act(() => store.sendPrompt("a dice game"));
+    answer.resolve();
+    await sent;
+    expect(demo).not.toHaveBeenCalled();
+    expect(mock.chatCalls.map((call) => call.prompt)).toEqual(["a dice game"]);
+    expect(store.getSnapshot().urgentAlert).toBeNull();
+  });
+
+  // spec/billingQuota.md, "Story: Meter credits safely without overspend"
+  it("keeps the idea and says when new free builds come if Enter is pressed with none left", async () => {
+    const mock = makeHybridMockApi({
+      freeStarter: { enabled: true, dailyLimit: 3, usedToday: 3, remainingToday: 0, globalExhausted: false },
+    });
+    const store = createPlatformStore(mock.api, {
+      autoHydrate: false,
+      controllerFactory: () => createTestStudioController(),
+      puterSdk: makeMockPuterSdk({ signedIn: false }),
+      navigate: () => undefined,
+    });
+    const { container, root } = mountNode(<PlatformApp store={store} />);
+    await act(async () => {
+      await store.hydrate();
+      root.render(<PlatformApp store={store} />);
+    });
+    const box = () => container.querySelector<HTMLTextAreaElement>('textarea[name="prompt"]');
+    const typeAndEnter = (text: string) =>
+      act(async () => {
+        const area = box();
+        if (!area) throw new Error("no message box");
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(area, text);
+        area.dispatchEvent(new Event("input", { bubbles: true }));
+        await Promise.resolve();
+        area.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+        await vi.waitFor(() => expect(store.getSnapshot().unsentPrompt?.text).toBe(text));
+      });
+
+    await typeAndEnter("a snake game");
+    expect(box()?.value).toBe("a snake game");
+    expect(container.textContent).toMatch(/You have no free builds left today\. New ones come (?:today|tomorrow) at \d+:\d\d [AP]M\./);
+    expect(mock.createWorkspaceCalls).toHaveLength(0);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("asks the free AI to repair a broken app after the last free build", async () => {
     const mock = makeHybridMockApi({
       freeStarter: { enabled: true, dailyLimit: 3, usedToday: 3, remainingToday: 0, globalExhausted: false },
