@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -923,6 +925,13 @@ describe("PlatformApp Chat-First Home -> Browser Builder Studio UX", () => {
 
     const { container } = await visit("/billing/return?status=canceled&bought=plan", true);
     expect(container.querySelector("textarea")).not.toBeNull();
+  });
+
+  // spec/contextConsent.md, "Story: Protect personal email and calendar context with explicit consent"
+  it("links the privacy page to Google's current user data policy", () => {
+    const page = readFileSync(join(import.meta.dirname, "../public/privacy/index.html"), "utf8");
+    expect(page).toContain('href="https://developers.google.com/terms/api-services-user-data-policy"');
+    expect(page).not.toContain("workspace-api-user-data-policy");
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
