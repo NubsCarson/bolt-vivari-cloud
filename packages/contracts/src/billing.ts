@@ -258,6 +258,8 @@ export function formatBillingDay(ms: number): string {
   }).format(ms);
 }
 
+export const PAID_PLAN_REQUIRED_ERROR = "This needs an active Pro or Scale plan, or extra credit.";
+
 export function hasPaidAi(
   summary: Pick<CreditSummary, "paidAiActive" | "paidEntitlementActive"> | null | undefined,
 ): boolean {

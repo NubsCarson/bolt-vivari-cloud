@@ -1,21 +1,24 @@
-import type {
-  AgentContextInput,
-  AgentMessage,
-  AgentStreamEvent,
-  BuildSuggestionDraft,
-  EphemeralContextSignals,
-  PersonalContextProfile,
-  PlanRepairInput,
+import {
+  EXISTING_APP_BUILD_NOTE,
+  EXISTING_APP_DISCUSS_NOTE,
+  RUNNING_APP_NOTE,
+  chooseProjectFiles,
+  describeLeftOutFiles,
+  formatFileForAi,
+  type AgentContextInput,
+  type AgentMessage,
+  type AgentStreamEvent,
+  type BuildSuggestionDraft,
+  type EphemeralContextSignals,
+  type PersonalContextProfile,
+  type PlanRepairInput,
 } from "@repo/contracts";
 import { z } from "zod";
 
 export const MAX_HISTORY_CHARS = 48_000;
-export const MAX_REPAIR_FILES_CHARS = 48_000;
 export const MAX_SYSTEM_HINTS_CHARS = 8_000;
 export const MAX_LOCKED_FILES_COUNT = 50;
 export const MAX_CONTEXT_FILES_COUNT = 12;
-export const MAX_CONTEXT_FILE_CHARS = 8_000;
-export const MAX_CONTEXT_FILES_TOTAL_CHARS = 24_000;
 
 export function normalizeGatewayFilePath(rawPath: string): string {
   return rawPath
@@ -180,53 +183,37 @@ function collectUniquePaths(paths: readonly string[] | undefined, limit: number)
   return out;
 }
 
-function buildContextFilesSection(
-  contextFiles: readonly string[] | undefined,
-  contextFileContents: Readonly<Record<string, string>> | undefined,
-): string | null {
-  const normalizedContents = new Map<string, string>();
-  if (contextFileContents) {
-    for (const [rawPath, content] of Object.entries(contextFileContents)) {
-      const normalized = normalizeGatewayFilePath(rawPath);
-      if (normalized && !normalizedContents.has(normalized)) {
-        normalizedContents.set(normalized, content);
-      }
-    }
-  }
+function holdsFiles(input: AgentContextInput): boolean {
+  return Object.keys(input.contextFileContents ?? {}).length > 0;
+}
 
-  const orderedPaths = collectUniquePaths(
-    [...(contextFiles ?? []), ...normalizedContents.keys()],
-    MAX_CONTEXT_FILES_COUNT,
+// spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+function buildProjectFilesSection(input: AgentContextInput): string | null {
+  const pickedPaths = collectUniquePaths(input.contextFiles, MAX_CONTEXT_FILES_COUNT);
+  const picked =
+    pickedPaths.length > 0
+      ? `Prioritized @file Context (user explicitly selected these workspace files; prioritize them in your response): ${pickedPaths.join(", ")}.`
+      : null;
+  if (!holdsFiles(input)) {
+    return picked;
+  }
+  const files = Object.fromEntries(
+    Object.entries(input.contextFileContents ?? {}).map(([rawPath, content]) => [
+      normalizeGatewayFilePath(rawPath),
+      content,
+    ]),
   );
-  if (orderedPaths.length === 0) {
-    return null;
-  }
-
-  const blocks: string[] = [
-    `Prioritized @file Context (user explicitly selected these workspace files; prioritize them in your response): ${orderedPaths.join(", ")}.`,
-  ];
-
-  let usedChars = 0;
-  for (const filePath of orderedPaths) {
-    const content = normalizedContents.get(filePath);
-    if (content === undefined) {
-      continue;
-    }
-    const remaining = MAX_CONTEXT_FILES_TOTAL_CHARS - usedChars;
-    if (remaining <= 0) {
-      break;
-    }
-    const header = `--- PINNED FILE: ${filePath} ---\n`;
-    const bodyBudget = Math.min(MAX_CONTEXT_FILE_CHARS, Math.max(0, remaining - header.length));
-    if (bodyBudget <= 0) {
-      break;
-    }
-    const section = `${header}${content.slice(0, bodyBudget)}`;
-    blocks.push(section);
-    usedChars += section.length;
-  }
-
-  return blocks.join("\n\n");
+  const { whole, leftOut } = chooseProjectFiles(files, pickedPaths);
+  return [
+    input.chatIntent === "discuss" ? EXISTING_APP_DISCUSS_NOTE : EXISTING_APP_BUILD_NOTE,
+    picked,
+    describeLeftOutFiles(leftOut),
+    ...whole.map(([path, content]) =>
+      formatFileForAi(path, content, pickedPaths.includes(path) ? "PINNED FILE" : "FILE"),
+    ),
+  ]
+    .filter((part) => part !== null)
+    .join("\n\n");
 }
 
 function appendSharedContextSections(parts: string[], input: AgentContextInput): void {
@@ -249,9 +236,9 @@ function appendSharedContextSections(parts: string[], input: AgentContextInput):
     );
   }
 
-  const contextSection = buildContextFilesSection(input.contextFiles, input.contextFileContents);
-  if (contextSection) {
-    parts.push(contextSection);
+  const filesSection = buildProjectFilesSection(input);
+  if (filesSection) {
+    parts.push(filesSection);
   }
 
   if (input.systemHints) {
@@ -265,6 +252,7 @@ export function buildDiscussSystemPrompt(input: AgentContextInput): string {
     "Explain existing code, diagnose bugs, compare tradeoffs, and propose concrete step-by-step architecture and implementation plans in clear markdown.",
     "STRICT READ-ONLY RULE: NEVER emit <bolt_file> or <bolt_shell> tags, and NEVER write, patch, or delete files or run shell commands while in Discuss mode.",
     'Always start with <bolt_intent mode="chat" reason="Discuss and plan without modifying files"/> followed by concise markdown with numbered steps and affected file paths so the user can review and click Build this plan when ready.',
+    RUNNING_APP_NOTE,
   ];
 
   appendSharedContextSections(parts, input);
@@ -284,7 +272,10 @@ export function buildChatSystemPrompt(input: AgentContextInput): string {
     '<bolt_file op="delete" path="relative/path.tsx"></bolt_file>',
     '<bolt_shell cwd=".">npm install</bolt_shell>',
     "When answering a general question without modifying code, emit <bolt_intent mode=\"chat\" reason=\"short reason\"/> and plain markdown text only.",
-    "Every generated React + Vite app MUST include complete, valid, runnable package.json, index.html, vite.config.ts, src/main.tsx, src/App.tsx, and src/styles.css with zero external unbundled CDN scripts.",
+    holdsFiles(input)
+      ? "The app MUST stay complete, valid and runnable, with zero external unbundled CDN scripts."
+      : "Every generated React + Vite app MUST include complete, valid, runnable package.json, index.html, vite.config.ts, src/main.tsx, src/App.tsx, and src/styles.css with zero external unbundled CDN scripts.",
+    RUNNING_APP_NOTE,
     "Built-in VibeCloud Managed Backend (zero external Supabase/OpenRouter/Stripe setup required): when building full-stack apps that need persistence, user accounts, file uploads, LLM calls, or checkout, target the workspace's provisioned VibeCloud env vars (VIBECLOUD_PROJECT_ID, VIBECLOUD_APP_KEY, VIBECLOUD_DB_URL for JSON/SQL tables, VIBECLOUD_AUTH_URL for signup/login/me, VIBECLOUD_STORAGE_URL for R2 object storage, VIBECLOUD_AI_BASE_URL for OpenAI-compatible /chat/completions at 20% transparent markup with Authorization: Bearer <VIBECLOUD_APP_KEY>, and VIBECLOUD_BILLING_URL for app plans/checkout/entitlements). Gracefully fall back to localStorage preview state when env vars are not yet provisioned.",
   ];
 
@@ -294,23 +285,9 @@ export function buildChatSystemPrompt(input: AgentContextInput): string {
 }
 
 export function buildRepairSystemPrompt(input: PlanRepairInput): string {
-  const fileParts: string[] = [];
-  let usedFileChars = 0;
-  for (const [filePath, content] of Object.entries(input.relevantFiles).slice(0, 12)) {
-    const remaining = MAX_REPAIR_FILES_CHARS - usedFileChars;
-    if (remaining <= 0) {
-      break;
-    }
-    const header = `--- FILE: ${filePath} ---\n`;
-    const bodyBudget = Math.min(8000, Math.max(0, remaining - header.length));
-    if (bodyBudget <= 0) {
-      break;
-    }
-    const section = `${header}${content.slice(0, bodyBudget)}`;
-    fileParts.push(section);
-    usedFileChars += section.length;
-  }
-  const fileSections = fileParts.join("\n\n");
+  const namedInError = Object.keys(input.relevantFiles).filter((path) => input.errorTrace.includes(path));
+  const { whole, leftOut } = chooseProjectFiles(input.relevantFiles, namedInError);
+  const leftOutNote = describeLeftOutFiles(leftOut);
 
   return [
     `You are performing automated repair attempt ${String(input.attempt)} of 3 for workspace ${input.workspaceId}.`,
@@ -321,8 +298,9 @@ export function buildRepairSystemPrompt(input: PlanRepairInput): string {
     '<bolt_shell cwd=".">npm install</bolt_shell>',
     "Error trace:",
     input.errorTrace.slice(0, 6000),
+    ...(leftOutNote ? [leftOutNote] : []),
     "Relevant workspace files:",
-    fileSections,
+    whole.map(([path, content]) => formatFileForAi(path, content)).join("\n\n"),
   ].join("\n\n");
 }
 
@@ -552,29 +530,18 @@ export function createStructuredActionParser(): StructuredActionParser {
       }
       return events;
     },
+    // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
     flush(): AgentStreamEvent[] {
       const events: AgentStreamEvent[] = [];
       if (active) {
         active.content += buffer;
-        buffer = "";
         if (active.kind === "file") {
-          const trimmed = active.content.replace(/^\r?\n/, "").replace(/\r?\n$/, "");
-          events.push({
-            type: "file_op",
-            op: active.op,
-            path: active.path,
-            ...(active.op === "delete" ? {} : { content: trimmed }),
-          });
-        } else if (active.kind === "shell") {
-          const command = active.content.trim();
-          if (command.length > 0) {
-            events.push({
-              type: "shell_op",
-              command,
-              ...(active.cwd ? { cwd: active.cwd } : {}),
-            });
-          }
-        } else {
+          events.push(
+            active.op === "delete"
+              ? { type: "file_op", op: "delete", path: active.path }
+              : { type: "unfinished_file", path: active.path, content: active.content },
+          );
+        } else if (active.kind === "repair_plan") {
           events.push({
             type: "repair_plan",
             attempt: active.attempt,
@@ -583,10 +550,10 @@ export function createStructuredActionParser(): StructuredActionParser {
           });
         }
         active = null;
-      } else if (buffer.length > 0) {
+      } else if (!buffer.startsWith(KNOWN_OPEN_PREFIX)) {
         emitText(events, buffer);
-        buffer = "";
       }
+      buffer = "";
       return events;
     },
   };

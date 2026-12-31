@@ -32,6 +32,7 @@ import {
   isSecureRequest,
   jsonResponse,
   parseCookies,
+  signedOutResponse,
 } from "./middleware/index.ts";
 
 export interface DurableObjectIdLike {
@@ -484,10 +485,7 @@ async function handleApiWorkerRequest(
     !url.pathname.startsWith("/api/growth/ref/") &&
     extractRawSessionCookie(boundedRequest) === null
   ) {
-    return finalizeApiResponse(
-      boundedRequest,
-      jsonResponse({ error: "Authentication required" }, 401),
-    );
+    return finalizeApiResponse(boundedRequest, signedOutResponse());
   }
 
   const id = env.BOLT_STATE.idFromName("primary");

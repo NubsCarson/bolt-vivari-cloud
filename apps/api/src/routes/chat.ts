@@ -26,8 +26,12 @@ import { computeHangUpTokens, isBillingError } from "@repo/billing";
 import {
   FREE_OPENROUTER_MODEL,
   LANE_RESERVATION_FLOOR_CREDITS,
+  MAX_ENHANCE_PROMPT_CHARS,
+  MAX_PROMPT_CHARS,
+  PAID_PLAN_REQUIRED_ERROR,
   TIER_DEFINITIONS,
   TOP_UP_PACKS,
+  describeTooLongText,
   hasPaidAi,
   type AgentByokCredentials,
   type AgentMessage,
@@ -55,6 +59,8 @@ import {
   type WorkspaceSseEvent,
 } from "@repo/contracts";
 import { z } from "zod";
+import { signedOutResponse } from "../middleware/index.ts";
+import { isUntouchedStarter } from "./snapshot-utils.ts";
 
 export const MAX_AUTO_REPAIR_ATTEMPTS = 3;
 export const FREE_STREAM_TIMEOUT_MS = 150_000;
@@ -188,7 +194,6 @@ export interface ChatRouteDeps {
   ) => readonly string[] | Promise<readonly string[]>;
   readonly getWorkspaceFileContents?: (
     workspaceId: string,
-    paths: readonly string[],
   ) => Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>;
   readonly checkStorageQuota?: (
     userId: string,
@@ -288,7 +293,7 @@ const imageAttachmentSchema = z.object({
 });
 
 const chatRequestSchema = z.object({
-  prompt: z.string().trim().min(1).max(32_000),
+  prompt: z.string().trim().min(1).max(MAX_PROMPT_CHARS),
   lane: z.enum(["fast", "frontier_code", "reasoning"]).optional(),
   mode: z.enum(["chat", "studio"]).optional(),
   chatIntent: z.enum(["build", "discuss"]).optional(),
@@ -308,7 +313,7 @@ const chatRequestSchema = z.object({
 });
 
 const enhanceRequestSchema = z.object({
-  prompt: z.string().trim().min(1).max(8_000),
+  prompt: z.string().trim().min(1).max(MAX_ENHANCE_PROMPT_CHARS),
   workspaceId: z.string().trim().min(1).max(120).optional(),
   stack: z.string().trim().min(1).max(120).optional(),
   freeStarter: z.boolean().optional(),
@@ -326,7 +331,6 @@ const repairRequestSchema = z.object({
 const CHAT_ENHANCE_PATH = "/api/chat/enhance";
 const WORKSPACE_CHAT_PATTERN = /^\/api\/workspaces\/([^/]+)\/chat$/;
 const WORKSPACE_REPAIR_PATTERN = /^\/api\/workspaces\/([^/]+)\/repair$/;
-const PAID_PLAN_REQUIRED_ERROR = "Active paid Pro or Scale plan with settled usage balance required.";
 const MIN_ABORT_SETTLEMENT_MICRO_USD = 10_000;
 
 function jsonResponse(payload: unknown, status: number, extraHeaders?: Record<string, string>): Response {
@@ -359,7 +363,7 @@ function createStreamConcurrencyGuard(
           response: jsonResponse(
             {
               code: "TOO_MANY_ACTIVE_STREAMS",
-              error: "Platform streaming capacity is busy. Please retry in a few seconds.",
+              error: "Vibecel is busy right now. Try again in a few seconds.",
             },
             429,
             { "retry-after": "5" },
@@ -372,7 +376,7 @@ function createStreamConcurrencyGuard(
           response: jsonResponse(
             {
               code: "TOO_MANY_ACTIVE_STREAMS",
-              error: "Free streaming capacity is currently full. Please retry shortly or upgrade.",
+              error: "Many people are building for free right now. Try again in a minute, or upgrade.",
             },
             429,
             { "retry-after": "5" },
@@ -385,7 +389,7 @@ function createStreamConcurrencyGuard(
           response: jsonResponse(
             {
               code: "TOO_MANY_ACTIVE_STREAMS",
-              error: `Your ${TIER_DEFINITIONS[tier].displayName} plan allows up to ${String(userLimit)} concurrent active stream(s).`,
+              error: `Another answer is still being written. Your ${TIER_DEFINITIONS[tier].displayName} plan writes ${String(userLimit)} at the same time. Wait until it is done, or stop it.`,
             },
             429,
             { "retry-after": "5" },
@@ -949,6 +953,10 @@ function normalizeLockedFilePath(rawPath: string): string {
     .replace(/\/+/g, "/");
 }
 
+function buildLockedFileSet(lockedFiles: readonly string[] = []): ReadonlySet<string> {
+  return new Set(lockedFiles.map(normalizeLockedFilePath).filter((item) => item.length > 0));
+}
+
 const providerErrorSchema = z.object({ error: z.object({ message: z.string().min(1) }) });
 
 function readProviderReason(raw: string): string {
@@ -998,6 +1006,27 @@ function mapAgentEventToSse(event: AgentStreamEvent, usesOwnKey: boolean): Works
   return null;
 }
 
+const promptBodySchema = z.object({ prompt: z.string() });
+
+// spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+function refuseUnreadablePrompt(rawBody: unknown, limit: number, code: string): Response {
+  const body = promptBodySchema.safeParse(rawBody);
+  const length = body.success ? body.data.prompt.trim().length : 0;
+  if (length > limit) {
+    return jsonResponse({ code: "PROMPT_TOO_LONG", error: describeTooLongText(length, limit), limit }, 400);
+  }
+  return jsonResponse(
+    {
+      code,
+      error:
+        length === 0
+          ? "Write something first. The text is empty."
+          : "Vibecel could not read this request. Reload the page and try again.",
+    },
+    400,
+  );
+}
+
 interface StreamExecutionParams {
   readonly requestSignal: AbortSignal;
   readonly personSignal: AbortSignal;
@@ -1018,6 +1047,7 @@ interface StreamExecutionParams {
   readonly sourceStream: AsyncIterable<AgentStreamEvent>;
   readonly billing: ChatBillingPort;
   readonly appendChatMessage?: ChatRouteDeps["appendChatMessage"];
+  readonly getWorkspaceForUser: ChatRouteDeps["getWorkspaceForUser"];
   readonly updateWorkspaceMode?: ChatRouteDeps["updateWorkspaceMode"];
   readonly persistWorkspaceFileOps?: ChatRouteDeps["persistWorkspaceFileOps"];
 }
@@ -1106,10 +1136,14 @@ async function finalizeCompletedStreamTurn(input: {
   readonly fileOps: readonly ChatFileAction[];
   readonly shellOps: readonly ChatShellAction[];
   readonly finishReason: "stop" | "length" | "tool" | "aborted";
+  readonly unfinishedFile: string | null;
   readonly enqueue: (event: WorkspaceSseEvent) => void;
 }): Promise<void> {
-  const { params, usageMetrics, emittedChars, accumulatedText, fileOps, shellOps, finishReason, enqueue } =
-    input;
+  const { params, usageMetrics, emittedChars, accumulatedText, fileOps, shellOps, enqueue } = input;
+  const cutOff = {
+    ...(input.finishReason === "length" ? { finishReason: "length" as const } : {}),
+    ...(input.unfinishedFile ? { unfinishedFile: input.unfinishedFile } : {}),
+  };
   let settledUsage: AgentUsageMetrics;
   let creditsCharged = 0;
   let summary: CreditSummary | null = null;
@@ -1163,26 +1197,27 @@ async function finalizeCompletedStreamTurn(input: {
     );
   }
 
-  if (params.appendChatMessage) {
-    await params.appendChatMessage({
-      workspaceId: params.workspaceId,
-      role: "assistant",
-      content: {
-        text: accumulatedText,
-        ...(fileOps.length > 0 ? { fileOps } : {}),
-        ...(shellOps.length > 0 ? { shellOps } : {}),
-        ...(typeof params.repairAttempt === "number" ? { repairAttempt: params.repairAttempt } : {}),
-        ...(params.chatIntent ? { chatIntent: params.chatIntent } : {}),
-        ...(savedSnapshot ? { snapshotId: savedSnapshot.id } : {}),
-      },
-      modelId: settledUsage.model,
-      lane: params.lane,
-      inputTokens: settledUsage.inputTokens,
-      outputTokens: settledUsage.outputTokens,
-      costMicroUsd: settledUsage.exactCostMicroUsd,
-      creditsCharged,
-    });
-  }
+  const snapshotId =
+    savedSnapshot?.id ?? (await params.getWorkspaceForUser(params.userId, params.workspaceId))?.lastSnapshotId;
+  const savedMessage = await params.appendChatMessage?.({
+    workspaceId: params.workspaceId,
+    role: "assistant",
+    content: {
+      text: accumulatedText,
+      ...(fileOps.length > 0 ? { fileOps } : {}),
+      ...(shellOps.length > 0 ? { shellOps } : {}),
+      ...(typeof params.repairAttempt === "number" ? { repairAttempt: params.repairAttempt } : {}),
+      ...(params.chatIntent ? { chatIntent: params.chatIntent } : {}),
+      ...(snapshotId ? { snapshotId } : {}),
+      ...cutOff,
+    },
+    modelId: settledUsage.model,
+    lane: params.lane,
+    inputTokens: settledUsage.inputTokens,
+    outputTokens: settledUsage.outputTokens,
+    costMicroUsd: settledUsage.exactCostMicroUsd,
+    creditsCharged,
+  });
 
   if (savedSnapshot) {
     enqueue({ type: "snapshot_saved", snapshot: savedSnapshot });
@@ -1195,7 +1230,12 @@ async function finalizeCompletedStreamTurn(input: {
       summary,
     });
   }
-  enqueue({ type: "done", finishReason });
+  enqueue({
+    type: "done",
+    finishReason: input.finishReason,
+    ...cutOff,
+    ...(savedMessage ? { messageId: savedMessage.id } : {}),
+  });
 }
 
 async function* retryWhileBusy(start: () => AsyncIterable<AgentStreamEvent>): AsyncGenerator<AgentStreamEvent> {
@@ -1292,6 +1332,7 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
       const shellOps: ChatShellAction[] = [];
       let streamErrorOccurred = false;
       let finishReason: "stop" | "length" | "tool" | "aborted" = "stop";
+      let unfinishedFile: string | null = null;
       let closed = false;
 
       function enqueue(event: WorkspaceSseEvent): void {
@@ -1319,9 +1360,7 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
 
       try {
         const isDiscussMode = params.chatIntent === "discuss";
-        const lockedFileSet = new Set(
-          (params.lockedFiles ?? []).map(normalizeLockedFilePath).filter((item) => item.length > 0),
-        );
+        const lockedFileSet = buildLockedFileSet(params.lockedFiles);
 
         for await (const rawEvent of params.sourceStream) {
           if (params.requestSignal.aborted) {
@@ -1383,6 +1422,11 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
             }
           } else if (rawEvent.type === "error") {
             streamErrorOccurred = true;
+          } else if (rawEvent.type === "unfinished_file") {
+            answered = true;
+            receivedUpstreamOutput = true;
+            emittedChars += rawEvent.path.length + rawEvent.content.length;
+            unfinishedFile = isDiscussMode ? null : rawEvent.path;
           } else if (rawEvent.type === "done") {
             finishReason = rawEvent.finishReason;
           }
@@ -1428,7 +1472,8 @@ function createMeteredSseResponse(params: StreamExecutionParams): Response {
           accumulatedText,
           fileOps,
           shellOps,
-          finishReason,
+          finishReason: unfinishedFile ? "length" : finishReason,
+          unfinishedFile,
           enqueue,
         });
         closeStream();
@@ -1494,10 +1539,7 @@ async function executeEnhanceRequest(
 
   const parsed = enhanceRequestSchema.safeParse(rawBody);
   if (!parsed.success) {
-    return jsonResponse(
-      { code: "INVALID_ENHANCE_REQUEST", error: "Provide a non-empty prompt to enhance." },
-      400,
-    );
+    return refuseUnreadablePrompt(rawBody, MAX_ENHANCE_PROMPT_CHARS, "INVALID_ENHANCE_REQUEST");
   }
 
   let giveBackFreeTurn: (() => void) | undefined;
@@ -1737,14 +1779,14 @@ async function executeRepairRequest(
 ): Promise<Response> {
   const workspace = await deps.getWorkspaceForUser(session.user.id, workspaceId);
   if (!workspace) {
-    return jsonResponse({ code: "WORKSPACE_NOT_FOUND", error: "Workspace not found." }, 404);
+    return jsonResponse({ code: "WORKSPACE_NOT_FOUND", error: "This project does not exist any more. Reload the page." }, 404);
   }
 
   const rawBody: unknown = await request.json().catch(() => null);
   const parsed = repairRequestSchema.safeParse(rawBody);
   if (!parsed.success) {
     return jsonResponse(
-      { code: "INVALID_REPAIR_REQUEST", error: "Invalid auto-repair request payload." },
+      { code: "INVALID_REPAIR_REQUEST", error: "Vibecel could not read this repair request. Reload the page and try again." },
       400,
     );
   }
@@ -1910,6 +1952,7 @@ async function executeRepairRequest(
       sourceStream,
       billing: deps.billing,
       appendChatMessage: deps.appendChatMessage,
+      getWorkspaceForUser: deps.getWorkspaceForUser,
       persistWorkspaceFileOps: deps.persistWorkspaceFileOps,
     });
   } catch (err) {
@@ -2037,16 +2080,13 @@ async function executeChatRequest(
 ): Promise<Response> {
   const workspace = await deps.getWorkspaceForUser(session.user.id, workspaceId);
   if (!workspace) {
-    return jsonResponse({ code: "WORKSPACE_NOT_FOUND", error: "Workspace not found." }, 404);
+    return jsonResponse({ code: "WORKSPACE_NOT_FOUND", error: "This project does not exist any more. Reload the page." }, 404);
   }
 
   const rawBody: unknown = await request.json().catch(() => null);
   const parsed = chatRequestSchema.safeParse(rawBody);
   if (!parsed.success) {
-    return jsonResponse(
-      { code: "INVALID_CHAT_REQUEST", error: "Invalid chat request payload." },
-      400,
-    );
+    return refuseUnreadablePrompt(rawBody, MAX_PROMPT_CHARS, "INVALID_CHAT_REQUEST");
   }
 
   const {
@@ -2144,13 +2184,13 @@ async function executeChatRequest(
       giveBackFreeTurn = starterCheck.giveBack;
     }
 
-    const [history, personalContext, contextFileContents] = await Promise.all([
+    const [history, personalContext, savedFiles] = await Promise.all([
       deps.listWorkspaceMessages ? deps.listWorkspaceMessages(workspace.id, 20) : Promise.resolve([]),
       deps.getPersonalContext ? deps.getPersonalContext(session.user.id) : Promise.resolve(null),
-      contextFiles && contextFiles.length > 0 && deps.getWorkspaceFileContents
-        ? deps.getWorkspaceFileContents(workspace.id, contextFiles)
-        : Promise.resolve(undefined),
+      deps.getWorkspaceFileContents ? deps.getWorkspaceFileContents(workspace.id) : Promise.resolve({}),
     ]);
+    const contextFileContents =
+      (contextFiles?.length ?? 0) > 0 || !isUntouchedStarter(savedFiles) ? savedFiles : undefined;
 
     const agentMessages = toAgentHistory(history, prompt, verifiedAttachments);
     const chatSystemPrompt = buildChatSystemPrompt({
@@ -2266,6 +2306,7 @@ async function executeChatRequest(
       sourceStream,
       billing: deps.billing,
       appendChatMessage: deps.appendChatMessage,
+      getWorkspaceForUser: deps.getWorkspaceForUser,
       updateWorkspaceMode: deps.updateWorkspaceMode,
       persistWorkspaceFileOps: deps.persistWorkspaceFileOps,
     });
@@ -2361,7 +2402,7 @@ export function createChatRoutes(deps: ChatRouteDeps): ChatRoutesHandler {
 
     const session = await resolveAuth(request, providedSession);
     if (!session) {
-      return jsonResponse({ code: "UNAUTHORIZED", error: "Authentication required." }, 401);
+      return signedOutResponse();
     }
 
     if (isEnhance) {

@@ -1,8 +1,9 @@
-import type {
-  ChatFileAction,
-  SnapshotFileDiffEntry,
-  WorkspaceSnapshot,
-  WorkspaceSnapshotSummary,
+import {
+  isNeverSentToAi,
+  type ChatFileAction,
+  type SnapshotFileDiffEntry,
+  type WorkspaceSnapshot,
+  type WorkspaceSnapshotSummary,
 } from "@repo/contracts";
 
 const MAX_DIFF_PREVIEW_LINES = 24;
@@ -20,8 +21,20 @@ export function holdsAnApp(files: Readonly<Record<string, string>>): boolean {
   return Object.keys(files).length > 0 && files["src/App.tsx"]?.includes(EMPTY_PROJECT_NOTE) !== true;
 }
 
+export function isUntouchedStarter(files: Readonly<Record<string, string>>): boolean {
+  const paths = Object.keys(files).filter((filePath) => !isNeverSentToAi(filePath));
+  const title = /<title>([^<]*)<\/title>/.exec(files["index.html"] ?? "")?.[1] ?? "";
+  const starter = buildStarterFiles(title);
+  return paths.length === 0 || (
+    paths.length === Object.keys(starter).length && paths.every((filePath) => files[filePath] === starter[filePath])
+  );
+}
+
 export function buildInitialStarterFiles(title: string): Readonly<Record<string, string>> {
-  const safeTitle = sanitizeStarterTitle(title);
+  return buildStarterFiles(sanitizeStarterTitle(title));
+}
+
+function buildStarterFiles(safeTitle: string): Readonly<Record<string, string>> {
   return {
     "package.json": `${JSON.stringify(
       {
@@ -102,7 +115,7 @@ export function toSnapshotSummaries(
   const latestIdx = orderedAsc.length - 1;
   return orderedAsc
     .map((snap, index): WorkspaceSnapshotSummary => {
-      const version = index + 1;
+      const version = snap.version ?? index + 1;
       return {
         id: snap.id,
         workspaceId: snap.workspaceId,
@@ -133,7 +146,7 @@ export function findSnapshotWithPosition(
   if (!snapshot) {
     return null;
   }
-  const version = index + 1;
+  const version = snapshot.version ?? index + 1;
   return {
     index,
     snapshot,

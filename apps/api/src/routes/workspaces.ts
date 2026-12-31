@@ -1,7 +1,10 @@
 import {
+  MAX_PROMPT_CHARS,
+  PAID_PLAN_REQUIRED_ERROR,
   TIER_DEFINITIONS,
   hasPaidAi,
   type ChatFileAction,
+  type ChatMessage,
   type ChatShellAction,
   type CreateCheckpointResponse,
   type CreditSummary,
@@ -10,8 +13,10 @@ import {
   type RewindWorkspaceResponse,
   type SubscriptionTier,
   type SyncWorkspaceMessagesResponse,
+  type Workspace,
   type WorkspaceDetailResponse,
   type WorkspaceMode,
+  type WorkspaceSnapshot,
   type WorkspaceSnapshotDetailResponse,
   type WorkspaceSnapshotListResponse,
   type WorkspaceSnapshotRestoreResponse,
@@ -38,6 +43,7 @@ export const MAX_SNAPSHOTS_PER_WORKSPACE_BY_TIER: Readonly<Record<SubscriptionTi
   pro: 25,
   scale: 50,
 };
+const FEWEST_KEPT_VERSIONS = Math.min(...Object.values(MAX_SNAPSHOTS_PER_WORKSPACE_BY_TIER));
 export const MAX_USER_STORAGE_BYTES_BY_TIER: Readonly<Record<SubscriptionTier, number>> = {
   free: 2 * 1024 * 1024,
   pro: 50 * 1024 * 1024,
@@ -45,7 +51,6 @@ export const MAX_USER_STORAGE_BYTES_BY_TIER: Readonly<Record<SubscriptionTier, n
 };
 export const DEFAULT_MAX_GLOBAL_STORAGE_BYTES = 8 * 1024 * 1024 * 1024;
 const WORKSPACE_DETAIL_MESSAGE_LIMIT = 200;
-const PAID_PLAN_REQUIRED_ERROR = "Active paid Pro or Scale plan with settled usage balance required.";
 
 const createWorkspaceSchema = z.object({
   runtimeAdapter: z.enum(["platform_gateway", "eliza_os"]).optional(),
@@ -71,6 +76,9 @@ const duplicateWorkspaceSchema = z.object({
 
 const saveSnapshotSchema = z.object({
   files: z.record(z.string().min(1).max(512), z.string()),
+  onlyChanges: z.boolean().optional(),
+  deletedPaths: z.array(z.string().min(1).max(512)).max(MAX_SNAPSHOT_FILES).optional(),
+  handEdit: z.boolean().optional(),
   label: z.string().trim().min(1).max(120).optional(),
   freeMode: z.enum(["starter", "puter"]).optional(),
   freeStarter: z.boolean().optional(),
@@ -98,7 +106,7 @@ const forkWorkspaceSchema = z.object({
 });
 
 const syncWorkspaceMessagesSchema = z.object({
-  userContent: z.string().trim().min(1).max(16_000),
+  userContent: z.string().trim().min(1).max(MAX_PROMPT_CHARS),
   assistantContent: z.string().max(32_000),
   modelLabel: z.string().trim().min(1).max(120),
   actions: z
@@ -195,42 +203,13 @@ export function estimateFilesSnapshotBytes(files: Readonly<Record<string, string
   return total;
 }
 
-function computeReclaimableSnapshotBytes(
-  db: DbStore,
-  workspaceId: string,
-  keepCount: number,
-): number {
-  if (keepCount < 0) {
-    return 0;
-  }
-  const row = db.queryOne<{ readonly total: number | null }>(
-    `SELECT COALESCE(
-       SUM(
-         LENGTH(CAST(sb.payload_json AS BLOB)) +
-         LENGTH(CAST(ws.manifest_json AS BLOB))
-       ),
-       0
-     ) AS total
-     FROM (
-       SELECT id, archive_blob_key, manifest_json
-       FROM workspace_snapshots
-       WHERE workspace_id = ?
-       ORDER BY created_at DESC, rowid DESC
-       LIMIT -1 OFFSET ?
-     ) ws
-     LEFT JOIN snapshot_blobs sb ON sb.blob_key = ws.archive_blob_key`,
-    [workspaceId, keepCount],
-  );
-  return Number(row?.total ?? 0);
-}
-
 export function checkStorageQuotaForWrite(params: {
-  readonly db: DbStore;
   readonly repos: DbRepositories;
   readonly userId: string;
   readonly tier: SubscriptionTier;
   readonly incomingBytes: number;
   readonly workspaceIdForPruning?: string;
+  readonly handEdit?: boolean;
   readonly guard?: StorageQuotaGuard;
 }): StorageQuotaCheckResult | StorageQuotaDeniedResult {
   const maxGlobalBytes = params.guard?.maxGlobalStorageBytes ?? DEFAULT_MAX_GLOBAL_STORAGE_BYTES;
@@ -242,24 +221,23 @@ export function checkStorageQuotaForWrite(params: {
       ok: false,
       status: 507,
       code: "STORAGE_QUOTA_EXCEEDED",
-      error: "Global storage capacity limit reached. Delete old workspaces to free space.",
+      error: "Vibecel has no free space right now. Try again later.",
     };
   }
   const maxUserBytes = MAX_USER_STORAGE_BYTES_BY_TIER[params.tier];
   const currentUserBytes = params.repos.storage.getUserStorageBytes(params.userId);
   const reclaimableBytes = params.workspaceIdForPruning
-    ? computeReclaimableSnapshotBytes(
-        params.db,
-        params.workspaceIdForPruning,
-        Math.max(0, MAX_SNAPSHOTS_PER_WORKSPACE_BY_TIER[params.tier] - 1),
-      )
+    ? params.repos.snapshots.bytesFreedBySave(params.workspaceIdForPruning, {
+        maxSnapshots: MAX_SNAPSHOTS_PER_WORKSPACE_BY_TIER[params.tier],
+        handEdit: params.handEdit === true,
+      })
     : 0;
   if (Math.max(0, currentUserBytes - reclaimableBytes) + params.incomingBytes > maxUserBytes) {
     return {
       ok: false,
       status: 507,
       code: "STORAGE_QUOTA_EXCEEDED",
-      error: `Account storage quota exceeded for the ${TIER_DEFINITIONS[params.tier].displayName} plan.`,
+      error: `The space of your ${TIER_DEFINITIONS[params.tier].displayName} plan is full. Delete a project you no longer need, then try again.`,
     };
   }
   return { ok: true };
@@ -354,66 +332,133 @@ function deriveWorkspaceTitle(seedPrompt?: string): string {
   return compact.length <= 48 ? compact : `${compact.slice(0, 45)}...`;
 }
 
+function resolveTier(deps: WorkspaceRouteDeps, userId: string): SubscriptionTier {
+  return deps.resolveUserTier ? deps.resolveUserTier(userId) : readUserTier(deps.db, userId);
+}
+
+type SaveSnapshotInput = Pick<
+  z.infer<typeof saveSnapshotSchema>,
+  "files" | "onlyChanges" | "deletedPaths" | "handEdit" | "label"
+>;
+
+// spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
 function handleSaveSnapshot(
-  filesPayload: Readonly<Record<string, string>>,
+  input: SaveSnapshotInput,
   workspaceId: string,
   userId: string,
   tier: SubscriptionTier,
   deps: WorkspaceRouteDeps,
-  label?: string,
 ): Response {
   const { db, repos, storageGuard } = deps;
-  const entries = Object.entries(filesPayload);
-  if (entries.length > MAX_SNAPSHOT_FILES) {
-    return jsonResponse({ error: "Snapshot exceeds file count limit", code: "SNAPSHOT_TOO_LARGE" }, 413);
+  const deletedPaths = input.onlyChanges ? (input.deletedPaths ?? []) : [];
+  const invalidPath = [...Object.keys(input.files), ...deletedPaths].find(
+    (filePath) => !validateRelativeWorkspacePath(filePath),
+  );
+  if (invalidPath !== undefined) {
+    return jsonResponse(
+      { code: "INVALID_FILE_PATH", error: `Invalid relative file path: ${invalidPath}` },
+      400,
+    );
   }
-  const maxSnapshotBytes = MAX_SNAPSHOT_BYTES_BY_TIER[tier];
-  const encoder = new TextEncoder();
-  let totalBytes = 0;
-  const cleanFiles = Object.create(null) as Record<string, string>;
-  for (const [filePath, content] of entries) {
-    const validated = validateRelativeWorkspacePath(filePath);
-    if (!validated) {
-      return jsonResponse(
-        { code: "INVALID_FILE_PATH", error: `Invalid relative file path: ${filePath}` },
-        400,
-      );
+  return db.transaction(() => {
+    const newest = input.onlyChanges ? repos.snapshots.getLatest(workspaceId) : undefined;
+    const kept = new Map(Object.entries(newest ? (repos.snapshots.getFilesBySnapshotId(newest.id) ?? {}) : {}));
+    for (const filePath of deletedPaths) {
+      kept.delete(filePath);
     }
-    totalBytes += encoder.encode(content).byteLength;
-    if (totalBytes > maxSnapshotBytes) {
+    const files = Object.fromEntries([...kept, ...Object.entries(input.files)]);
+    if (Object.keys(files).length > MAX_SNAPSHOT_FILES) {
       return jsonResponse(
         {
-          error: `Snapshot exceeds ${String(Math.round(maxSnapshotBytes / 1024))} KB payload limit for ${TIER_DEFINITIONS[tier].displayName} plan`,
+          error: `This project has more than ${String(MAX_SNAPSHOT_FILES)} files. That is the most Vibecel can save.`,
           code: "SNAPSHOT_TOO_LARGE",
         },
         413,
       );
     }
-    cleanFiles[validated] = content;
-  }
-  const quotaCheck = checkStorageQuotaForWrite({
-    db,
-    repos,
-    userId,
-    tier,
-    incomingBytes: totalBytes,
-    workspaceIdForPruning: workspaceId,
-    guard: storageGuard,
-  });
-  if (!quotaCheck.ok) {
-    return jsonResponse({ error: quotaCheck.error, code: quotaCheck.code }, quotaCheck.status);
-  }
-  const snapshot = repos.snapshots.save(
-    workspaceId,
-    userId,
-    { ...cleanFiles },
-    {
+    const maxSnapshotBytes = MAX_SNAPSHOT_BYTES_BY_TIER[tier];
+    const totalBytes = Object.values(files).reduce((sum, content) => sum + Buffer.byteLength(content, "utf8"), 0);
+    if (totalBytes > maxSnapshotBytes) {
+      return jsonResponse(
+        {
+          error: `This project is larger than ${String(Math.round(maxSnapshotBytes / 1024))} KB. That is the most the ${TIER_DEFINITIONS[tier].displayName} plan can save.`,
+          code: "SNAPSHOT_TOO_LARGE",
+        },
+        413,
+      );
+    }
+    const handEdit = input.handEdit === true && !input.label;
+    const quotaCheck = checkStorageQuotaForWrite({
+      repos,
+      userId,
+      tier,
+      incomingBytes: totalBytes,
+      workspaceIdForPruning: workspaceId,
+      handEdit,
+      guard: storageGuard,
+    });
+    if (!quotaCheck.ok) {
+      return jsonResponse({ error: quotaCheck.error, code: quotaCheck.code }, quotaCheck.status);
+    }
+    const snapshot = repos.snapshots.save(workspaceId, userId, files, {
       maxSnapshots: MAX_SNAPSHOTS_PER_WORKSPACE_BY_TIER[tier],
-      ...(label ? { label } : {}),
-    },
-  );
-  return jsonResponse({ snapshot }, 201);
+      handEdit,
+      ...(input.label ? { label: input.label } : {}),
+    });
+    return jsonResponse({ snapshot }, 201);
+  });
 }
+
+type VersionLookup =
+  | { readonly kind: "found"; readonly version: WorkspaceSnapshot }
+  | { readonly kind: "no_versions" | "not_kept" | "not_in_copy" };
+
+function findVersionAtMessage(
+  repos: DbRepositories,
+  workspace: Workspace,
+  message: ChatMessage,
+): VersionLookup {
+  const versions = repos.snapshots.listByWorkspaceId(workspace.id);
+  const [oldest] = versions;
+  if (!oldest) {
+    return { kind: "no_versions" };
+  }
+  const isCopied = message.createdAt < workspace.createdAt;
+  const missing = { kind: isCopied ? "not_in_copy" : "not_kept" } as const;
+  const linked = versions.find((item) => item.id === message.content.snapshotId);
+  if (linked) {
+    return { kind: "found", version: linked };
+  }
+  const byDate = versions.findLast((item) => item.createdAt <= message.createdAt);
+  const lastBuild = repos.chatMessages
+    .listUpToMessage(workspace.id, message.id)
+    ?.findLast((item) => item.content.snapshotId);
+  const removedAt =
+    lastBuild && !versions.some((item) => item.id === lastBuild.content.snapshotId) ? lastBuild.createdAt : -1;
+  if (byDate && byDate.createdAt > removedAt) {
+    return { kind: "found", version: byDate };
+  }
+  const nothingRemoved = removedAt < 0 && versions.length < FEWEST_KEPT_VERSIONS;
+  return nothingRemoved && !isCopied ? { kind: "found", version: oldest } : missing;
+}
+
+function describeMissingVersion(tier: SubscriptionTier, kind: "not_kept" | "not_in_copy" = "not_kept"): Response {
+  return jsonResponse(
+    {
+      code: "VERSION_NOT_KEPT",
+      error:
+        kind === "not_in_copy"
+          ? "This copy does not hold the app as it was at this answer. Open the project it was copied from."
+          : `This version is no longer kept. Your plan keeps the last ${String(MAX_SNAPSHOTS_PER_WORKSPACE_BY_TIER[tier])} versions.`,
+    },
+    409,
+  );
+}
+
+const MESSAGE_NOT_FOUND = {
+  code: "MESSAGE_NOT_FOUND",
+  error: "This message is not saved in the project. Reload the page and try again.",
+};
 
 async function handleCreateCheckpoint(
   request: Request,
@@ -440,15 +485,13 @@ async function handleCreateCheckpoint(
   if (gateError) {
     return gateError;
   }
-  const tier = deps.resolveUserTier ? deps.resolveUserTier(userId) : readUserTier(deps.db, userId);
-  const checkpointLabel = parsed.data.label ?? parsed.data.summary?.slice(0, 80) ?? "Checkpoint";
+  const label = parsed.data.label ?? parsed.data.summary?.slice(0, 80) ?? "Checkpoint";
   const saveRes = handleSaveSnapshot(
-    parsed.data.files,
+    { files: parsed.data.files, label },
     workspaceId,
     userId,
-    tier,
+    resolveTier(deps, userId),
     deps,
-    checkpointLabel,
   );
   if (saveRes.status !== 201) {
     return saveRes;
@@ -498,31 +541,24 @@ async function handleRewindWorkspace(
     ? deps.repos.chatMessages.findByIdForWorkspace(workspaceId, messageId)
     : undefined;
   if (messageId && !targetMessage) {
-    return jsonResponse({ code: "MESSAGE_NOT_FOUND", error: "Target message not found." }, 404);
+    return jsonResponse(MESSAGE_NOT_FOUND, 404);
   }
 
+  const tier = resolveTier(deps, userId);
   let targetSnap = snapshotId
     ? deps.repos.snapshots.findByIdForWorkspace(workspaceId, snapshotId)
     : undefined;
-  if (snapshotId && !targetSnap) {
-    return jsonResponse({ code: "SNAPSHOT_NOT_FOUND", error: "Target snapshot not found." }, 404);
-  }
   if (!targetSnap && targetMessage) {
-    const linkedId = targetMessage.content.snapshotId;
-    if (linkedId) {
-      targetSnap = deps.repos.snapshots.findByIdForWorkspace(workspaceId, linkedId);
+    const lookup = findVersionAtMessage(deps.repos, workspace, targetMessage);
+    if (lookup.kind === "not_kept" || lookup.kind === "not_in_copy") {
+      return describeMissingVersion(tier, lookup.kind);
     }
-    if (!targetSnap) {
-      const orderedAsc = deps.repos.snapshots.listByWorkspaceId(workspaceId);
-      for (const snap of orderedAsc) {
-        if (snap.createdAt <= targetMessage.createdAt) {
-          targetSnap = snap;
-        }
-      }
-    }
+    targetSnap = lookup.kind === "found" ? lookup.version : undefined;
+  }
+  if (snapshotId && !targetSnap) {
+    return describeMissingVersion(tier);
   }
 
-  const tier = deps.resolveUserTier ? deps.resolveUserTier(userId) : readUserTier(deps.db, userId);
   let restoredFiles: Record<string, string> | null = null;
   if (targetSnap) {
     const targetFiles = deps.repos.snapshots.getFilesBySnapshotId(targetSnap.id) ?? {};
@@ -534,7 +570,6 @@ async function handleRewindWorkspace(
     }
     const incomingBytes = estimateFilesSnapshotBytes(restoredFiles);
     const quotaCheck = checkStorageQuotaForWrite({
-      db: deps.db,
       repos: deps.repos,
       userId,
       tier,
@@ -614,31 +649,21 @@ async function handleForkWorkspace(
     ? deps.repos.chatMessages.listUpToMessage(source.id, parsed.data.upToMessageId)
     : deps.repos.chatMessages.listByWorkspaceId(source.id);
   if (messagesToCopy === null) {
-    return jsonResponse({ code: "MESSAGE_NOT_FOUND", error: "Target message not found." }, 404);
+    return jsonResponse(MESSAGE_NOT_FOUND, 404);
   }
 
-  const tier = deps.resolveUserTier ? deps.resolveUserTier(userId) : readUserTier(deps.db, userId);
+  const tier = resolveTier(deps, userId);
   const maxWorkspaces = TIER_DEFINITIONS[tier].maxWorkspaces;
   const nextTitle = buildForkTitle(source.title, parsed.data.title);
 
   let sourceSnap = deps.repos.snapshots.getLatest(source.id);
   const anchorMsg = parsed.data.upToMessageId ? messagesToCopy[messagesToCopy.length - 1] : undefined;
   if (anchorMsg) {
-    const linked = anchorMsg.content.snapshotId
-      ? deps.repos.snapshots.findByIdForWorkspace(source.id, anchorMsg.content.snapshotId)
-      : undefined;
-    if (linked) {
-      sourceSnap = linked;
-    } else {
-      const orderedAsc = deps.repos.snapshots.listByWorkspaceId(source.id);
-      let matchedSnap = sourceSnap;
-      for (const snap of orderedAsc) {
-        if (snap.createdAt <= anchorMsg.createdAt) {
-          matchedSnap = snap;
-        }
-      }
-      sourceSnap = matchedSnap;
+    const lookup = findVersionAtMessage(deps.repos, source, anchorMsg);
+    if (lookup.kind === "not_kept" || lookup.kind === "not_in_copy") {
+      return describeMissingVersion(tier, lookup.kind);
     }
+    sourceSnap = lookup.kind === "found" ? lookup.version : undefined;
   }
 
   const sourceFiles = sourceSnap ? (deps.repos.snapshots.getFilesBySnapshotId(sourceSnap.id) ?? {}) : {};
@@ -656,7 +681,6 @@ async function handleForkWorkspace(
     0,
   );
   const quotaCheck = checkStorageQuotaForWrite({
-    db: deps.db,
     repos: deps.repos,
     userId,
     tier,
@@ -682,11 +706,17 @@ async function handleForkWorkspace(
       deps.repos.snapshots.save(created.workspace.id, userId, filesToClone, {
         maxSnapshots: MAX_SNAPSHOTS_PER_WORKSPACE_BY_TIER[tier],
       }) ?? null;
+    const lastAnswer = messagesToCopy.findLast((msg) => msg.role === "assistant");
+    const holdsCopiedVersion = (msg: ChatMessage): boolean =>
+      msg === lastAnswer || (sourceSnap !== undefined && msg.content.snapshotId === sourceSnap.id);
     const copiedMessages = messagesToCopy.map((msg) =>
       deps.repos.chatMessages.append({
         workspaceId: created.workspace.id,
         role: msg.role,
-        content: msg.content,
+        content:
+          latestSnapshot && holdsCopiedVersion(msg)
+            ? { ...msg.content, snapshotId: latestSnapshot.id }
+            : msg.content,
         modelId: msg.modelId,
         lane: msg.lane,
         inputTokens: msg.inputTokens,
@@ -772,17 +802,20 @@ async function handleSyncWorkspaceMessages(
         ...(op.cwd ? { cwd: op.cwd } : {}),
       }))
     : [];
+  const answeredVersionId =
+    snapshotId ??
+    (cleanFileOps.length === 0 ? deps.repos.snapshots.getLatest(workspace.id)?.id : undefined);
   const assistantContentObj = {
     text: assistantContent,
     ...(cleanFileOps.length > 0 ? { fileOps: cleanFileOps } : {}),
     ...(cleanShellOps.length > 0 ? { shellOps: cleanShellOps } : {}),
     ...(chatIntent ? { chatIntent } : {}),
-    ...(snapshotId ? { snapshotId } : {}),
+    ...(answeredVersionId ? { snapshotId: answeredVersionId } : {}),
   };
   const incomingBytes =
     Buffer.byteLength(JSON.stringify({ text: userContent }), "utf8") +
     Buffer.byteLength(JSON.stringify(assistantContentObj), "utf8");
-  const tier = deps.resolveUserTier ? deps.resolveUserTier(userId) : readUserTier(deps.db, userId);
+  const tier = resolveTier(deps, userId);
   if (incomingBytes > MAX_SNAPSHOT_BYTES_BY_TIER[tier]) {
     return jsonResponse(
       { code: "PAYLOAD_TOO_LARGE", error: "Synced turn exceeds plan message payload limit." },
@@ -790,7 +823,6 @@ async function handleSyncWorkspaceMessages(
     );
   }
   const quotaCheck = checkStorageQuotaForWrite({
-    db: deps.db,
     repos: deps.repos,
     userId,
     tier,
@@ -846,7 +878,7 @@ function handleSnapshotDetail(
   const orderedAsc = repos.snapshots.listByWorkspaceId(workspaceId);
   const located = findSnapshotWithPosition(orderedAsc, snapshotId);
   if (!located) {
-    return jsonResponse({ error: "Snapshot not found" }, 404);
+    return jsonResponse({ error: "This version is no longer kept." }, 404);
   }
   const files = repos.snapshots.getFilesBySnapshotId(located.snapshot.id) ?? {};
   const previousFiles = located.previous
@@ -868,15 +900,14 @@ function handleSnapshotRestore(
   tier: SubscriptionTier,
   deps: WorkspaceRouteDeps,
 ): Response {
-  const { db, repos, storageGuard } = deps;
+  const { repos, storageGuard } = deps;
   const target = repos.snapshots.findByIdForWorkspace(workspaceId, snapshotId);
   if (!target) {
-    return jsonResponse({ error: "Snapshot not found" }, 404);
+    return describeMissingVersion(tier);
   }
   const targetFiles = repos.snapshots.getFilesBySnapshotId(target.id) ?? {};
   const incomingBytes = estimateFilesSnapshotBytes(targetFiles);
   const quotaCheck = checkStorageQuotaForWrite({
-    db,
     repos,
     userId,
     tier,
@@ -933,12 +964,12 @@ async function handleSnapshotRoutes(
     }
     const paidGateError = await requirePaidEntitlementForWorkspaceWrite(session, deps, {
       workspaceId,
+      allowFreeAuthenticated: true,
     });
     if (paidGateError) {
       return paidGateError;
     }
-    const tier = deps.resolveUserTier ? deps.resolveUserTier(userId) : readUserTier(deps.db, userId);
-    return handleSnapshotRestore(workspaceId, snapshotId, userId, tier, deps);
+    return handleSnapshotRestore(workspaceId, snapshotId, userId, resolveTier(deps, userId), deps);
   }
 
   const latestMatch = SNAPSHOT_LATEST_PATTERN.exec(pathname);
@@ -1007,19 +1038,12 @@ async function handleSnapshotRoutes(
         freeMode: parsed.data.freeMode,
         freeStarter: parsed.data.freeStarter,
         workspaceId,
+        allowFreeAuthenticated: true,
       });
       if (paidGateError) {
         return paidGateError;
       }
-      const tier = deps.resolveUserTier ? deps.resolveUserTier(userId) : readUserTier(deps.db, userId);
-      return handleSaveSnapshot(
-        parsed.data.files,
-        workspaceId,
-        userId,
-        tier,
-        deps,
-        parsed.data.label,
-      );
+      return handleSaveSnapshot(parsed.data, workspaceId, userId, resolveTier(deps, userId), deps);
     }
     return jsonResponse({ error: "Method not allowed" }, 405);
   }
@@ -1050,7 +1074,7 @@ async function handleDuplicateWorkspace(
   if (!parsed.success) {
     return jsonResponse({ error: "Invalid workspace duplicate payload" }, 400);
   }
-  const tier = deps.resolveUserTier ? deps.resolveUserTier(userId) : readUserTier(deps.db, userId);
+  const tier = resolveTier(deps, userId);
   const maxWorkspaces = TIER_DEFINITIONS[tier].maxWorkspaces;
   const nextTitle = buildDuplicateTitle(source.title, parsed.data.title);
   const latestSourceSnap = deps.repos.snapshots.getLatest(source.id);
@@ -1070,7 +1094,6 @@ async function handleDuplicateWorkspace(
     );
   }
   const quotaCheck = checkStorageQuotaForWrite({
-    db: deps.db,
     repos: deps.repos,
     userId,
     tier,
@@ -1152,14 +1175,13 @@ export function createWorkspaceRoutes(deps: WorkspaceRouteDeps) {
             403,
           );
         }
-        const tier = deps.resolveUserTier ? deps.resolveUserTier(userId) : readUserTier(deps.db, userId);
+        const tier = resolveTier(deps, userId);
         const maxWorkspaces = TIER_DEFINITIONS[tier].maxWorkspaces;
         const title = parsed.data.title ?? deriveWorkspaceTitle(parsed.data.seedPrompt);
         const starterFiles = buildInitialStarterFiles(title);
         const starterBytes =
           estimateFilesSnapshotBytes(starterFiles) + (parsed.data.seedPrompt?.length ?? 0);
         const quotaCheck = checkStorageQuotaForWrite({
-          db: deps.db,
           repos: deps.repos,
           userId,
           tier,

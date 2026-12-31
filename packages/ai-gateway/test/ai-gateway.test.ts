@@ -1,11 +1,17 @@
-import type { AgentStreamEvent, EphemeralContextSignals } from "@repo/contracts";
+import {
+  EXISTING_APP_BUILD_NOTE,
+  EXISTING_APP_DISCUSS_NOTE,
+  MAX_PROJECT_FILES_CHARS,
+  RUNNING_APP_NOTE,
+  type AgentStreamEvent,
+  type EphemeralContextSignals,
+} from "@repo/contracts";
 import { describe, expect, test } from "vitest";
 import {
   DEFAULT_CLOUD_LANE_MODELS,
   ELIZA_OS_ROADMAP_DESCRIPTOR,
   ElizaOSNotEnabledError,
   ElizaOSRuntimeAdapterStub,
-  MAX_CONTEXT_FILES_TOTAL_CHARS,
   MockDemoRuntimeAdapter,
   PlatformGatewayAdapter,
   boundAgentMessageHistory,
@@ -155,6 +161,31 @@ describe("@repo/ai-gateway", () => {
       .map((e) => e.delta)
       .join("");
     expect(text).toBe("Intro Building now.All set.");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  test("an answer that is cut off never passes a half file or a half command on as complete", () => {
+    const readTail = (raw: string) => {
+      const parser = createStructuredActionParser();
+      return [...parser.push(raw), ...parser.flush()];
+    };
+    expect(
+      readTail(
+        '<bolt_file op="write" path="src/App.tsx">whole</bolt_file><bolt_file op="write" path="src/styles.css">.fact { background: ',
+      ),
+    ).toEqual([
+      { type: "file_op", op: "write", path: "src/App.tsx", content: "whole" },
+      { type: "unfinished_file", path: "src/styles.css", content: ".fact { background: " },
+    ]);
+    expect(readTail('Done.<bolt_shell cwd=".">npm install rea')).toEqual([{ type: "text_delta", delta: "Done." }]);
+    expect(readTail('Done.<bolt_file op="write" path="src/st')).toEqual([{ type: "text_delta", delta: "Done." }]);
+    expect(readTail('<bolt_file op="delete" path="src/old.ts">')).toEqual([
+      { type: "file_op", op: "delete", path: "src/old.ts" },
+    ]);
+    expect(readTail("A plain answer with 2 < 3 and <")).toEqual([
+      { type: "text_delta", delta: "A plain answer with 2 < 3 and " },
+      { type: "text_delta", delta: "<" },
+    ]);
   });
 
   test("PlatformGatewayAdapter streams OpenRouter SSE and extracts exact USD usage.cost", async () => {
@@ -684,6 +715,7 @@ describe("VibeCloud Managed Backend prompting", () => {
 });
 
 describe("Discuss mode, lockedFiles, and @file context", () => {
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   test("buildDiscussSystemPrompt forbids code mutations and buildChatSystemPrompt embeds lockedFiles and bounded @file context", () => {
     const discussInput = {
       userId: "u-disc",
@@ -711,22 +743,28 @@ describe("Discuss mode, lockedFiles, and @file context", () => {
     expect(discussPrompt).toContain("--- PINNED FILE: src/App.tsx ---");
     expect(discussPrompt).toContain("--- PINNED FILE: src/store.ts ---");
     expect(discussPrompt.indexOf("--- PINNED FILE: src/App.tsx ---")).toBeLessThan(
-      discussPrompt.indexOf("--- PINNED FILE: src/extra.ts ---"),
+      discussPrompt.indexOf("--- FILE: src/extra.ts ---"),
     );
+    expect(discussPrompt).toContain(EXISTING_APP_DISCUSS_NOTE);
+    expect(discussPrompt).not.toContain(EXISTING_APP_BUILD_NOTE);
 
     const buildPromptWithHugeContext = buildChatSystemPrompt({
       ...discussInput,
       chatIntent: "build",
       contextFiles: ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"],
       contextFileContents: {
-        "src/a.ts": "a".repeat(12_000),
-        "src/b.ts": "b".repeat(12_000),
-        "src/c.ts": "c".repeat(12_000),
+        "src/a.ts": "a".repeat(40_000),
+        "src/b.ts": "b".repeat(40_000),
+        "src/c.ts": "c".repeat(40_000),
         "src/d.ts": "d".repeat(12_000),
       },
     });
+    expect(buildPromptWithHugeContext).toContain("a".repeat(40_000));
+    expect(buildPromptWithHugeContext).toContain("d".repeat(12_000));
+    expect(buildPromptWithHugeContext).not.toContain("--- PINNED FILE: src/c.ts ---");
+    expect(buildPromptWithHugeContext).toContain("you see only their names): src/c.ts.");
     expect(buildPromptWithHugeContext).toContain("DO NOT modify, patch, overwrite, or delete");
-    expect(buildPromptWithHugeContext.length).toBeLessThan(MAX_CONTEXT_FILES_TOTAL_CHARS + 5_000);
+    expect(buildPromptWithHugeContext.length).toBeLessThan(MAX_PROJECT_FILES_CHARS + 5_000);
 
     const baseSystemPrompt = buildChatSystemPrompt({
       userId: "u-disc",
@@ -736,6 +774,13 @@ describe("Discuss mode, lockedFiles, and @file context", () => {
       messages: discussInput.messages,
     });
     const bounded = boundAgentMessageHistory(discussInput.messages);
+    expect(baseSystemPrompt).toContain("MUST include complete, valid, runnable package.json");
+    expect(baseSystemPrompt).not.toContain(EXISTING_APP_BUILD_NOTE);
+    expect(buildPromptWithHugeContext).toContain(EXISTING_APP_BUILD_NOTE);
+    expect(buildPromptWithHugeContext).not.toContain("MUST include complete, valid, runnable package.json");
+    for (const prompt of [baseSystemPrompt, buildPromptWithHugeContext, discussPrompt]) {
+      expect(prompt).toContain(RUNNING_APP_NOTE);
+    }
     const baseQuote = quoteExactWirePayload({
       lane: "frontier_code",
       systemPrompt: baseSystemPrompt,

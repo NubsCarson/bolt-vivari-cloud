@@ -3,6 +3,7 @@ export {
   checkFetchMetadata,
   FETCH_METADATA_EXEMPT_PATHS,
   jsonResponse,
+  signedOutResponse,
   type SecurityHeaderOptions,
 } from "./security.ts";
 export {

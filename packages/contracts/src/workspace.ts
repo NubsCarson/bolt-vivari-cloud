@@ -64,6 +64,8 @@ export interface ChatMessageContent {
   readonly repairAttempt?: number;
   readonly chatIntent?: ChatIntent;
   readonly snapshotId?: string;
+  readonly finishReason?: "length";
+  readonly unfinishedFile?: string;
 }
 
 export interface ChatMessage {
@@ -80,12 +82,19 @@ export interface ChatMessage {
   readonly createdAt: number;
 }
 
+export function isUnansweredPrompt(
+  messages: readonly Pick<ChatMessage, "role" | "content">[],
+  prompt: string,
+): boolean {
+  const last = messages.at(-1);
+  return last?.role === "user" && last.content.text === prompt;
+}
+
 export function isUnansweredFirstPrompt(
   messages: readonly Pick<ChatMessage, "role" | "content">[],
   prompt: string,
 ): boolean {
-  const [first, ...later] = messages;
-  return later.length === 0 && first?.role === "user" && first.content.text === prompt;
+  return messages.length === 1 && isUnansweredPrompt(messages, prompt);
 }
 
 export interface SnapshotManifestEntry {
@@ -100,6 +109,8 @@ export interface WorkspaceSnapshot {
   readonly archiveBlobKey: string;
   readonly fileCount: number;
   readonly label?: string | null;
+  readonly version?: number | null;
+  readonly handEdit?: boolean;
   readonly createdAt: number;
 }
 
@@ -107,6 +118,9 @@ export type FreeWorkspaceMode = "starter" | "puter";
 
 export interface WorkspaceSnapshotPayload {
   readonly files: Readonly<Record<string, string>>;
+  readonly onlyChanges?: boolean;
+  readonly deletedPaths?: readonly string[];
+  readonly handEdit?: boolean;
   readonly label?: string;
   readonly freeMode?: FreeWorkspaceMode;
   readonly freeStarter?: boolean;

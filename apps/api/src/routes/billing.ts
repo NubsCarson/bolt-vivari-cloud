@@ -10,6 +10,7 @@ import { z } from "zod";
 import {
   jsonResponse,
   resolveSession,
+  signedOutResponse,
   type AuthenticatedSession,
 } from "../middleware/index.ts";
 
@@ -399,7 +400,7 @@ export function createBillingRoutes(deps: BillingRouteDeps): BillingRoutesHandle
 
       const activeSession = resolveActiveSession(request, deps, session);
       if (!activeSession) {
-        return jsonResponse({ error: "Authentication required", code: "UNAUTHORIZED" }, 401);
+        return signedOutResponse();
       }
 
       if (url.pathname === "/api/billing/summary") {

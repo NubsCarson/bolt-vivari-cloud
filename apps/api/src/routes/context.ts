@@ -15,6 +15,7 @@ import { computeHangUpTokens, isBillingError } from "@repo/billing";
 import {
   GOOGLE_CONTEXT_SCOPES,
   LANE_RESERVATION_FLOOR_CREDITS,
+  PAID_PLAN_REQUIRED_ERROR,
   hasPaidAi,
   type AgentRuntimeAdapter,
   type BuildSuggestion,
@@ -41,6 +42,7 @@ import {
   syncPersonalContext,
 } from "@repo/context-engine";
 import { z } from "zod";
+import { signedOutResponse } from "../middleware/index.ts";
 import { publicAiErrorMessage } from "./chat.ts";
 
 export interface ContextRouteSession {
@@ -172,7 +174,6 @@ const patchBodySchema = z.object({
 });
 
 const PROFILE_TTL_MS = 30 * 86_400_000;
-const PAID_PLAN_REQUIRED_ERROR = "Active paid Pro or Scale plan with settled usage balance required.";
 const MIN_CONTEXT_SYNC_MICRO_USD = 10_000;
 const CONTEXT_EXTRACT_MAX_OUTPUT_TOKENS = 2048;
 const CONTEXT_EXTRACT_SYSTEM_PROMPT =
@@ -654,7 +655,7 @@ export function createContextRoutes(deps: ContextRouteDeps): ContextRoutesHandle
 
     const session = await resolveAuth(request, providedSession);
     if (!session) {
-      return jsonResponse({ code: "UNAUTHORIZED", error: "Authentication required." }, 401);
+      return signedOutResponse();
     }
 
     if (pathname === "/api/context/profile") {
