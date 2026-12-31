@@ -50,6 +50,7 @@ import {
   isSecureRequest,
   jsonResponse,
   resolveSession,
+  signedOutResponse,
   type AuthenticatedSession,
 } from "./middleware/index.ts";
 import { createBillingRoutes } from "./routes/billing.ts";
@@ -216,7 +217,7 @@ function buildPayloadTooLargeResponse(maxBytes: number): Response {
   return jsonResponse(
     {
       code: "PAYLOAD_TOO_LARGE",
-      error: `Request body exceeds maximum allowed size (${String(maxBytes)} bytes).`,
+      error: `This is too large to send. The limit is ${String(Math.round(maxBytes / 1024))} KB.`,
       maxBytes,
     },
     413,
@@ -748,33 +749,12 @@ function buildApiChatRoutes(params: {
       const files = repos.snapshots.getFilesBySnapshotId(latest.id) ?? {};
       return Object.keys(files).sort();
     },
-    getWorkspaceFileContents: (workspaceId, requestedPaths) => {
+    getWorkspaceFileContents: (workspaceId) => {
       const latest = repos.snapshots.getLatest(workspaceId);
-      if (!latest) {
-        return {};
-      }
-      const files = repos.snapshots.getFilesBySnapshotId(latest.id) ?? {};
-      const out: Record<string, string> = {};
-      for (const rawPath of requestedPaths.slice(0, 20)) {
-        const normalized = rawPath
-          .trim()
-          .replace(/\\/g, "/")
-          .replace(/^\/+/, "")
-          .replace(/^(?:\.\/)+/, "")
-          .replace(/\/+/g, "/");
-        if (!normalized) {
-          continue;
-        }
-        const direct = files[normalized];
-        if (typeof direct === "string") {
-          out[normalized] = direct;
-        }
-      }
-      return out;
+      return latest ? (repos.snapshots.getFilesBySnapshotId(latest.id) ?? {}) : {};
     },
     checkStorageQuota: (userId, tier, incomingBytes) =>
       checkStorageQuotaForWrite({
-        db,
         repos,
         userId,
         tier,
@@ -795,7 +775,6 @@ function buildApiChatRoutes(params: {
         return null;
       }
       const quotaCheck = checkStorageQuotaForWrite({
-        db,
         repos,
         userId,
         tier,
@@ -1117,10 +1096,7 @@ function createApiRequestHandler(params: {
     if (url.pathname.startsWith("/api/")) {
       const session = resolveSession(boundedRequest, params.repos);
       if (!session) {
-        return finalizeResponse(
-          boundedRequest,
-          jsonResponse({ error: "Authentication required" }, 401),
-        );
+        return finalizeResponse(boundedRequest, signedOutResponse());
       }
       if (!params.allowDemoMode && session.user.isDemo) {
         params.repos.sessions.revokeById(session.sessionId);
