@@ -96,6 +96,7 @@ describe("What the AI gets to see of a project", () => {
     expect(readTextFile("ru.html", Buffer.from('<meta charset="windows-1251"><p>\xcf\xf0\xe8\xe2\xe5\xf2', "latin1"))).toBe(
       '<meta charset="utf-8"><p>Привет',
     );
+    expect(read("long.html", `${"<meta ".repeat(40_000)}é`)).toHaveLength(6 * 40_000 + 1 + '<meta charset="utf-8">'.length);
     expect(read("page.ts", 'const page = \'<meta charset="latin1">é\';')).toBe('const page = \'<meta charset="latin1">é\';');
   });
 

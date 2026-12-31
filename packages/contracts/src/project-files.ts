@@ -12,7 +12,8 @@ const CODE_FILE = /\.(?:[cm]?[jt]sx?|html?|vue|svelte|astro)$/i;
 const STYLE_OR_PAGE_FILE = /\.(?:html?|xhtml|svg|xml|css)$/i;
 const PAGE_FILE = /\.html?$/i;
 const NAMED_ENCODING =
-  /(<meta\b[^>]*?\bcharset\s*=\s*["']?\s*|^@charset\s+["']|^<\?xml\b[^>]*?\bencoding\s*=\s*["'])([\w.:-]+)/i;
+  /(<meta\b[^>]{0,400}?\bcharset\s*=\s*["']?\s*|^@charset\s+["']|^<\?xml\b[^>]{0,400}?\bencoding\s*=\s*["'])([\w.:-]+)/i;
+const ENCODING_NAME_BYTES = 1_024;
 const PAGE_START = /^(?:\s*<!doctype[^>]*>)?(?:\s*<html\b[^>]*>)?(?:\s*<head\b[^>]*>)?/i;
 const NOT_A_TEXT = /[^\P{Cc}\t\n\f\r]|\ufffd|[\u00c0-\u00ff]{4}/u;
 
@@ -46,7 +47,7 @@ function decodeOlder(bytes: Uint8Array, encoding = "windows-1252"): string {
 function readOlderText(path: string, bytes: Uint8Array): string | null {
   const special = new TextDecoder().decode(bytes).replace(/\p{ASCII}+/gu, "");
   if ((special.split("\ufffd").length - 1) * 2 < special.length) return null;
-  const named = STYLE_OR_PAGE_FILE.test(path) ? NAMED_ENCODING.exec(decodeOlder(bytes)) : null;
+  const named = STYLE_OR_PAGE_FILE.test(path) ? NAMED_ENCODING.exec(decodeOlder(bytes.subarray(0, ENCODING_NAME_BYTES))) : null;
   const text = decodeOlder(bytes, named?.[2]);
   if (NOT_A_TEXT.test(text)) return null;
   if (named) return text.replace(NAMED_ENCODING, "$1utf-8");
