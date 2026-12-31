@@ -42,6 +42,7 @@ import type {
 } from "../state/platform-store.ts";
 import { extractStudioError } from "../state/studio-errors.ts";
 import {
+  findUnsentPrompt,
   getFreeStarterStatus,
   isHybridFreeModeAvailable,
   isUsingFreeStarterLane,
@@ -484,7 +485,7 @@ function StudioChatRail({
           onRemoveContextFile={(path) => store.removeContextFile(path)}
           selectedElement={snapshot.selectedElement}
           onClearSelectedElement={() => store.clearSelectedElement()}
-          unsentPrompt={snapshot.unsentPrompt}
+          unsentPrompt={findUnsentPrompt(snapshot)}
           placeholder={
             workspaceOpening
               ? "Opening workspace…"

@@ -28,6 +28,7 @@ import { Button, focusField, Input, Spinner } from "@repo/ui";
 import type { PlatformSnapshot, PlatformStore } from "../state/platform-store.ts";
 import { QUICK_BUILD_STARTERS } from "../state/starters.ts";
 import {
+  findUnsentPrompt,
   getFreeStarterStatus,
   hasOpenRouterKey,
   isFreeOpenRouterAccount,
@@ -762,7 +763,7 @@ export function ChatHome({ snapshot, store }: ChatHomeProps) {
             usingFreeStarter={usingFreeStarter}
             onConnectPuter={() => store.openPuterAuthBridge()}
             placeholder="Describe an app to build, or attach a screenshot..."
-            unsentPrompt={snapshot.unsentPrompt}
+            unsentPrompt={findUnsentPrompt(snapshot)}
             onLaneChange={(lane) => store.setLane(lane)}
             onSubmit={(prompt, attachments) => void store.sendPrompt(prompt, false, attachments)}
             onEnhance={auth.authenticated ? (prompt) => store.enhancePrompt(prompt) : undefined}

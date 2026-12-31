@@ -2,14 +2,9 @@ import type { FreeWorkspaceMode, Workspace } from "@repo/contracts";
 import type { PlatformApiClient } from "../api/client.ts";
 import { listFileNames, saveLockedFiles } from "../lib/project-import.ts";
 import { buildLocalFileTree, type VivariStudioController } from "../vivari/bridge.ts";
+import { runWatched } from "./ai-work.ts";
 import { createOpenProjectActions } from "./open-project.ts";
-import {
-  applyChanges,
-  changesBetween,
-  isEmptyChange,
-  showNewestVersion,
-  type FileChanges,
-} from "./project-saves.ts";
+import { applyChanges, isEmptyChange, showNewestVersion, type FileChanges } from "./project-saves.ts";
 import { beginProjectWork, clearOpenProject, resolveDevServerCommand } from "./project-work.ts";
 import {
   isRealFreeTierAccount,
@@ -178,19 +173,14 @@ function createStudioIdeFileAndTerminalActions(kernel: StoreKernel) {
     typedCommand = trimmed;
     kernel.handEdits.started();
     try {
-      const controller = await kernel.ensureStudioController();
+      await kernel.ensureStudioController();
       kernel.setState({ urgentAlert: null, announcement: `Running: ${trimmed}` });
-      const before = controller.getSnapshot().files;
-      const result = await controller.runShell(trimmed, { cwd: ".", signal: work.signal });
+      const watched = await runWatched(kernel, projectId, trimmed, { cwd: ".", signal: work.signal });
+      const { changes, result, wasEditedMeanwhile } = watched;
       if (work.signal.aborted) return;
-      const snap = controller.getSnapshot();
-      const changes = changesBetween(before, snap.files);
       if (!isEmptyChange(changes)) recordHandEdit(projectId, changes);
-      else if (!editedBefore) kernel.handEdits.aiTookOver();
+      else if (!editedBefore && !wasEditedMeanwhile) kernel.handEdits.aiTookOver();
       kernel.setState({
-        files: snap.files,
-        envVars: snap.envVars,
-        fileTree: buildLocalFileTree(snap.files),
         announcement:
           result.exitCode === STOPPED_EXIT_CODE
             ? `Stopped: ${trimmed}`

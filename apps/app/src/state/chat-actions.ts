@@ -35,23 +35,26 @@ import {
   streamPuterRepairTurn,
   streamPuterStudioTurn,
 } from "../lib/puter-ai.ts";
-import { buildLocalFileTree, type VivariStudioController } from "../vivari/bridge.ts";
-import { clearPendingPrompt, forgetRunningPrompt, keepRunningPrompt, savePendingPrompt } from "./pending-prompt.ts";
+import type { VivariStudioController } from "../vivari/bridge.ts";
 import {
-  NO_CHANGES,
-  changesBetween,
-  changesByFileOps,
-  dropPaths,
-  mergeChanges,
-  showNewestVersion,
-  withoutEnvValues,
-  type FileChanges,
-} from "./project-saves.ts";
+  applyFinishedAnswer,
+  beginAiWork,
+  giveBackTyped,
+  runForAi,
+  saveAiWork,
+  undoAiWork,
+  writeForAi,
+  type AiWork,
+  type CommandResult,
+} from "./ai-work.ts";
+import { clearPendingPrompt, forgetRunningPrompt, keepRunningPrompt, savePendingPrompt } from "./pending-prompt.ts";
+import { showNewestVersion, withoutEnvValues } from "./project-saves.ts";
 import { beginProjectWork, clearOpenProject, startAppPreview } from "./project-work.ts";
 import { formatRecentTerminalTail } from "./studio-errors.ts";
 import {
   DEFAULT_REPAIR,
   describeStarterBlock,
+  findShownProjectId,
   getFreeStarterStatus,
   hasFreeStarterRemaining,
   hasOpenRouterKey,
@@ -67,6 +70,7 @@ import {
 
 const MAX_SEED_PROMPT_BYTES = 60_000;
 const STOPPED_BY_PERSON = "stopped by the person";
+const PAGE_FAILED = "the page could not go on";
 
 const DEV_SERVER_CMD =
   /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|preview)\b|\b(?:vite|next\s+dev|astro\s+dev|nuxt\s+dev)\b/i;
@@ -82,8 +86,6 @@ type TurnExecutionRoute =
 
 const INSTALL_CMD = /\b(?:npm|pnpm|yarn|bun)\s+(?:install|i|ci|add)\b/i;
 const OFFLINE_INSTALL = /Failed to fetch|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET/i;
-
-type InstallResult = Awaited<ReturnType<VivariStudioController["runShell"]>>;
 
 function isDevServerCommand(command: string): boolean {
   return DEV_SERVER_CMD.test(command.trim());
@@ -243,8 +245,12 @@ async function refreshStarterQuotaSilently(api: PlatformApiClient, kernel: Store
   }
 }
 
-function toUnsentPrompt(text: string, attachments: readonly ImageAttachment[] | undefined): UnsentPrompt {
-  return attachments ? { text, attachments } : { text };
+function toUnsentPrompt(
+  text: string,
+  attachments: readonly ImageAttachment[] | undefined,
+  projectId: string | undefined,
+): UnsentPrompt {
+  return { text, ...(attachments ? { attachments } : {}), ...(projectId ? { projectId } : {}) };
 }
 
 function handleTurnError(
@@ -253,8 +259,9 @@ function handleTurnError(
   prompt: string,
   forceStudio: boolean,
   attachments: readonly ImageAttachment[] | undefined,
+  projectId = findShownProjectId(kernel.getState()),
 ): void {
-  const unsentPrompt = toUnsentPrompt(prompt, attachments);
+  const unsentPrompt = toUnsentPrompt(prompt, attachments, projectId);
   const { activeWorkspace, route, viewState } = kernel.getState();
   const readyView = route.kind === "studio" ? "STUDIO_READY" : viewState;
   if (err instanceof Error && err.message.includes(SIGNED_OUT_ERROR)) {
@@ -354,37 +361,17 @@ interface RunningTurn {
   readonly chatIntent: ChatIntent;
   readonly lockedFiles: readonly string[];
   readonly signal: AbortSignal;
-  readonly filesBefore: Readonly<Record<string, string>>;
+  readonly work: AiWork;
   text: string;
   readonly fileOps: ChatFileAction[];
   readonly shellOps: ChatShellAction[];
-  written: FileChanges;
-  changedByCommands: FileChanges;
+  hasError: boolean;
   model: string | null;
   creditsCharged: number;
-  install: InstallResult | null;
+  install: CommandResult | null;
   versionId: string | null;
   messageId: string | null;
   end: Extract<WorkspaceSseEvent, { readonly type: "done" }> | null;
-}
-
-async function undoFiles(
-  kernel: StoreKernel,
-  filesBefore: Readonly<Record<string, string>>,
-  written: FileChanges,
-): Promise<void> {
-  const controller = kernel.getStudioController();
-  const { files } = kernel.getState();
-  const undo = [...Object.keys(written.files), ...written.deletedPaths]
-    .filter((path) => files[path] === written.files[path])
-    .map((path): ChatFileAction => {
-      const content = filesBefore[path];
-      return content === undefined ? { op: "delete", path } : { op: "write", path, content };
-    });
-  if (undo.length === 0) return;
-  kernel.handEdits.started();
-  await controller?.applyFileOps(undo);
-  void kernel.handEdits.saved();
 }
 
 function showDraft(kernel: StoreKernel, turn: RunningTurn): void {
@@ -395,37 +382,24 @@ function showDraft(kernel: StoreKernel, turn: RunningTurn): void {
 }
 
 async function applyTurnFile(kernel: StoreKernel, turn: RunningTurn, op: ChatFileAction): Promise<void> {
-  const controller = await kernel.ensureStudioController();
-  if (turn.signal.aborted) return;
-  await controller.applyFileOps([op]);
+  const { typed } = turn.work;
+  if (!(await writeForAi(kernel, turn.work, op))) return;
   turn.fileOps.push(op);
-  kernel.saves.forget(turn.workspaceId, [op.path]);
-  turn.written = mergeChanges(turn.written, changesByFileOps([op]));
-  turn.changedByCommands = dropPaths(turn.changedByCommands, [op.path]);
-  const { files } = await controller.exportSnapshot();
   if (turn.signal.aborted) return;
-  kernel.setState({
-    files,
-    fileTree: buildLocalFileTree(files),
-    selectedFilePath: op.op === "delete" ? kernel.getState().selectedFilePath : op.path,
-  });
+  const { selectedFilePath } = kernel.getState();
+  const isTyping = selectedFilePath !== null && typed.has(selectedFilePath);
+  if (op.op !== "delete" && !isTyping) kernel.setState({ selectedFilePath: op.path });
   showDraft(kernel, turn);
 }
 
 async function runTurnCommand(kernel: StoreKernel, turn: RunningTurn, shell: ChatShellAction): Promise<void> {
   turn.shellOps.push(shell);
-  const controller = await kernel.ensureStudioController();
-  const before = controller.getSnapshot().files;
-  const result = await controller.runShell(shell.command, {
+  const result = await runForAi(kernel, turn.work, shell.command, {
     cwd: shell.cwd,
     waitForServerReady: isDevServerCommand(shell.command),
-    signal: turn.signal,
   });
   if (turn.signal.aborted) return;
   if (INSTALL_CMD.test(shell.command)) turn.install = result;
-  const changes = changesBetween(before, controller.getSnapshot().files);
-  turn.written = mergeChanges(turn.written, changes);
-  turn.changedByCommands = mergeChanges(turn.changedByCommands, changes);
   showDraft(kernel, turn);
 }
 
@@ -485,6 +459,7 @@ async function consumeChatEvents(
           : null,
       });
     } else if (event.type === "error") {
+      turn.hasError = true;
       kernel.setState({ urgentAlert: event.message });
     } else if (event.type === "done") {
       turn.end = event;
@@ -530,19 +505,18 @@ async function runAutoRepair(
     announcement: `Auto-repair attempt ${attempt} of 3 started.`,
   });
 
-  const work = beginProjectWork(kernel);
+  const { signal } = beginProjectWork(kernel);
+  const work = beginAiWork(kernel, workspace.id, signal);
   let stopHolding: (() => void) | null = null;
-  let filesBefore = current.files;
-  let written = NO_CHANGES;
   try {
     const controller = await kernel.ensureStudioController();
     controller.setRepairAttempt(attempt);
     await kernel.saves.flush(workspace.id);
     stopHolding = kernel.saves.hold(workspace.id);
-    filesBefore = (await controller.exportSnapshot()).files;
-    const relevantFiles = withoutEnvValues(filesBefore);
+    const relevantFiles = withoutEnvValues((await controller.exportSnapshot()).files);
     let savedByService = false;
     let finished = false;
+    let hasError = false;
     let diagnosis = "";
 
     const route = resolveTurnExecutionRoute(kernel.getState(), true);
@@ -556,7 +530,7 @@ async function runAutoRepair(
             relevantFiles,
             previewUrl: kernel.getState().activePreviewUrl ?? undefined,
             preset: route.preset,
-            signal: work.signal,
+            signal,
             sdk: puterSdk,
           })
         : api.streamRepair(workspace.id, {
@@ -566,24 +540,24 @@ async function runAutoRepair(
             previewUrl: kernel.getState().activePreviewUrl ?? undefined,
             preferByokProvider: kernel.getState().byok.preferredProvider ?? undefined,
             ...(onFreeStarter ? { freeStarter: true } : {}),
-          }, work.signal);
+          }, signal);
 
-    for await (const event of untilStopped(eventStream, work.signal)) {
+    for await (const event of untilStopped(eventStream, signal)) {
       if (event.type === "repair_plan") {
         diagnosis = event.diagnosis;
         kernel.setState({
           autoRepair: { ...kernel.getState().autoRepair, diagnosis: event.diagnosis },
         });
       } else if (event.type === "file_op") {
-        const op: ChatFileAction = { op: event.op, path: event.path, content: event.content };
-        await controller.applyFileOps([op]);
-        kernel.saves.forget(workspace.id, [op.path]);
-        written = mergeChanges(written, changesByFileOps([op]));
+        await writeForAi(kernel, work, { op: event.op, path: event.path, content: event.content });
       } else if (event.type === "snapshot_saved") {
         savedByService = true;
         showNewestVersion(kernel, event.snapshot);
       } else if (event.type === "done") {
-        finished = event.finishReason !== "aborted";
+        finished = event.finishReason !== "aborted" && !hasError;
+      } else if (event.type === "error") {
+        hasError = true;
+        kernel.setState({ urgentAlert: event.message });
       } else if (event.type === "credits_updated") {
         const snap = kernel.getState();
         kernel.setState({
@@ -593,20 +567,17 @@ async function runAutoRepair(
       }
     }
 
-    if (work.signal.aborted) return;
+    if (signal.aborted) return;
     if (onFreeStarter) void refreshStarterQuotaSilently(api, kernel);
-    if (!finished) await undoFiles(kernel, filesBefore, written);
-    else if (!savedByService) await kernel.saves.saveVersion(workspace.id, written);
+    if (!finished) await undoAiWork(kernel, work);
+    else await saveAiWork(kernel, work, savedByService);
     stopHolding();
-    const nextSnapshot = await controller.exportSnapshot();
-    await startAppPreview(controller, nextSnapshot.files, { signal: work.signal });
+    await startAppPreview(controller, kernel.getState().files, { signal });
     const check = await controller.checkPreview();
-    if (work.signal.aborted) return;
+    if (signal.aborted) return;
     if (check.passed) {
       controller.setRepairAttempt(0);
       kernel.setState({
-        files: nextSnapshot.files,
-        fileTree: buildLocalFileTree(nextSnapshot.files),
         viewState: "STUDIO_READY",
         autoRepair: {
           active: false,
@@ -619,8 +590,6 @@ async function runAutoRepair(
       });
     } else {
       kernel.setState({
-        files: nextSnapshot.files,
-        fileTree: buildLocalFileTree(nextSnapshot.files),
         viewState: "STUDIO_ERROR_MANUAL",
         autoRepair: {
           active: false,
@@ -632,8 +601,8 @@ async function runAutoRepair(
       });
     }
   } catch (err) {
-    if (work.signal.aborted) return;
-    await undoFiles(kernel, filesBefore, written);
+    if (signal.aborted) return;
+    await undoAiWork(kernel, work);
     kernel.setState({
       viewState: "STUDIO_ERROR_MANUAL",
       autoRepair: {
@@ -645,6 +614,8 @@ async function runAutoRepair(
       },
     });
   } finally {
+    if (signal.aborted) giveBackTyped(kernel, work);
+    work.stopWatching();
     stopHolding?.();
   }
 }
@@ -653,7 +624,7 @@ async function startAndCheckApp(
   api: PlatformApiClient,
   kernel: StoreKernel,
   controller: VivariStudioController,
-  install: InstallResult | null,
+  install: CommandResult | null,
   signal: AbortSignal,
   puterSdk: PuterSdkClient | undefined,
 ): Promise<void> {
@@ -684,12 +655,13 @@ function cannotSendYet(
   attachments: readonly ImageAttachment[] | undefined,
   navigate: (path: string) => void,
 ): boolean {
+  const unsentPrompt = toUnsentPrompt(prompt, attachments, findShownProjectId(kernel.getState()));
   if (route.kind === "legacy_openrouter_modal") {
     savePendingPrompt(prompt, forceStudio);
     kernel.setState({
       openModal: "billing",
       billingTab: "models",
-      unsentPrompt: toUnsentPrompt(prompt, attachments),
+      unsentPrompt,
     });
     return true;
   }
@@ -698,7 +670,7 @@ function cannotSendYet(
     savePendingPrompt(prompt, forceStudio);
     kernel.setState({
       starterNotice: route.reason,
-      unsentPrompt: toUnsentPrompt(prompt, attachments),
+      unsentPrompt,
       urgentAlert: describeStarterBlock(route.reason),
     });
     return true;
@@ -716,7 +688,7 @@ function cannotSendYet(
 
   if (route.kind === "server_starter" && attachments && attachments.length > 0) {
     kernel.setState({
-      unsentPrompt: toUnsentPrompt(prompt, attachments),
+      unsentPrompt,
       urgentAlert:
         "Image uploads require Pro ($20/mo) or your own API key. Remove the image to use a daily free build.",
     });
@@ -790,9 +762,9 @@ function describeCutOff(turn: RunningTurn): Pick<ChatMessageContent, "finishReas
 }
 
 function takeAnswer(turn: RunningTurn): ChatMessage | null {
-  const { creditsCharged, fileOps, lane, model, shellOps, text } = turn;
+  const { creditsCharged, end, fileOps, hasError, lane, model, shellOps, text } = turn;
   const isAnswer = text.trim().length > 0 || fileOps.length > 0 || shellOps.length > 0;
-  if (!isAnswer || !turn.end || turn.end.finishReason === "aborted") return null;
+  if (!isAnswer || hasError || !end || end.finishReason === "aborted") return null;
   return {
     id: turn.messageId ?? `local-assistant-${Date.now()}`,
     workspaceId: turn.workspaceId,
@@ -824,8 +796,8 @@ async function saveAnswer(
   freeMode: FreeWorkspaceMode | undefined,
 ): Promise<void> {
   const { chatIntent, fileOps, shellOps, workspaceId } = turn;
-  if (turn.versionId) kernel.saves.record(workspaceId, turn.changedByCommands);
-  else turn.versionId = await kernel.saves.saveVersion(workspaceId, turn.written, freeMode);
+  const versionId = await saveAiWork(kernel, turn.work, turn.versionId !== null, freeMode);
+  turn.versionId ??= versionId;
   if (route.kind !== "puter" || !api.syncWorkspaceMessages) return;
   try {
     const saved = await api.syncWorkspaceMessages(workspaceId, {
@@ -865,18 +837,35 @@ async function settleStoppedTurn(
   turn: RunningTurn,
   { attachments, prompt, route }: TurnRequest,
 ): Promise<void> {
-  await undoFiles(kernel, turn.filesBefore, turn.written);
+  await undoAiWork(kernel, turn.work);
   const detail = route.kind === "puter" ? null : await api.getWorkspace(turn.workspaceId).catch(() => null);
   const { activeWorkspace, busyChat } = kernel.getState();
   if (activeWorkspace?.id !== turn.workspaceId || busyChat) return;
   const answer = detail?.messages.at(-1);
   if (!detail || answer?.role !== "assistant" || detail.messages.at(-2)?.content.text !== prompt) {
-    kernel.setState({ unsentPrompt: toUnsentPrompt(prompt, attachments) });
+    kernel.setState({ unsentPrompt: toUnsentPrompt(prompt, attachments, turn.workspaceId) });
     return;
   }
-  await kernel.getStudioController()?.applyFileOps(answer.content.fileOps ?? []);
-  kernel.saves.record(turn.workspaceId, turn.changedByCommands);
-  kernel.setState({ messages: detail.messages, announcement: "The answer was finished before you stopped it." });
+  await applyFinishedAnswer(kernel, turn.work, answer.content.fileOps ?? [], turn.fileOps.length);
+  kernel.setState({
+    messages: detail.messages,
+    unsentPrompt: null,
+    announcement: "The answer was already finished.",
+  });
+}
+
+async function endTurn(
+  api: PlatformApiClient,
+  kernel: StoreKernel,
+  turn: RunningTurn,
+  request: TurnRequest,
+): Promise<void> {
+  const { signal, work, workspaceId } = turn;
+  const isStopped = signal.reason === STOPPED_BY_PERSON || signal.reason === PAGE_FAILED;
+  if (signal.aborted && !isStopped) giveBackTyped(kernel, work);
+  else forgetRunningPrompt(workspaceId);
+  if (isStopped) await settleStoppedTurn(api, kernel, turn, request);
+  work.stopWatching();
 }
 
 async function runPromptTurn(
@@ -902,25 +891,33 @@ async function runPromptTurn(
   }
   if (prompt.length > MAX_PROMPT_CHARS) {
     kernel.setState({
-      unsentPrompt: toUnsentPrompt(prompt, safeAttachments),
+      unsentPrompt: toUnsentPrompt(prompt, safeAttachments, findShownProjectId(kernel.getState())),
       urgentAlert: describeTooLongText(prompt.length, MAX_PROMPT_CHARS),
     });
     return;
   }
 
+  let abort: AbortController | null = null;
   let turn: RunningTurn | null = null;
   let request: TurnRequest | null = null;
   let stopHolding: (() => void) | null = null;
+  let isAsked = false;
+  let isAnswered = false;
   try {
     if (!kernel.getState().auth.authenticated) {
       if (kernel.getState().health?.allowDemoMode === false) {
         savePendingPrompt(prompt, forceStudio);
         await kernel.startGoogleAuth("signin");
-        return;
+      } else {
+        await kernel.startDemoMode();
       }
-      await kernel.startDemoMode();
     }
-    if (!kernel.getState().auth.authenticated) return;
+    if (!kernel.getState().auth.authenticated) {
+      kernel.setState({
+        unsentPrompt: toUnsentPrompt(prompt, safeAttachments, findShownProjectId(kernel.getState())),
+      });
+      return;
+    }
 
     const route = resolveTurnExecutionRoute(kernel.getState(), forceStudio);
 
@@ -935,7 +932,7 @@ async function runPromptTurn(
 
     const workspace = await ensureWorkspaceForPrompt(api, kernel, prompt, forceStudio, freeMode);
     clearPendingPrompt();
-    const { chatIntent, files, lockedFiles, messages, route: page, viewState } = kernel.getState();
+    const { chatIntent, lockedFiles, messages, route: page, viewState } = kernel.getState();
     const isStudio = page.kind === "studio";
     const priorMessages = isUnansweredPrompt(messages, prompt) ? messages.slice(0, -1) : messages;
     const userMessage: ChatMessage = {
@@ -955,7 +952,8 @@ async function runPromptTurn(
       createdAt: Date.now(),
     };
 
-    const abort = beginProjectWork(kernel);
+    abort = beginProjectWork(kernel);
+    const { signal } = abort;
     setAbort(abort);
     const running: RunningTurn = {
       workspaceId: workspace.id,
@@ -969,13 +967,12 @@ async function runPromptTurn(
             : null,
       chatIntent: overrideChatIntent ?? (isStudio ? chatIntent : "build"),
       lockedFiles,
-      signal: abort.signal,
-      filesBefore: files,
+      signal,
+      work: beginAiWork(kernel, workspace.id, signal),
       text: "",
       fileOps: [],
       shellOps: [],
-      written: NO_CHANGES,
-      changedByCommands: NO_CHANGES,
+      hasError: false,
       model: null,
       creditsCharged: 0,
       install: null,
@@ -1005,20 +1002,22 @@ async function runPromptTurn(
     if (route.kind === "puter") keepRunningPrompt(workspace.id, prompt);
 
     const notSaved = await kernel.saves.flush(workspace.id);
-    if (abort.signal.aborted) return;
+    if (signal.aborted) return;
     if (notSaved && route.kind !== "puter" && running.chatIntent === "build") throw new Error(notSaved);
     stopHolding = kernel.saves.hold(workspace.id);
 
+    isAsked = true;
     await consumeChatEvents(askAi(api, kernel, running, request, puterSdk), running, kernel);
-    if (abort.signal.aborted) return;
+    if (signal.aborted) return;
 
     const answer = takeAnswer(running);
+    isAnswered = answer !== null;
     const studioNow = kernel.getState().route.kind === "studio";
     kernel.setState({
       busyChat: false,
       streamingDraft: null,
       contextFiles: [],
-      unsentPrompt: answer ? null : toUnsentPrompt(prompt, safeAttachments),
+      unsentPrompt: answer ? null : toUnsentPrompt(prompt, safeAttachments, workspace.id),
       messages: answer ? [...kernel.getState().messages, answer] : kernel.getState().messages,
       viewState: studioNow ? "STUDIO_READY" : kernel.getState().viewState,
       announcement: !answer
@@ -1031,7 +1030,7 @@ async function runPromptTurn(
       void refreshStarterQuotaSilently(api, kernel);
     }
     if (!answer) {
-      await undoFiles(kernel, running.filesBefore, running.written);
+      await undoAiWork(kernel, running.work);
       return;
     }
 
@@ -1041,17 +1040,21 @@ async function runPromptTurn(
     stopHolding();
 
     const controller = kernel.getStudioController();
-    if (running.fileOps.length > 0 && controller && !abort.signal.aborted) {
-      await startAndCheckApp(api, kernel, controller, running.install, abort.signal, puterSdk);
+    if (running.fileOps.length > 0 && controller && !signal.aborted) {
+      await startAndCheckApp(api, kernel, controller, running.install, signal, puterSdk);
     }
   } catch (err) {
     if (turn?.signal.aborted) return;
-    if (turn) await undoFiles(kernel, turn.filesBefore, turn.written);
-    handleTurnError(err, kernel, prompt, forceStudio, safeAttachments);
+    if (isAnswered) {
+      kernel.setState({ urgentAlert: err instanceof Error ? err.message : "The app could not start." });
+      return;
+    }
+    if (isAsked && !(err instanceof ApiHttpError || err instanceof UnreachableError)) abort?.abort(PAGE_FAILED);
+    if (turn) await undoAiWork(kernel, turn.work);
+    handleTurnError(err, kernel, prompt, forceStudio, safeAttachments, turn?.workspaceId);
   } finally {
     stopHolding?.();
-    if (turn && (!turn.signal.aborted || turn.signal.reason === STOPPED_BY_PERSON)) forgetRunningPrompt(turn.workspaceId);
-    if (turn?.signal.reason === STOPPED_BY_PERSON && request) await settleStoppedTurn(api, kernel, turn, request);
+    if (turn && request) await endTurn(api, kernel, turn, request);
   }
 }
 

@@ -1,8 +1,10 @@
-import type { ChatMessage } from "@repo/contracts";
+import type { ChatMessage, LatestSnapshotResponse } from "@repo/contracts";
 import { ApiHttpError, type PlatformApiClient } from "../api/client.ts";
 import { loadLockedFiles } from "../lib/project-import.ts";
 import { buildLocalFileTree, type VivariStudioController } from "../vivari/bridge.ts";
+import { toFileOps } from "./ai-work.ts";
 import { forgetRunningPrompt, readRunningPrompt } from "./pending-prompt.ts";
+import { NO_CHANGES, applyChanges, isEmptyChange, mergeChanges, type FileChanges } from "./project-saves.ts";
 import { beginProjectWork, clearOpenProject } from "./project-work.ts";
 import {
   DEFAULT_REPAIR,
@@ -12,11 +14,44 @@ import {
   type UnsentPrompt,
 } from "./types.ts";
 
-function promptToSendAgain(messages: readonly ChatMessage[]): UnsentPrompt | null {
+function promptToSendAgain(projectId: string, messages: readonly ChatMessage[]): UnsentPrompt | null {
   const last = messages.at(-1);
   if (last?.role !== "user") return null;
   const { text, attachments } = last.content;
-  return attachments ? { text, attachments } : { text };
+  return { text, projectId, ...(attachments ? { attachments } : {}) };
+}
+
+function isMadeByAi(newest: LatestSnapshotResponse | null, messages: readonly ChatMessage[]): boolean {
+  const lastAnswer = messages.findLast(({ role }) => role === "assistant");
+  const isByHand = newest?.snapshot?.handEdit === true || Boolean(newest?.snapshot?.label);
+  return lastAnswer !== undefined && lastAnswer.content.finishReason !== "length" && !isByHand;
+}
+
+function collectEdits(kernel: StoreKernel, projectId: string) {
+  let edits: FileChanges = NO_CHANGES;
+  const stop = kernel.saves.onWrite(projectId, (path, text) => {
+    edits = mergeChanges(edits, text === undefined ? { files: {}, deletedPaths: [path] } : { files: { [path]: text }, deletedPaths: [] });
+  });
+  const take = (): FileChanges => {
+    const taken = edits;
+    edits = NO_CHANGES;
+    return taken;
+  };
+  return { stop, take };
+}
+
+async function mountWithEdits(
+  controller: VivariStudioController,
+  loaded: Readonly<Record<string, string>>,
+  takeEdits: () => FileChanges,
+): Promise<Readonly<Record<string, string>>> {
+  let files = applyChanges(loaded, takeEdits());
+  if (Object.keys(files).length > 0) await controller.mountFiles(files, { replace: true, reloadPreview: true });
+  for (let late = takeEdits(); !isEmptyChange(late); late = takeEdits()) {
+    files = applyChanges(files, late);
+    await controller.applyFileOps(toFileOps(late));
+  }
+  return files;
 }
 
 // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
@@ -55,6 +90,7 @@ export function createOpenProjectActions(
       kernel.setState({ urgentAlert: null, projectNotOpened: false });
     }
     const work = new AbortController();
+    const edits = collectEdits(kernel, workspaceId);
     opening = work;
     kernel.transitionToStudio(workspaceId, "STUDIO_BOOTING");
     try {
@@ -66,23 +102,24 @@ export function createOpenProjectActions(
       const [detail, snapshot, snapshotList, backendOverviewRes] = await loadProject(workspaceId);
       const controller = await kernel.ensureStudioController();
       if (work.signal.aborted) return;
-      const files = kernel.saves.addUnsaved(workspaceId, snapshot?.files ?? kernel.getState().files);
-      if (Object.keys(files).length > 0) {
-        await controller.mountFiles(files, { replace: true, reloadPreview: true });
-      }
+      const loaded = kernel.saves.addUnsaved(workspaceId, snapshot?.files ?? kernel.getState().files);
+      const isByHand = kernel.saves.isUnsaved(workspaceId) || !isMadeByAi(snapshot, detail.messages);
+      const files = await mountWithEdits(controller, loaded, edits.take);
       if (work.signal.aborted) return;
-      const { cloud, unsentPrompt } = kernel.getState();
+      const { cloud, selectedFilePath, unsentPrompt } = kernel.getState();
+      const keepsSelection = isOpen && selectedFilePath !== null && Object.hasOwn(files, selectedFilePath);
       const stoppedPrompt = readRunningPrompt(workspaceId);
       forgetRunningPrompt(workspaceId);
       kernel.setState({
         activeWorkspace: detail.workspace,
         messages: detail.messages,
         unsentPrompt:
-          promptToSendAgain(detail.messages) ?? (stoppedPrompt ? { text: stoppedPrompt } : unsentPrompt),
+          promptToSendAgain(workspaceId, detail.messages) ??
+          (stoppedPrompt ? { text: stoppedPrompt, projectId: workspaceId } : unsentPrompt),
         files,
         envVars: controller.getEnvVars(),
         fileTree: buildLocalFileTree(files),
-        selectedFilePath: Object.keys(files)[0] ?? null,
+        selectedFilePath: keepsSelection ? selectedFilePath : (Object.keys(files)[0] ?? null),
         lockedFiles: loadLockedFiles(detail.workspace.id),
         contextFiles: [],
         cloud: {
@@ -99,6 +136,7 @@ export function createOpenProjectActions(
         snapshotHistory: { ...DEFAULT_SNAPSHOT_HISTORY, snapshots: snapshotList?.snapshots ?? [] },
         viewState: "STUDIO_READY",
       });
+      if (isByHand) kernel.handEdits.started();
       if (onWorkspaceOpened) void onWorkspaceOpened(workspaceId);
       await startPreview(controller, detail.workspace.id, files);
     } catch (err) {
@@ -112,6 +150,8 @@ export function createOpenProjectActions(
         projectNotOpened: true,
         viewState: "STUDIO_READY",
       });
+    } finally {
+      edits.stop();
     }
   };
 

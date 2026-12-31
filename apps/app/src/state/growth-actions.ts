@@ -68,7 +68,6 @@ async function ensureWorkspaceForGoal(
   const workspace = await api.createWorkspace({
     title: goalText.slice(0, 60),
     mode: "studio",
-    seedPrompt: goalText,
   });
   await clearOpenProject(kernel);
   kernel.setState({

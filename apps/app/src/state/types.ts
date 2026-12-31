@@ -87,6 +87,7 @@ export function describeStarterBlock(reason: Exclude<StarterBlockReason, null>):
 
 export interface UnsentPrompt {
   readonly text: string;
+  readonly projectId?: string;
   readonly attachments?: readonly ImageAttachment[];
 }
 
@@ -362,6 +363,19 @@ export interface PlatformSnapshot {
   readonly announcement: string;
   readonly urgentAlert: string | null;
   readonly projectNotOpened: boolean;
+}
+
+export function findShownProjectId({
+  activeWorkspace,
+  route,
+}: Pick<PlatformSnapshot, "activeWorkspace" | "route">): string | undefined {
+  if (route.kind === "studio") return route.workspaceId;
+  return activeWorkspace?.mode === "chat" ? activeWorkspace.id : undefined;
+}
+
+export function findUnsentPrompt(snapshot: PlatformSnapshot): UnsentPrompt | null {
+  const { unsentPrompt } = snapshot;
+  return unsentPrompt?.projectId === findShownProjectId(snapshot) ? unsentPrompt : null;
 }
 
 export interface StoreKernel {
