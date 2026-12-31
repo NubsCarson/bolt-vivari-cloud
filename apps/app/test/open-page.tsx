@@ -13,7 +13,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { createPlatformApiClient } from "../src/api/client.ts";
 import { PlatformApp } from "../src/PlatformApp.tsx";
 import { createPlatformStore, type PlatformStore } from "../src/state/platform-store.ts";
-import { SAVE_PAUSE_MS, SAVE_RETRY_MS } from "../src/state/project-saves.ts";
+import { SAVE_DURING_ANSWER_MS, SAVE_PAUSE_MS, SAVE_RETRY_MS } from "../src/state/project-saves.ts";
 
 type Files = Readonly<Record<string, string>>;
 type SandboxOptions = NonNullable<Parameters<typeof createVivariStudioController>[0]>;
@@ -207,7 +207,7 @@ export async function openPage(options: {
 }): Promise<OpenPage> {
   environment.IS_REACT_ACT_ENVIRONMENT = true;
   AbortSignal.timeout = (ms) => {
-    if (ms !== SAVE_PAUSE_MS && ms !== SAVE_RETRY_MS) return startTimeout(ms);
+    if (![SAVE_DURING_ANSWER_MS, SAVE_PAUSE_MS, SAVE_RETRY_MS].includes(ms)) return startTimeout(ms);
     const pause = { left: ms, end: new AbortController() };
     pauses.add(pause);
     return pause.end.signal;

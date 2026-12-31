@@ -366,7 +366,7 @@ function handleSaveSnapshot(
     const changesNothing =
       deletedPaths.every((filePath) => !kept.has(filePath)) &&
       Object.entries(input.files).every(([filePath, content]) => kept.get(filePath) === content);
-    if (newest && changesNothing && !input.handEdit && !input.label) {
+    if (newest && changesNothing && !input.label && (!input.handEdit || newest.handEdit)) {
       return jsonResponse({ snapshot: newest }, 201);
     }
     for (const filePath of deletedPaths) {

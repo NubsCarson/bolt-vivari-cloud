@@ -2,7 +2,7 @@
 import type { WorkspaceSnapshotPayload } from "@repo/contracts";
 import { act } from "react";
 import { afterEach, describe, expect, it } from "vitest";
-import { SAVE_RETRY_MS } from "../src/state/project-saves.ts";
+import { SAVE_DURING_ANSWER_MS, SAVE_RETRY_MS } from "../src/state/project-saves.ts";
 import { APP_FILES, closePages, type OpenPage, openPage, passTime, type SentRequest, settle } from "./open-page.tsx";
 
 const SHOP = { id: "ws-1", title: "Shop", files: APP_FILES };
@@ -240,6 +240,119 @@ describe("typing in a file that the AI writes", () => {
     expect(page.store.getSnapshot().autoRepair.active).toBe(false);
     expect(shown(page)["src/App.tsx"]).toBe("typed while it is checked");
     expect(saved(page)["src/App.tsx"]).toBe("typed while it is checked");
+  });
+});
+
+describe("typing while an answer takes long", () => {
+  afterEach(closePages);
+  const wait = (ms: number) => run(() => passTime(ms));
+  const typedSaves = (page: OpenPage) => saves(page).map(({ files }) => files["src/App.tsx"]);
+  const isAskedBeforeLeaving = () => {
+    const event = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("is saved within 5 seconds, so it is there after a crash, and only when something new was typed", async () => {
+    const page = await openPage({ projects: [SHOP], open: "ws-1" });
+    await ask(page);
+    await page.answer({ type: "shell_op", command: "npm install menu" });
+    for (const text of ["t", "ty", "typ"]) await type(page, "src/App.tsx", text);
+    expect(saves(page)).toHaveLength(0);
+    await wait(SAVE_DURING_ANSWER_MS - 4_000);
+    expect(saves(page)).toEqual([{ files: { "src/App.tsx": "typ" }, deletedPaths: [], onlyChanges: true, handEdit: true }]);
+    for (let turn = 0; turn < 5; turn += 1) await wait(SAVE_DURING_ANSWER_MS);
+    expect(typedSaves(page)).toEqual(["typ"]);
+    await run(() => window.dispatchEvent(new Event("pagehide")));
+    await type(page, "src/App.tsx", "typed");
+    await wait(SAVE_DURING_ANSWER_MS);
+    expect(typedSaves(page)).toEqual(["typ", "typ", "typed"]);
+    expect([saved(page)["src/App.tsx"], alertText(page)]).toEqual(["typed", null]);
+
+    const afterCrash = await openPage({ projects: [{ ...SHOP, files: saved(page) }], open: "ws-1" });
+    expect(shown(afterCrash)["src/App.tsx"]).toBe("typed");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("sends at most one save each 5 seconds, and the newest text at once when the answer is done", async () => {
+    const page = await openPage({ projects: [SHOP], open: "ws-1" });
+    await ask(page);
+    for (let second = 1; second <= 60; second += 1) await type(page, "src/App.tsx", "a".repeat(second));
+    expect(saves(page).length).toBeGreaterThanOrEqual(9);
+    expect(saves(page).length).toBeLessThanOrEqual(12);
+    await type(page, "src/App.tsx", "the end");
+    await page.answer(byAi("src/Menu.tsx", "menu"), SAVED, DONE);
+    expect(typedSaves(page).at(-1)).toBe("the end");
+    expect(saved(page)["src/App.tsx"]).toBe("the end");
+    const all = saves(page).length;
+    for (let turn = 0; turn < 3; turn += 1) await wait(SAVE_RETRY_MS);
+    expect(saves(page)).toHaveLength(all);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("does not win over the AI's files when its save arrives after the service stored them", async () => {
+    for (const way of ["file", "command"]) {
+      const path = way === "file" ? "src/App.tsx" : "package.json";
+      const page = await openPage({ projects: [SHOP], open: "ws-1" });
+      const project = page.service.projects.get("ws-1");
+      if (!project) throw new Error("The project is there");
+      const arrival = Promise.withResolvers<undefined>();
+      await ask(page);
+      if (way === "command") await page.answer({ type: "shell_op", command: "npm install menu" });
+      await type(page, path, "typed");
+      page.service.reply = (request) => {
+        if (!isSave(request) || !request.body.includes('"handEdit":true')) return null;
+        const { files } = JSON.parse(request.body) as WorkspaceSnapshotPayload;
+        return arrival.promise.then(() => {
+          project.files = { ...project.files, ...files };
+          return Response.json({ snapshot: { id: "by-hand", fileCount: 3, createdAt: 1 } });
+        });
+      };
+      await wait(SAVE_DURING_ANSWER_MS);
+      expect(saves(page)).toHaveLength(1);
+      project.files = { ...project.files, [path]: "by the AI" };
+      if (way === "file") await page.answer(byAi(path, "by the AI"), SAVED, DONE);
+      else {
+        page.folder.set(path, "by the AI");
+        await finish(page, "npm install menu");
+        await page.answer(SAVED, DONE);
+      }
+      expect(saves(page).filter(({ handEdit }) => !handEdit)).toHaveLength(0);
+      await run(() => arrival.resolve(undefined));
+      expect([way, shown(page)[path], saved(page)[path]]).toEqual([way, "by the AI", "by the AI"]);
+      expect(saves(page).at(-1)).toEqual({ files: { [path]: "by the AI" }, deletedPaths: [], onlyChanges: true });
+      await closePages();
+    }
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("says nothing about a save that failed meanwhile, unless the page closes or the answer is done", async () => {
+    const page = await openPage({ projects: [SHOP], open: "ws-1" });
+    const refuse = (status: number, error: string) => {
+      page.service.reply = (request) => (isSave(request) ? Promise.resolve(Response.json({ error }, { status })) : null);
+    };
+    await ask(page);
+    await type(page, "src/App.tsx", "typed");
+    expect(isAskedBeforeLeaving()).toBe(false);
+    refuse(429, "Too many requests.");
+    await wait(SAVE_DURING_ANSWER_MS);
+    expect([saves(page).length, alertText(page), isAskedBeforeLeaving()]).toEqual([1, null, true]);
+    await wait(SAVE_RETRY_MS);
+    expect([saves(page).length, alertText(page)]).toEqual([2, null]);
+    page.service.reply = null;
+    await wait(SAVE_RETRY_MS);
+    expect([saved(page)["src/App.tsx"], isAskedBeforeLeaving()]).toEqual(["typed", false]);
+
+    refuse(413, "This project is too large.");
+    await type(page, "src/App.tsx", "too much");
+    for (let turn = 0; turn < 4; turn += 1) await wait(SAVE_RETRY_MS);
+    expect([saves(page).length, alertText(page)]).toEqual([4, null]);
+    await page.answer({ type: "token", delta: "Done." }, DONE);
+    expect(alertText(page)).toBe("Your last changes are not saved yet. This project is too large.");
+    page.service.reply = null;
+    await type(page, "src/App.tsx", "less");
+    expect([saved(page)["src/App.tsx"], alertText(page)]).toEqual(["less", null]);
   });
 });
 

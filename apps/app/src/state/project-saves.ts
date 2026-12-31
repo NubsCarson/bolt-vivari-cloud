@@ -48,7 +48,7 @@ interface ProjectQueue {
   holds: number;
   rest: AbortSignal | null;
   hasNewEdits: boolean;
-  failure: { readonly error: unknown; readonly text: string } | null;
+  failure: { readonly error: unknown; readonly text: string; readonly isTold: boolean } | null;
   envFile: string | null | undefined;
   readonly listeners: Set<FileWrite>;
 }
@@ -62,6 +62,7 @@ const STASH_MS = 60_000;
 const FAILED_STASH_MS = 60 * 60_000;
 export const SAVE_PAUSE_MS = 1_000;
 export const SAVE_RETRY_MS = 10_000;
+export const SAVE_DURING_ANSWER_MS = 5_000;
 
 export const NO_CHANGES: FileChanges = { files: {}, deletedPaths: [] };
 
@@ -264,7 +265,7 @@ export function createProjectSaves(api: PlatformApiClient, kernel: SavesKernel):
     if (queues.get(projectId) !== queue) return null;
     const text = describeProblem(projectId, error);
     if (isNews || queue.failure?.text !== text) kernel.setState({ urgentAlert: text });
-    queue.failure = { error, text };
+    queue.failure = { error, text, isTold: true };
     if (isProjectGone(error)) queues.delete(projectId);
     rest(projectId, queue, canPass(error) ? SAVE_RETRY_MS : SAVE_PAUSE_MS);
     return text;
@@ -298,16 +299,47 @@ export function createProjectSaves(api: PlatformApiClient, kernel: SavesKernel):
     }
   };
 
-  const saveSoon = (projectId: string): void => {
+  const saveDuringAnswer = async (projectId: string, queue: ProjectQueue, isAsked: boolean): Promise<string | null> => {
+    queue.hasNewEdits = false;
+    try {
+      const saved = await api.saveSnapshot(projectId, toHandEdit(queue.unsaved));
+      if (!queue.hasNewEdits) clearStash(projectId);
+      clearFailure(queue);
+      showSaved(projectId, saved);
+      rest(projectId, queue, queue.holds > 0 ? SAVE_DURING_ANSWER_MS : SAVE_PAUSE_MS);
+      return null;
+    } catch (error) {
+      if (isAsked || queue.holds === 0) return noteFailure(projectId, queue, error);
+      queue.failure = { error, text: describeProblem(projectId, error), isTold: false };
+      rest(projectId, queue, canPass(error) ? SAVE_RETRY_MS : SAVE_DURING_ANSWER_MS);
+      return queue.failure.text;
+    } finally {
+      queue.running = null;
+    }
+  };
+
+  const saveSoon = (projectId: string, hasWaited = false): void => {
     const queue = queues.get(projectId);
-    if (!queue || queue.running || queue.holds > 0 || queue.rest?.aborted === false || isEmptyChange(queue.unsaved)) return;
+    if (!queue || queue.running || queue.rest?.aborted === false || isEmptyChange(queue.unsaved)) return;
     if (queue.failure && !queue.hasNewEdits && !canPass(queue.failure.error)) return;
-    queue.running = send(projectId, queue, queue.hasNewEdits);
+    if (queue.holds === 0) queue.running = send(projectId, queue, queue.hasNewEdits);
+    else if (!queue.hasNewEdits && !queue.failure) return;
+    else if (hasWaited) queue.running = saveDuringAnswer(projectId, queue, false);
+    else rest(projectId, queue, SAVE_DURING_ANSWER_MS);
   };
 
   const rest = (projectId: string, queue: ProjectQueue, ms: number): void => {
     queue.rest = AbortSignal.timeout(ms);
-    queue.rest.addEventListener("abort", () => saveSoon(projectId), { once: true });
+    queue.rest.addEventListener("abort", () => saveSoon(projectId, true), { once: true });
+  };
+
+  const endHold = (projectId: string, queue: ProjectQueue): void => {
+    queue.holds -= 1;
+    if (queue.holds === 0 && !queue.failure?.isTold) {
+      queue.rest = null;
+      queue.hasNewEdits ||= queue.failure !== null;
+    }
+    saveSoon(projectId);
   };
 
   const keepEnvFile = (projectId: string, files: Files): void => {
@@ -342,17 +374,8 @@ export function createProjectSaves(api: PlatformApiClient, kernel: SavesKernel):
       return problem;
     }
     if (isEmptyChange(queue.unsaved)) return null;
-    if (queue.holds === 0) {
-      queue.running = send(projectId, queue, true);
-      return queue.running;
-    }
-    try {
-      showSaved(projectId, await api.saveSnapshot(projectId, toHandEdit(queue.unsaved)));
-      clearFailure(queue);
-      return null;
-    } catch (error) {
-      return noteFailure(projectId, queue, error);
-    }
+    queue.running = queue.holds === 0 ? send(projectId, queue, true) : saveDuringAnswer(projectId, queue, true);
+    return queue.running;
   };
 
   const flush = async (projectId?: string): Promise<string | null> => {
@@ -397,15 +420,14 @@ export function createProjectSaves(api: PlatformApiClient, kernel: SavesKernel):
       return () => {
         if (!held) return;
         held = false;
-        queue.holds -= 1;
-        saveSoon(projectId);
+        endHold(projectId, queue);
       };
     },
     saveVersion: async (projectId, changes, freeMode) => {
       const toSave = withoutEnvText(changes);
       if (isEmptyChange(toSave)) return null;
       const queue = queueOf(projectId);
-      if (queue.holds === 0) await flush(projectId);
+      await (queue.holds === 0 ? flush(projectId) : queue.running);
       try {
         const saved = await api.saveSnapshot(projectId, {
           ...toSave,

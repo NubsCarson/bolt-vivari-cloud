@@ -446,6 +446,25 @@ describe("Saving your own files", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  test("typing while the AI only talks costs one version, also when the same text is sent again after the answer", async () => {
+    const shared = newProject("typing");
+    const save = (text: string) =>
+      shared.call(`${shared.path}/snapshots`, { onlyChanges: true, handEdit: true, files: { "src/note.txt": text } });
+    await shared.build("src/App.tsx", "one");
+    await save("typed");
+    await shared.ask("What is this?", { chatIntent: "discuss" });
+    const typed = shared.versions().at(-1);
+    expect(await save("typed")).toMatchObject({ status: 201, body: { snapshot: { id: typed?.id, handEdit: true } } });
+    expect(shared.versions()).toHaveLength(2);
+    await save("typed more");
+    expect(shared.versions()).toHaveLength(3);
+    await shared.build("src/App.tsx", "two");
+    await save("typed more");
+    expect(shared.versions().at(-1)).toMatchObject({ handEdit: true });
+    expect(shared.versions()).toHaveLength(5);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   test("a checkpoint names the newest saved files, not the older ones of the tab, and saving nothing new makes no version", async () => {
     const shared = newProject("checkpoint");
     const save = (body: Record<string, unknown>) => shared.call(`${shared.path}/snapshots`, { onlyChanges: true, ...body });
