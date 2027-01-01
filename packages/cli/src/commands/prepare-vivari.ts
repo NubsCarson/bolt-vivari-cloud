@@ -83,7 +83,9 @@ async function ownWindow(frameId) {
 }
 async function openInOwnWindow(event, url) {
   await loadWindows();
-  const bridge = kernelByToken.get(url.searchParams.get(WINDOW_PARAM));
+  const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  const named = kernelByToken.get(url.searchParams.get(WINDOW_PARAM));
+  const bridge = named || lastConnectedWindow() || clients.find(isBridgeClient)?.id;
   if (bridge && event.resultingClientId) rememberFrame(event.resultingClientId, bridge);
   const search = url.search.slice(1).split("&").filter((part) => !part.startsWith(WINDOW_PARAM + "="));
   url.search = search.join("&");
@@ -92,6 +94,87 @@ async function openInOwnWindow(event, url) {
     headers: {
       Location: url.href,
       "Cross-Origin-Embedder-Policy": "require-corp",
+      "Cross-Origin-Resource-Policy": "cross-origin",
+    },
+  });
+}
+`;
+const SW_WORKERS = `
+const WORKER_PARAM = "_vv_worker";
+const workerPorts = new Map();
+const WORKERS_KEY = "https://vv.config/workers";
+let workersLoaded = null;
+function loadWorkers() {
+  workersLoaded ??= readConfig(WORKERS_KEY, []).then((saved) => {
+    for (const [id, port] of saved) if (!workerPorts.has(id)) workerPorts.set(id, port);
+  });
+  return workersLoaded;
+}
+async function rememberWorker(event, port) {
+  if (!/worker$/.test(event.request.destination) || !event.resultingClientId) return;
+  await loadWorkers();
+  workerPorts.set(event.resultingClientId, port);
+  for (const id of [...workerPorts.keys()].slice(0, -200)) workerPorts.delete(id);
+  await writeConfig(WORKERS_KEY, [...workerPorts]);
+}
+function startWorkersApart(param) {
+  const page = Math.random().toString(36).slice(2);
+  let count = 0;
+  window.Worker = new Proxy(window.Worker, {
+    construct(Original, [script, ...options], target) {
+      const url = new URL(script, document.baseURI);
+      const isPlainQuery = !url.search || url.search.includes("=");
+      if (url.origin === location.origin && url.protocol !== "blob:" && isPlainQuery) {
+        url.search += (url.search ? "&" : "?") + param + "=" + page + ++count;
+      }
+      return Reflect.construct(Original, [url.href, ...options], target);
+    },
+  });
+}
+function forgetWorkerMark(url) {
+  const marked = url.search.slice(1).split("&");
+  url.search = marked.filter((part) => !part.startsWith(WORKER_PARAM + "=")).join("&");
+}
+`;
+const SW_OWN_WINDOW = `
+function lastConnectedWindow() {
+  const [id] = [...windowPorts].find(([, port]) => port === kernelPort) || [null];
+  return id;
+}
+function goToOwnWindow(param) {
+  let own = "";
+  try {
+    own = parent !== window && parent[Symbol.for("vv-window")];
+  } catch {}
+  const { pathname, search, hash } = location;
+  location.replace(pathname + search + (search ? "&" : "?") + param + "=" + (own || "") + hash);
+}
+function nameWindow(sink) {
+  const [token] = [...kernelByToken].find(([, id]) => id === sink.clientId) || [];
+  const name = 'Object.defineProperty(window, Symbol.for("vv-window"), { value: ' + JSON.stringify(token) + " })";
+  const workers = "(" + startWorkersApart + ")(" + JSON.stringify(WORKER_PARAM) + ")";
+  const scripts = [token && name, WEBKIT && workers].filter(Boolean);
+  return scripts.map((script) => "<script>" + script + "<\\/script>").join("");
+}
+async function belongsToUnknownWindow({ request, clientId, resultingClientId: frameId }) {
+  if (request.mode !== "navigate" || request.destination !== "iframe" || request.method !== "GET" || !frameId) return false;
+  await loadWindows();
+  await unknownFrames.get(frameId);
+  const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  return !frameKernel.has(frameId) && !frameKernel.has(clientId) && clients.filter(isBridgeClient).length > 1;
+}
+function askPageAround({ request }) {
+  const ask = "<script>(" + goToOwnWindow + ")(" + JSON.stringify(WINDOW_PARAM) + ")<\\/script>";
+  const url = new URL(request.url);
+  url.search += (url.search ? "&" : "?") + WINDOW_PARAM + "=";
+  const address = url.href.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+  const style = "position:fixed;inset:0;width:100%;height:100%;border:0";
+  const withoutScripts = '<noscript><iframe src="' + address + '" style="' + style + '"></iframe></noscript>';
+  return new Response("<!doctype html>" + ask + withoutScripts, {
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Cross-Origin-Embedder-Policy": PAGE_POLICY,
       "Cross-Origin-Resource-Policy": "cross-origin",
     },
   });
@@ -124,7 +207,9 @@ const SW_SAFARI = `
 const WEBKIT = /AppleWebKit\\/(?!.*Chrom(e|ium)\\/)/.test(self.navigator.userAgent);
 const PAGE_POLICY = WEBKIT ? "require-corp" : "credentialless";
 async function openOutsideFile(request) {
-  const open = await fetch(request.url, { mode: "cors", credentials: "omit" }).catch(() => null);
+  const url = new URL(request.url);
+  const address = url.host === "cdn.tailwindcss.com" ? "/__vv-tailwind" + url.pathname + url.search : request.url;
+  const open = await fetch(address, { mode: "cors", credentials: "omit" }).catch(() => null);
   if (!open?.ok) return fetch(request);
   const headers = new Headers(open.headers);
   headers.set("Cross-Origin-Resource-Policy", "cross-origin");
@@ -132,6 +217,19 @@ async function openOutsideFile(request) {
 }
 `;
 const SW_OUTSIDE_FILE = "  if (url.origin !== self.location.origin) return; // never touch cross-origin\n";
+const SW_ROUTE = `  const id = event.clientId || event.resultingClientId;
+  let clientUrl = "";
+`;
+const SW_HANDLE_PREVIEW = "async function handlePreview(event, port, path, keepPrefix) {\n";
+const SW_LAST_PORT = `  if (kernelPort)
+    return { post: (m, t) => kernelPort.postMessage(m, t || []), cross: true, clientId: null };
+`;
+const SW_REVIVED_PORT = `    if (kernelPort)
+      return { post: (m, t) => kernelPort.postMessage(m, t || []), cross: true, clientId: null };
+`;
+const SW_SHIM = "function injectWsShim(html, keepPrefix, devtools) {\n";
+const SW_SHIM_FLAG = '  const flag = keepPrefix ? "<script>window.__vvKeepPrefix=true;<\\/script>" : "";\n';
+const SW_SHIM_CALL = "injectWsShim(outBody, keepPrefix, await loadDevtoolsEnabled())";
 const SW_CLAIM = '  if (d && d.type === "vv-claim") {\n';
 const SW_CONNECTING_POLICY = '          "Cross-Origin-Embedder-Policy": "credentialless",\n';
 const SW_PAGE_POLICY = '    respHeaders.set("Cross-Origin-Embedder-Policy", "credentialless");\n';
@@ -146,7 +244,7 @@ const SW_ROOT_LINK = `                Location: prefix + url.pathname + url.sear
 const SW_REFERRER_FRAME = "    const known = event.clientId && frameKernel.get(event.clientId);\n";
 
 const SW_WINDOW_PATCHES: readonly SourcePatch[] = [
-  [`${SW_REMEMBER_FRAME}}\n`, `${SW_REMEMBER_FRAME}  saveWindows();\n}\n${SW_WINDOWS}${SW_RELOADED_PAGE}${SW_SAFARI}`],
+  [`${SW_REMEMBER_FRAME}}\n`, `${SW_REMEMBER_FRAME}  saveWindows();\n}\n${SW_WINDOWS}${SW_WORKERS}${SW_OWN_WINDOW}${SW_RELOADED_PAGE}${SW_SAFARI}`],
   [
     SW_CONNECT,
     `${SW_CONNECT}    if (kernelPort && typeof d.token === "string" && event.source) {
@@ -190,6 +288,7 @@ ${SW_OTHER_PAGE}`,
     }
     return;
   }
+  if (url.searchParams.has(WORKER_PARAM)) forgetWorkerMark(url);
   learnWindow(event, url);
 `,
   ],
@@ -201,6 +300,26 @@ ${SW_OTHER_PAGE}`,
   }
 ${SW_CLAIM}`,
   ],
+  [
+    SW_ROUTE,
+    `  await loadWorkers();
+  const workerPort = workerPorts.get(event.clientId);
+  if (workerPort) {
+    return handlePreview(event, workerPort, url.pathname + url.search);
+  }
+${SW_ROUTE}`,
+  ],
+  [SW_LAST_PORT, SW_LAST_PORT.replace("null", "lastConnectedWindow()")],
+  [SW_REVIVED_PORT, SW_REVIVED_PORT.replace("null", "lastConnectedWindow()")],
+  [
+    SW_HANDLE_PREVIEW,
+    `${SW_HANDLE_PREVIEW}  event.waitUntil(rememberWorker(event, port));
+  if (await belongsToUnknownWindow(event)) return askPageAround(event);
+`,
+  ],
+  [SW_SHIM, SW_SHIM.replace("devtools)", "devtools, windowTag)")],
+  [SW_SHIM_FLAG, SW_SHIM_FLAG.replace("= ", "= windowTag + (").replace(";\n", ");\n")],
+  [SW_SHIM_CALL, SW_SHIM_CALL.replace("())", "(), nameWindow(sink))")],
   [SW_CONNECTING_POLICY, SW_CONNECTING_POLICY.replace('"credentialless"', "PAGE_POLICY")],
   [SW_PAGE_POLICY, SW_PAGE_POLICY.replace('"credentialless"', "PAGE_POLICY")],
 ];

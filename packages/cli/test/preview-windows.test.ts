@@ -54,6 +54,8 @@ class PreviewBrowser {
   private handlers = new Map<string, (event: WorkerEvent) => void>();
   private readonly userAgent: string;
   private frames = 0;
+  contentType = "text/plain";
+  readonly asked: string[] = [];
 
   constructor(source: string, userAgent = CHROME) {
     this.source = source;
@@ -93,8 +95,10 @@ class PreviewBrowser {
   openWindow(app: string, token?: string): { readonly connect: () => void; readonly close: () => void } {
     const id = `bridge of ${app}`;
     const port = {
-      postMessage: (_request: unknown, [reply]: readonly ReplyPort[] = []) =>
-        reply?.postMessage({ status: 200, headers: { "content-type": "text/plain" }, body: app }),
+      postMessage: ({ req }: { readonly req?: { readonly url: string } }, [reply]: readonly ReplyPort[] = []) => {
+        if (req) this.asked.push(req.url);
+        reply?.postMessage({ status: 200, headers: { "content-type": this.contentType }, body: app });
+      },
     };
     const connect = () =>
       this.handlers.get("message")?.({
@@ -126,6 +130,20 @@ class PreviewBrowser {
 
   async load(file: string, clientId: string, resultingClientId = ""): Promise<string> {
     return (await this.ask(new URL(file, ORIGIN).href, { mode: "cors", clientId, resultingClientId })).text();
+  }
+
+  async startWorker(file: string, clientId: string, name: string): Promise<string> {
+    const request = { mode: "same-origin", destination: "worker", clientId, resultingClientId: name };
+    this.clients.set(name, { id: name, url: new URL(file, ORIGIN).href, frameType: "none", postMessage: () => undefined });
+    return (await this.ask(new URL(file, ORIGIN).href, request)).text();
+  }
+
+  async page(address: string): Promise<string> {
+    this.frames += 1;
+    const ids = { clientId: "", resultingClientId: `frame ${String(this.frames)}` };
+    const load = (url: string) => this.ask(new URL(url, ORIGIN).href, { mode: "navigate", destination: "iframe", ...ids });
+    const answer = await load(address);
+    return (answer.status === 302 ? await load(answer.headers.get("location") ?? "") : answer).text();
   }
 
   async reloadAt(address: string, clientId = ""): Promise<{ readonly status: number; readonly address: string | null }> {
@@ -267,6 +285,106 @@ describe("the prepared preview worker with two projects in two windows", () => {
     browser.leave(water.frame, "/about");
     expect(await browser.reloadAt("/about")).toEqual({ status: 307, address: "/preview/5173/about" });
     expect(await browser.reloadAt("/about")).toEqual({ status: 404, address: null });
+  });
+
+  test("the files that a web worker of the app loads come from that app, also after the browser stopped the preview worker", async () => {
+    const { browser } = openBoth();
+    const water = await browser.open("/preview/5173/?_vv_window=w");
+    const dice = await browser.open("/preview/5174/?_vv_window=d");
+    expect(await browser.load("/src/part.js", "worker of dice")).toBe("");
+    expect(await browser.startWorker("/src/job.js", water.frame, "worker of water")).toBe("water");
+    expect(await browser.startWorker("/src/job.js", dice.frame, "worker of dice")).toBe("dice");
+    browser.stopWorker();
+    expect(await browser.load("/src/part.js", "worker of dice")).toBe("dice");
+    expect(await browser.startWorker("/src/inner.js", "worker of water", "worker in the worker of water")).toBe("water");
+    expect(await browser.load("/src/part.js", "worker in the worker of water")).toBe("water");
+    expect(await browser.startWorker("/preview/5173/near.js", water.frame, "worker with a relative address")).toBe("water");
+    browser.stopWorker();
+    expect(await browser.load("/src/part.js", "worker with a relative address")).toBe("water");
+  });
+
+  test("in Safari every worker starts from an address of its own, which the app does not see", async () => {
+    const scriptsFor = async (userAgent: string) => {
+      const browser = new PreviewBrowser(source, userAgent);
+      browser.openWindow("water", "w");
+      browser.contentType = "text/html";
+      return [...(await browser.page("/preview/5173/")).matchAll(/<script>(\(function startWorkersApart[\s\S]*?)<\/script>/g)];
+    };
+    expect(await scriptsFor(CHROME)).toEqual([]);
+    const [script] = await scriptsFor(SAFARI);
+    const started: string[] = [];
+    class Worker {
+      constructor(address: string) {
+        started.push(address);
+      }
+    }
+    const page = { Worker };
+    const globals = { window: page, document: { baseURI: `${ORIGIN}/preview/5173/` }, location: new URL(ORIGIN), URL };
+    vm.runInNewContext(script?.[1] ?? "", globals);
+    const files = ["/src/job.js?worker_file&type=module", "/src/job.js?worker_file&type=module", "near.js", "/raw.js?%7B%22a%22%3A1%7D", "blob:https://x/1"];
+    for (const file of files) expect(new page.Worker(file)).toBeInstanceOf(Worker);
+    const mark = /[?&]_vv_worker=\w+$/;
+    expect(started.map((address) => address.replace(mark, ""))).toEqual([
+      `${ORIGIN}/src/job.js?worker_file&type=module`,
+      `${ORIGIN}/src/job.js?worker_file&type=module`,
+      `${ORIGIN}/preview/5173/near.js`,
+      `${ORIGIN}/raw.js?%7B%22a%22%3A1%7D`,
+      "blob:https://x/1",
+    ]);
+    expect(new Set(started).size).toBe(5);
+    const browser = new PreviewBrowser(source, SAFARI);
+    browser.openWindow("water", "w");
+    const water = await browser.open("/preview/5173/?_vv_window=w");
+    await browser.startWorker("/src/job.js?a=b%20c&_vv_worker=x1", water.frame, "worker");
+    expect(browser.asked.at(-1)).toBe("/src/job.js?a=b%20c");
+  });
+
+  test("with two windows open, a page inside an app first asks the page around it which project it is of", async () => {
+    const { browser } = openBoth();
+    const ask = await browser.page("/preview/5173/in.html?q=a%20b");
+    const script = /^<!doctype html><script>([\s\S]*?)<\/script>/.exec(ask)?.[1] ?? "";
+    expect(ask).toContain(`<noscript><iframe src="${ORIGIN}/preview/5173/in.html?q=a%20b&amp;_vv_window="`);
+    const show = (search: string, token?: string) => {
+      const went: string[] = [];
+      const location = { pathname: "/preview/5173/in.html", search, hash: "#top", replace: (to: string) => void went.push(to) };
+      const around = { self: {} };
+      if (token) vm.runInNewContext(`self[Symbol.for("vv-window")] = ${JSON.stringify(token)}`, around);
+      const page = { location, parent: around.self };
+      vm.runInNewContext(script, { ...page, window: page });
+      return went;
+    };
+    expect(show("?q=a%20b", "w")).toEqual(["/preview/5173/in.html?q=a%20b&_vv_window=w#top"]);
+    expect(show("", "d")).toEqual(["/preview/5173/in.html?_vv_window=d#top"]);
+    expect(show("")).toEqual(["/preview/5173/in.html?_vv_window=#top"]);
+    expect(await browser.page("/preview/5173/in.html?_vv_window=w")).toBe("water");
+    expect(await browser.page("/preview/5173/in.html?_vv_window=d")).toBe("dice");
+  });
+
+  test("a page that no page around it can name is shown all the same, also right after the browser stopped the worker", async () => {
+    const { browser, dice } = openBoth();
+    expect(await browser.page("/preview/5173/in.html?_vv_window=")).toBe("dice");
+    browser.stopWorker();
+    expect(await browser.page("/preview/5173/in.html?_vv_window=gone")).toMatch(/^(water|dice)$/);
+    dice.close();
+    expect(await browser.page("/preview/5173/in.html")).toBe("water");
+  });
+
+  test("a page of an app carries the name of its window for the pages inside it", async () => {
+    const { browser } = openBoth();
+    browser.contentType = "text/html";
+    const tag = /<script>(Object\.defineProperty[^<]*)<\/script>/.exec(await browser.page("/preview/5173/?_vv_window=w"))?.[1] ?? "";
+    expect(vm.runInNewContext(`${tag}; window[Symbol.for("vv-window")]`, { window: {} })).toBe("w");
+  });
+
+  test("a page that came from the right window by luck stays there when the other window connects again", async () => {
+    const { browser, water, dice } = openBoth();
+    water.connect();
+    const inner = await browser.open("/preview/5173/in.html");
+    expect(inner.app).toBe("water");
+    dice.connect();
+    expect(await browser.load("/api/data", inner.frame)).toBe("water");
+    browser.stopWorker();
+    expect(await browser.load("/api/data", inner.frame)).toBe("water");
   });
 
   test("a closed window takes nothing with it, and a page that gives no name is served as before", async () => {

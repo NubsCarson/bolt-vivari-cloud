@@ -101,6 +101,23 @@ const PREVIEW_BRIDGE_PATHS = new Set([
 ]);
 
 const PREVIEW_ASSETS_PREFIX = "/__vv-preview";
+const TAILWIND_SCRIPT_PATH = /^\/__vv-tailwind(\/[\d.]*)$/;
+
+async function fetchTailwindScript(pathname: string, url: URL): Promise<Response> {
+  const plugins = url.searchParams.get("plugins");
+  const source = new URL(pathname, "https://cdn.tailwindcss.com");
+  if (plugins && /^[\w@.,-]+$/.test(plugins)) source.searchParams.set("plugins", plugins);
+  const script = await fetch(source.href);
+  return new Response(script.ok ? script.body : null, {
+    status: script.ok ? 200 : 502,
+    headers: {
+      "content-type": "text/javascript; charset=utf-8",
+      "cache-control": script.ok ? "public, max-age=14400" : "no-store",
+      "cross-origin-resource-policy": "cross-origin",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
 
 const FALLBACK_PREVIEW_BRIDGE_HTML = `<!doctype html>
 <html>
@@ -591,6 +608,10 @@ export default {
           request.method,
         );
         return buildPreviewBridgeResponse(url.pathname, upstream);
+      }
+      const tailwindPath = TAILWIND_SCRIPT_PATH.exec(url.pathname)?.[1];
+      if (tailwindPath && request.method === "GET") {
+        return await fetchTailwindScript(tailwindPath, url);
       }
       if (url.pathname === "/preview" || url.pathname.startsWith("/preview/")) {
         const upstream = await fetchPreviewBridgeAsset(

@@ -24,11 +24,23 @@ const WORKER_FIRST_ASSET_PATTERNS = [
   "/__vv-preview-boot.html",
   "/__vv-preview",
   "/__vv-preview/*",
+  "/__vv-tailwind/*",
   "/preview",
   "/preview/*",
   "/w/*",
   "/billing/return",
 ];
+
+async function assertTailwindRelay(url: string): Promise<void> {
+  const script = await httpRequestWithHost(url, "/__vv-tailwind/3.4.17", "preview.vibecel.dev");
+  expect([200, 502]).toContain(script.status);
+  expect(script.headers["content-type"]).toContain("javascript");
+  expect(script.headers["cross-origin-resource-policy"]).toBe("cross-origin");
+  for (const outside of ["/__vv-tailwind/../evil.js", "/__vv-tailwind//evil.example/x", "/__vv-tailwind/3.4.1/x.js", "/__vv-tailwind"]) {
+    const refused = await httpRequestWithHost(url, outside, "preview.vibecel.dev");
+    expect([outside, refused.status]).toEqual([outside, 404]);
+  }
+}
 
 function assertAlchemyConfigParity(): void {
   const alchemySource = fs.readFileSync(alchemyConfigPath, "utf8");
@@ -422,6 +434,8 @@ test(
     expect(previewStandaloneRoute.headers["service-worker-allowed"]).toBe("/");
     expect(previewStandaloneRoute.headers["x-frame-options"]).toBeUndefined();
     expect(previewStandaloneRoute.body).toContain("Starting your Vivari preview");
+
+    yield* Effect.promise(() => assertTailwindRelay(url));
 
     const previewApiBlocked = yield* Effect.promise(() =>
       httpRequestWithHost(url, "/api/health", "preview.vibecel.dev"),

@@ -81,6 +81,7 @@ export const WORKER_FIRST_ASSET_PATTERNS = [
   "/__vv-preview-boot.html",
   "/__vv-preview",
   "/__vv-preview/*",
+  "/__vv-tailwind/*",
   "/preview",
   "/preview/*",
   "/w/*",
