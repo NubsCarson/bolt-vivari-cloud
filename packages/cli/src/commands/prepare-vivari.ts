@@ -19,6 +19,96 @@ const BRIDGE_FRONT_TAB = `        document.addEventListener("visibilitychange", 
           if (announced && document.visibilityState === "visible") toIde({ type: "vv-need-connect" });
         });
 `;
+const BRIDGE_SW_URL = 'var swUrl = params.get("sw") || "/sw.js";';
+
+type SourcePatch = readonly [anchor: string, patched: string];
+
+const BRIDGE_PATCHES: readonly SourcePatch[] = [
+  [BRIDGE_ANCHOR, BRIDGE_ANCHOR + BRIDGE_FRONT_TAB],
+  [BRIDGE_SW_URL, `${BRIDGE_SW_URL}\n        var token = crypto.randomUUID();`],
+  ['sw.postMessage({ type: "vv-connect" }, [port]);', 'sw.postMessage({ type: "vv-connect", token: token }, [port]);'],
+  ['toIde({ type: "vv-bridge-ready" });', 'toIde({ type: "vv-bridge-ready", token: token });'],
+];
+
+const SW_REMEMBER_FRAME = `  frameKernel.set(frameId, kernelId);
+  frameSeenAt.set(frameId, Date.now());
+`;
+const SW_WINDOWS = `
+const WINDOW_PARAM = "_vv_window";
+const WINDOWS_KEY = "https://vv.config/windows";
+const windowPorts = new Map();
+let windowsLoaded = null;
+function loadWindows() {
+  windowsLoaded ??= readConfig(WINDOWS_KEY, {}).then(({ tokens = [], frames = [] }) => {
+    for (const [token, bridge] of tokens) if (!kernelByToken.has(token)) kernelByToken.set(token, bridge);
+    for (const [frame, bridge] of frames) if (!frameKernel.has(frame)) frameKernel.set(frame, bridge);
+  });
+  return windowsLoaded;
+}
+async function saveWindows() {
+  await loadWindows();
+  pruneRouting(await self.clients.matchAll({ type: "all", includeUncontrolled: true }));
+  await writeConfig(WINDOWS_KEY, { tokens: [...kernelByToken], frames: [...frameKernel] });
+}
+async function ownWindow(frameId) {
+  await loadWindows();
+  const id = frameId && frameKernel.get(frameId);
+  const bridge = id && (await self.clients.get(id));
+  if (!bridge) return null;
+  if (!windowPorts.has(id)) bridge.postMessage({ type: "vv-need-connect" });
+  for (let i = 0; i < 40 && !windowPorts.has(id); i++) await new Promise((r) => setTimeout(r, 50));
+  return { id, port: windowPorts.get(id) || null };
+}
+async function openInOwnWindow(event, url) {
+  await loadWindows();
+  const bridge = kernelByToken.get(url.searchParams.get(WINDOW_PARAM));
+  if (bridge && event.resultingClientId) rememberFrame(event.resultingClientId, bridge);
+  const search = url.search.slice(1).split("&").filter((part) => !part.startsWith(WINDOW_PARAM + "="));
+  url.search = search.join("&");
+  return new Response(null, {
+    status: 302,
+    headers: {
+      Location: url.href,
+      "Cross-Origin-Embedder-Policy": "require-corp",
+      "Cross-Origin-Resource-Policy": "cross-origin",
+    },
+  });
+}
+`;
+const SW_CONNECT = "    if (kernelPort) kernelPort.onmessage = onKernelPortMessage;\n";
+const SW_SINK = "async function resolveKernelSink(event, hintKernelId) {\n";
+const SW_PREVIEW_URL = "    let kernel = null;\n    if (url.searchParams.has(KERNEL_PARAM)) {\n";
+const SW_NEW_FRAME = '  if (sink.clientId && event.request.mode === "navigate" && event.resultingClientId) {\n';
+const SW_REFERRER_FRAME = "    const known = event.clientId && frameKernel.get(event.clientId);\n";
+
+const SW_WINDOW_PATCHES: readonly SourcePatch[] = [
+  [`${SW_REMEMBER_FRAME}}\n`, `${SW_REMEMBER_FRAME}  saveWindows();\n}\n${SW_WINDOWS}`],
+  [
+    SW_CONNECT,
+    `${SW_CONNECT}    if (kernelPort && typeof d.token === "string" && event.source) {
+      windowPorts.set(event.source.id, kernelPort);
+      kernelByToken.set(d.token, event.source.id);
+      event.waitUntil(saveWindows());
+    }
+`,
+  ],
+  [
+    SW_SINK,
+    `${SW_SINK}  const own = (await ownWindow(event.resultingClientId)) || (await ownWindow(event.clientId));
+  if (own) return own.port && { post: (m, t) => own.port.postMessage(m, t || []), cross: true, clientId: own.id };
+`,
+  ],
+  [
+    SW_PREVIEW_URL,
+    `    if (event.request.mode === "navigate" && url.searchParams.has(WINDOW_PARAM)) {
+      event.respondWith(openInOwnWindow(event, url));
+      return;
+    }
+${SW_PREVIEW_URL}`,
+  ],
+  [SW_NEW_FRAME, "  if (sink.clientId && event.resultingClientId) {\n"],
+  [SW_REFERRER_FRAME, `    await loadWindows();\n${SW_REFERRER_FRAME}`],
+];
 const NPM_PACK_REL = "vendor/npm-pack.bin";
 const SW_INJECTION_POINT = "const tag =\n    flag +";
 const WORKER_GLOBALS_ANCHOR = "function installWebGlobals(g) {";
@@ -137,12 +227,22 @@ export function injectInspectorIntoPreviewSw(swSource: string, inspectorSource: 
   return swSource.replace(SW_INJECTION_POINT, () => `const tag =\n    ${JSON.stringify(inspectorTag)} +\n    flag +`);
 }
 
-export function letFrontTabOwnPreview(bridgeHtml: string): string {
-  if (bridgeHtml.includes(BRIDGE_FRONT_TAB)) return bridgeHtml;
-  if (!bridgeHtml.includes(BRIDGE_ANCHOR)) {
-    throw new Error("Could not locate the connection state in the Vivari preview bridge.");
-  }
-  return bridgeHtml.replace(BRIDGE_ANCHOR, () => BRIDGE_ANCHOR + BRIDGE_FRONT_TAB);
+function applyPatches(source: string, patches: readonly SourcePatch[], file: string): string {
+  return patches.reduce((text, [anchor, patched]) => {
+    if (text.includes(patched)) return text;
+    if (text.split(anchor).length !== 2) {
+      throw new Error(`Could not locate ${JSON.stringify(anchor.trim())} in the Vivari preview ${file}.`);
+    }
+    return text.replace(anchor, () => patched);
+  }, source);
+}
+
+export function namePreviewBridge(bridgeHtml: string): string {
+  return applyPatches(bridgeHtml, BRIDGE_PATCHES, "bridge");
+}
+
+export function keepPreviewWindowsApart(swSource: string): string {
+  return applyPatches(swSource, SW_WINDOW_PATCHES, "service worker");
 }
 
 async function fileExists(target: string): Promise<boolean> {
@@ -295,14 +395,14 @@ export async function runPrepareVivari(
     fsp.readFile(inspectorPath, "utf8"),
     fsp.readFile(path.join(sdkAssetsDir, "sw.js"), "utf8"),
   ]);
-  const injectedSw = injectInspectorIntoPreviewSw(sdkSwSource, inspectorSource);
+  const injectedSw = injectInspectorIntoPreviewSw(keepPreviewWindowsApart(sdkSwSource), inspectorSource);
   await fsp.writeFile(path.join(previewCacheDir, "sw.js"), injectedSw);
   await fsp.writeFile(path.join(publicDir, "sw.js"), IDE_SERVICE_WORKER_SOURCE);
 
   const bridgeSource = await prepareBridgeAndVendor(ctx.rootDir, previewCacheDir, vendorCacheDir, args.flags);
   const bridgePath = path.join(previewCacheDir, "__vv-bridge.html");
   if (await fileExists(bridgePath)) {
-    await fsp.writeFile(bridgePath, letFrontTabOwnPreview(await fsp.readFile(bridgePath, "utf8")));
+    await fsp.writeFile(bridgePath, namePreviewBridge(await fsp.readFile(bridgePath, "utf8")));
   }
 
   if (args.flags["sync-public"]) {

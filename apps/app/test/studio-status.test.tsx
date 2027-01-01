@@ -254,6 +254,37 @@ describe("what the page says about the app and the AI", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("keeps the name of its window in the address of a typed route path, and reloads that path too", async () => {
+    const page = await openPage({ projects: [SHOP], open: "ws-1" });
+    await finish(page, "npm install");
+    const APP = "http://bolt-preview.localhost:5173/preview/5173/";
+    await act(async () => {
+      page.serverReady(`${APP}?_vv_window=w1`);
+      await settle();
+    });
+    const addresses = () => [
+      page.container.querySelector<HTMLIFrameElement>('iframe[title="Live application preview"]')?.getAttribute("src"),
+      page.container.querySelector('[aria-label="Open preview in new tab"]')?.getAttribute("href"),
+    ];
+    const typePath = (path: string) =>
+      act(async () => {
+        const field = page.container.querySelector<HTMLInputElement>('input[name="previewPath"]');
+        if (!field) throw new Error("The page shows its route path field");
+        Reflect.set(HTMLInputElement.prototype, "value", path, field);
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        await settle();
+        field.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+        await settle();
+      });
+    expect(addresses()).toEqual([`${APP}?_vv_window=w1`, `${APP}?_vv_window=w1`]);
+    await typePath("list?q=a%20b&open#top");
+    const typed = `${APP}list?q=a%20b&open&_vv_window=w1`;
+    expect(addresses()).toEqual([`${typed}#top`, `${typed}#top`]);
+    await press(page, "Reload live preview");
+    expect(addresses()).toEqual([`${typed}&_vv_reload=1#top`, `${typed}&_vv_reload=1#top`]);
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("offers to start the preview when it was stopped or failed, and starts it", async () => {
     const page = await openPage({ projects: [SHOP], open: "ws-1" });
     await finish(page, "npm install");

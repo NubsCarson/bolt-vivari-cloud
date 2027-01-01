@@ -5,7 +5,11 @@ import type {
   VivariPreviewState,
   VivariSelectedElement,
 } from "@repo/contracts";
-import { VIVARI_PREVIEW_BRIDGE_HOST, VIVARI_PREVIEW_CHECK_TIMEOUT_MS } from "./constants.ts";
+import {
+  VIVARI_PREVIEW_BRIDGE_HOST,
+  VIVARI_PREVIEW_CHECK_TIMEOUT_MS,
+  VIVARI_PREVIEW_WINDOW_PARAM,
+} from "./constants.ts";
 
 export interface PreviewOriginOptions {
   readonly explicitPreviewOrigin?: string;
@@ -314,6 +318,15 @@ function parsePreviewCheckResult(raw: unknown): VivariPreviewCheckResult | null 
     hasViteOverlay: candidate.hasViteOverlay,
     checkedAt,
   };
+}
+
+export function buildWindowPreviewUrl(baseUrl: string, windowToken: string | null): string {
+  if (!windowToken) {
+    return baseUrl;
+  }
+  const url = new URL(baseUrl);
+  url.searchParams.set(VIVARI_PREVIEW_WINDOW_PARAM, windowToken);
+  return url.href;
 }
 
 export function buildReloadedPreviewUrl(baseUrl: string, reloadNonce: number): string {

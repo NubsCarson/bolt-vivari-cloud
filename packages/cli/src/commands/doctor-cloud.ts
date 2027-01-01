@@ -253,7 +253,7 @@ export function inspectVivariReadiness(appDir: string): DoctorCloudReport["vivar
   const previewBridgeReady =
     fs.existsSync(swPath) &&
     fs.existsSync(bridgePath) &&
-    fs.readFileSync(bridgePath, "utf8").includes("visibilitychange") &&
+    fs.readFileSync(bridgePath, "utf8").includes('"vv-bridge-ready", token') &&
     fs.existsSync(path.join(previewDir, "__vv-preview-boot.html"));
   const inspectorInjected =
     previewBridgeReady && fs.readFileSync(swPath, "utf8").includes("BOLT_PREVIEW_CHECK");

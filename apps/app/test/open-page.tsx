@@ -69,7 +69,7 @@ export interface OpenPage {
   readonly folder: Map<string, string>;
   readonly sandbox: TestFolder;
   readonly commands: readonly RunningCommand[];
-  readonly serverReady: () => void;
+  readonly serverReady: (url?: string) => void;
   readonly closePort: () => void;
   readonly answer: (...events: readonly WorkspaceSseEvent[]) => Promise<void>;
 }
@@ -197,7 +197,7 @@ function createSandbox() {
     onFsChange: () => () => undefined,
     teardown: () => undefined,
   };
-  return { sandbox, state, commands, serverReady: () => onReady?.(5173, "about:blank"), closePort: () => onClose?.(5173) };
+  return { sandbox, state, commands, serverReady: (url = "about:blank") => onReady?.(5173, url), closePort: () => onClose?.(5173) };
 }
 
 export async function openPage(options: {

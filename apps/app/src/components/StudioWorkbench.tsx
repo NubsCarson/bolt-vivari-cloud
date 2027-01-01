@@ -99,7 +99,9 @@ function resolvePreviewSrc(baseUrl: string | null, rawPath: string): string | nu
     const normalizedSub = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
     const basePath = parsedBase.pathname.replace(/\/+$/, "");
     if (basePath.startsWith("/preview/")) {
-      return `${parsedBase.origin}${basePath}${normalizedSub}`;
+      const target = new URL(`${parsedBase.origin}${basePath}${normalizedSub}`);
+      target.search = [target.search, parsedBase.search].map((part) => part.slice(1)).filter(Boolean).join("&");
+      return target.href;
     }
     return new URL(normalizedSub, parsedBase.origin).toString();
   } catch {

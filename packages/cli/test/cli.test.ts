@@ -973,7 +973,7 @@ describe("project CLI", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
-  test("prepare-vivari updates an older preview bridge, so the tab that comes to the front asks for the preview again", async () => {
+  test("prepare-vivari updates an older preview bridge, so each window gives its name and the tab that comes to the front asks for the preview again", async () => {
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "prepare-bridge-test-"));
     try {
       const appDir = path.join(scratch, "apps/app");
@@ -988,7 +988,14 @@ describe("project CLI", () => {
       write(".cache/vivari-preview/__vv-preview-boot.html", "boot");
       write(
         ".cache/vivari-preview/__vv-bridge.html",
-        "<script>\n        function toIde(msg) { asked.push(msg.type); }\n        var announced = false;\n        function ready() { announced = true; toIde({ type: \"vv-bridge-ready\" }); }\n</script>\n",
+        `<script>
+        var swUrl = params.get("sw") || "/sw.js";
+        function toIde(msg) { asked.push(msg.type); told.push(msg); }
+        function connect(port) { sw.postMessage({ type: "vv-connect" }, [port]); }
+        var announced = false;
+        function ready() { announced = true; toIde({ type: "vv-bridge-ready" }); connect({}); }
+</script>
+`,
       );
       const prepare = () =>
         runCli({
@@ -1005,8 +1012,19 @@ describe("project CLI", () => {
 
       const asked: string[] = [];
       const page = Object.assign(new EventTarget(), { visibilityState: "visible" });
-      const sandbox: { asked: string[]; document: typeof page; ready?: () => void } = { asked, document: page };
-      vm.runInNewContext(prepared.replace(/<\/?script>/g, ""), sandbox);
+      const openBridge = () => {
+        const told: { readonly type: string; readonly token?: string }[] = [];
+        const sandbox: { readonly told: typeof told; ready?: () => void } = { told };
+        vm.runInNewContext(prepared.replace(/<\/?script>/g, ""), Object.assign(sandbox, {
+          asked,
+          document: page,
+          params: new URLSearchParams(),
+          crypto,
+          sw: { postMessage: (message: (typeof told)[number]) => told.push(message) },
+        }));
+        return sandbox;
+      };
+      const sandbox = openBridge();
       const turn = (visibilityState: string) => {
         page.visibilityState = visibilityState;
         page.dispatchEvent(new Event("visibilitychange"));
@@ -1018,6 +1036,13 @@ describe("project CLI", () => {
       expect(asked).toEqual(["vv-bridge-ready"]);
       turn("visible");
       expect(asked).toEqual(["vv-bridge-ready", "vv-need-connect"]);
+      const [ready, connect] = sandbox.told;
+      expect([ready?.type, connect?.type]).toEqual(["vv-bridge-ready", "vv-connect"]);
+      expect(ready?.token).toMatch(/^[\w-]{36}$/);
+      expect(connect?.token).toBe(ready?.token);
+      const other = openBridge();
+      other.ready?.();
+      expect(other.told[0]?.token).not.toBe(ready?.token);
     } finally {
       fs.rmSync(scratch, { recursive: true, force: true });
     }

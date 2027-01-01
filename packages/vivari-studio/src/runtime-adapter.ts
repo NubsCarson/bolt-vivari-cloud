@@ -1,7 +1,7 @@
 import { Vivari, type ExportResult, type FileSystemTree, type SpawnOptions, type VivariProcess } from "@vivari/core";
 import { VIVARI_REQUEST_SHIM_FILENAME, VIVARI_STUDIO_WORKDIR } from "./constants.ts";
 import { normalizeProjectPath, parentDirectoryPath, resolveWorkspacePath } from "./fs-helpers.ts";
-import { resolvePreviewOrigin, type PreviewOriginOptions } from "./preview-bridge.ts";
+import { buildWindowPreviewUrl, resolvePreviewOrigin, type PreviewOriginOptions } from "./preview-bridge.ts";
 import { buildVivariRequestPreloadSource } from "./request-shim.ts";
 
 export interface VivariRuntimeProcess {
@@ -63,15 +63,27 @@ function wrapVivariProcess(proc: VivariProcess): VivariRuntimeProcess {
   };
 }
 
+interface BridgeReadyMessage {
+  readonly type?: unknown;
+  readonly token?: unknown;
+}
+
+// spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
 export async function bootVivariRuntime(options: VivariAdapterOptions = {}): Promise<VivariWorkspaceRuntime> {
   const workdir = options.workdir ?? VIVARI_STUDIO_WORKDIR;
   const previewOrigin = resolvePreviewOrigin(options);
+  let windowToken: string | null = null;
+  const onBridgeReady = (event: MessageEvent<BridgeReadyMessage | null>) => {
+    if (event.origin !== previewOrigin || event.data?.type !== "vv-bridge-ready") return;
+    if (typeof event.data.token === "string") windowToken = event.data.token;
+  };
+  window.addEventListener("message", onBridgeReady);
   const vivari = await Vivari.boot({
     previewOrigin,
     previewPopout: "isolated",
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.timeout !== undefined ? { timeout: options.timeout } : {}),
-  });
+  }).finally(() => window.removeEventListener("message", onBridgeReady));
 
   await vivari.fs.mkdir(workdir, { recursive: true });
   const shimPath = `${workdir}/${VIVARI_REQUEST_SHIM_FILENAME}`;
@@ -143,7 +155,7 @@ export async function bootVivariRuntime(options: VivariAdapterOptions = {}): Pro
       return vivari.attachPreview(frame);
     },
     onServerReady(listener: (port: number, baseUrl: string) => void): () => void {
-      return vivari.on("server-ready", listener);
+      return vivari.on("server-ready", (port, baseUrl) => listener(port, buildWindowPreviewUrl(baseUrl, windowToken)));
     },
     onPortClose(listener: (port: number) => void): () => void {
       return vivari.on("port", (port, kind) => {
