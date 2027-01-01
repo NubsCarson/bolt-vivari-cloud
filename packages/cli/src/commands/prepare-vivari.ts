@@ -50,8 +50,30 @@ async function saveWindows() {
   pruneRouting(await self.clients.matchAll({ type: "all", includeUncontrolled: true }));
   await writeConfig(WINDOWS_KEY, { tokens: [...kernelByToken], frames: [...frameKernel] });
 }
+const leavingPages = new Map();
+const unknownFrames = new Map();
+async function rememberLeavingPage(source, url) {
+  await loadWindows();
+  const bridge = frameKernel.get(source.id);
+  if (bridge) leavingPages.set(url, { bridge, until: Date.now() + 2000 });
+}
+async function findLeavingPage(frameId, url) {
+  await loadWindows();
+  const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  if (frameKernel.has(frameId) || clients.filter(isBridgeClient).length < 2) return;
+  for (let i = 0; i < 4 && !leavingPages.has(url); i++) await new Promise((r) => setTimeout(r, 50));
+  const page = leavingPages.get(url);
+  leavingPages.delete(url);
+  if (page && Date.now() < page.until) rememberFrame(frameId, page.bridge);
+}
+function learnWindow({ request, clientId, resultingClientId: frameId }, url) {
+  if (request.mode !== "navigate" || clientId || !frameId || url.searchParams.has(WINDOW_PARAM)) return;
+  const search = findLeavingPage(frameId, url.href).finally(() => unknownFrames.delete(frameId));
+  unknownFrames.set(frameId, search);
+}
 async function ownWindow(frameId) {
   await loadWindows();
+  await unknownFrames.get(frameId);
   const id = frameId && frameKernel.get(frameId);
   const bridge = id && (await self.clients.get(id));
   if (!bridge) return null;
@@ -78,6 +100,7 @@ async function openInOwnWindow(event, url) {
 const SW_RELOADED_PAGE = `
 async function openReloadedPage(event, url) {
   await loadWindows();
+  await unknownFrames.get(event.resultingClientId);
   const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
   const bridges = clients.filter(isBridgeClient);
   const own = frameKernel.get(event.clientId) || frameKernel.get(event.resultingClientId);
@@ -109,6 +132,7 @@ async function openOutsideFile(request) {
 }
 `;
 const SW_OUTSIDE_FILE = "  if (url.origin !== self.location.origin) return; // never touch cross-origin\n";
+const SW_CLAIM = '  if (d && d.type === "vv-claim") {\n';
 const SW_CONNECTING_POLICY = '          "Cross-Origin-Embedder-Policy": "credentialless",\n';
 const SW_PAGE_POLICY = '    respHeaders.set("Cross-Origin-Embedder-Policy", "credentialless");\n';
 const SW_OTHER_PAGE = '  if (event.request.mode === "navigate") return;\n';
@@ -166,7 +190,16 @@ ${SW_OTHER_PAGE}`,
     }
     return;
   }
+  learnWindow(event, url);
 `,
+  ],
+  [
+    SW_CLAIM,
+    `  if (d && d.type === "vv-leaving" && event.source) {
+    event.waitUntil(rememberLeavingPage(event.source, d.url));
+    return;
+  }
+${SW_CLAIM}`,
   ],
   [SW_CONNECTING_POLICY, SW_CONNECTING_POLICY.replace('"credentialless"', "PAGE_POLICY")],
   [SW_PAGE_POLICY, SW_PAGE_POLICY.replace('"credentialless"', "PAGE_POLICY")],

@@ -135,6 +135,14 @@ class PreviewBrowser {
     return { status: answer.status, address: answer.headers.get("location") };
   }
 
+  leave(frame: string, address: string): void {
+    this.handlers.get("message")?.({
+      data: { type: "vv-leaving", url: new URL(address, ORIGIN).href },
+      source: { id: frame },
+      waitUntil: () => undefined,
+    });
+  }
+
   async policies(): Promise<{ readonly page: string | null; readonly outsidePicture: string | null }> {
     const page = await this.ask(`${ORIGIN}/preview/5173/`, { mode: "navigate", clientId: "", resultingClientId: "page" });
     const picture = await this.ask("https://pictures.example.test/cat.png", {
@@ -246,6 +254,19 @@ describe("the prepared preview worker with two projects in two windows", () => {
     expect(await browser.reloadAt("/about")).toEqual(nowhere);
     expect(await browser.reloadAt("/about", water.frame)).toEqual({ status: 307, address: "/preview/5174/about" });
     expect(await browser.reloadAt("/about", dice.frame)).toEqual({ status: 307, address: "/preview/5173/about" });
+  });
+
+  test("a browser that does not say where a link was pressed still opens it in the right window, because the page says so", async () => {
+    const { browser } = openBoth();
+    const water = await browser.open("/preview/5173/?_vv_window=w");
+    const dice = await browser.open("/preview/5173/?_vv_window=d");
+    browser.leave(water.frame, "/preview/5173/next");
+    browser.leave(dice.frame, "/preview/5173/other");
+    expect((await browser.open("/preview/5173/other")).app).toBe("dice");
+    expect((await browser.open("/preview/5173/next")).app).toBe("water");
+    browser.leave(water.frame, "/about");
+    expect(await browser.reloadAt("/about")).toEqual({ status: 307, address: "/preview/5173/about" });
+    expect(await browser.reloadAt("/about")).toEqual({ status: 404, address: null });
   });
 
   test("a closed window takes nothing with it, and a page that gives no name is served as before", async () => {

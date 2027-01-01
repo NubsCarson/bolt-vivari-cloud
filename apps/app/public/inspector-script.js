@@ -540,6 +540,14 @@
     }
   });
 
+  if (win.navigation) {
+    win.navigation.addEventListener("navigate", (event) => {
+      const worker = win.navigator.serviceWorker && win.navigator.serviceWorker.controller;
+      if (!worker || event.destination.sameDocument) return;
+      worker.postMessage({ type: "vv-leaving", url: event.destination.url.split("#")[0] });
+    });
+  }
+
   const currentHref = win.location ? win.location.href : "";
   if (doc && doc.readyState === "loading") {
     doc.addEventListener(
