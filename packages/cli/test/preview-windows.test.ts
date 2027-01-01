@@ -100,12 +100,13 @@ class PreviewBrowser {
   async open(address: string, from = ""): Promise<{ readonly frame: string; readonly address: string; readonly app: string }> {
     this.frames += 1;
     const frame = `frame ${String(this.frames)}`;
-    const load = (url: string) => this.ask(url, { mode: "navigate", clientId: from, resultingClientId: frame });
+    const referrer = this.clients.get(from)?.url ?? "";
+    const load = (url: string) => this.ask(url, { mode: "navigate", clientId: from, resultingClientId: frame, referrer });
     let url = new URL(address, ORIGIN).href;
     let answer = await load(url);
-    if (answer.status === 302) {
+    while (answer.status === 302 || answer.status === 307) {
       expect(answer.headers.get("cross-origin-resource-policy")).toBe("cross-origin");
-      url = answer.headers.get("location") ?? "";
+      url = new URL(answer.headers.get("location") ?? "", ORIGIN).href;
       answer = await load(url);
     }
     this.clients.set(frame, { id: frame, url, frameType: "nested", postMessage: () => undefined });
@@ -118,12 +119,17 @@ class PreviewBrowser {
 
   private ask(
     url: string,
-    { mode, ...ids }: { readonly mode: string; readonly clientId: string; readonly resultingClientId: string },
+    { mode, referrer = "", ...ids }: {
+      readonly mode: string;
+      readonly referrer?: string;
+      readonly clientId: string;
+      readonly resultingClientId: string;
+    },
   ): Promise<Response> {
     return new Promise((resolve) => {
       this.handlers.get("fetch")?.({
         ...ids,
-        request: { url, mode, method: "GET", referrer: "", headers: new Headers() },
+        request: { url, mode, method: "GET", referrer, headers: new Headers() },
         waitUntil: () => undefined,
         respondWith: (answer) => void answer.then(resolve),
       });
@@ -176,6 +182,14 @@ describe("the prepared preview worker with two projects in two windows", () => {
     expect((await browser.open("/preview/5173/?_vv_window=w&_vv_reload=2")).address).toBe("/preview/5173/?_vv_reload=2");
     const typed = "/preview/5173/list?q=a%20b&open&tag=x+y";
     expect((await browser.open(`${typed}&_vv_window=w#top`)).address).toBe(`${typed}#top`);
+  });
+
+  test("a link to a root address opens that page of the app, in the window it was pressed in", async () => {
+    const { browser } = openBoth();
+    const { frame } = await browser.open("/preview/5173/?_vv_window=w");
+    expect(await browser.open("/", frame)).toMatchObject({ address: "/preview/5173/", app: "water" });
+    browser.stopWorker();
+    expect(await browser.open("/about?tab=1", frame)).toMatchObject({ address: "/preview/5173/about?tab=1", app: "water" });
   });
 
   test("a closed window takes nothing with it, and a page that gives no name is served as before", async () => {
