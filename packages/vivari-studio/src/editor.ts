@@ -96,9 +96,9 @@ function buildEditorColors(theme: "light" | "dark"): Extension {
         lineHeight: "1.6",
       },
       ".cm-gutters": {
-        backgroundColor: "transparent",
+        backgroundColor: "var(--background, Canvas)",
         borderRight: "1px solid var(--border, currentColor)",
-        opacity: "0.75",
+        color: "var(--muted-foreground, GrayText)",
       },
       ".cm-activeLine": {
         backgroundColor: theme === "dark" ? "rgba(255, 255, 255, 0.04)" : "rgba(0, 0, 0, 0.035)",

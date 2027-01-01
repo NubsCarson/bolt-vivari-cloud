@@ -138,6 +138,31 @@ describe("the Code tab after a look at something else", () => {
     expect(savedApp(app)).toBe(BAKERY.files["src/App.tsx"]);
   });
 
+  it("hides the code behind the line numbers when it is scrolled sideways, in light and dark", async () => {
+    const wide = `export const App = () => <h1>${"Shop ".repeat(60)}</h1>;`;
+    const app = await openPage({ projects: [{ ...SHOP, files: { ...APP_FILES, "src/App.tsx": wide } }], open: "ws-1" });
+    await openCode(app);
+    const part = (selector: string) => {
+      const element = app.container.querySelector<HTMLElement>(selector);
+      if (!element) throw new Error("The editor shows its line numbers");
+      return element;
+    };
+    const backgrounds: string[] = [];
+    for (const theme of ["light", "dark"] as const) {
+      await act(async () => {
+        app.store.setTheme(theme);
+        await settle();
+      });
+      part(".cm-scroller").scrollLeft = 120;
+      expect(part(".cm-gutters").getBoundingClientRect().right).toBeGreaterThan(part(".cm-line").getBoundingClientRect().left);
+      const { backgroundColor, opacity } = getComputedStyle(part(".cm-gutters"));
+      expect([backgroundColor, opacity]).toEqual([getComputedStyle(part('[data-scroll="editor"]')).backgroundColor, "1"]);
+      backgrounds.push(backgroundColor);
+    }
+    expect(new Set(backgrounds).size).toBe(2);
+    expect(backgrounds.join()).not.toMatch(/transparent|rgba|\//);
+  });
+
   it("keeps the newest line of the Console in view and the cursor in the command field", async () => {
     const app = await openPage({ projects: [SHOP], open: "ws-1" });
     await tab("Console");
