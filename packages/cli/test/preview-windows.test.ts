@@ -14,6 +14,7 @@ interface PreviewRequest {
   readonly mode: string;
   readonly method: string;
   readonly referrer: string;
+  readonly destination: string;
   readonly headers: Headers;
 }
 interface ReplyPort {
@@ -73,6 +74,7 @@ class PreviewBrowser {
       MessageChannel: ReplyChannel,
       setTimeout: (run: () => void, ms: number) => (ms < 1000 ? Promise.resolve().then(run) : null),
       clearTimeout: () => undefined,
+      fetch: () => Promise.resolve(new Response("", { status: 404 })),
       URL,
       Response,
       Headers,
@@ -117,10 +119,18 @@ class PreviewBrowser {
     return (await this.ask(new URL(file, ORIGIN).href, { mode: "cors", clientId, resultingClientId })).text();
   }
 
+  async reloadAt(address: string, clientId = ""): Promise<{ readonly status: number; readonly address: string | null }> {
+    this.frames += 1;
+    const ids = { clientId, resultingClientId: `frame ${String(this.frames)}` };
+    const answer = await this.ask(new URL(address, ORIGIN).href, { mode: "navigate", destination: "iframe", ...ids });
+    return { status: answer.status, address: answer.headers.get("location") };
+  }
+
   private ask(
     url: string,
-    { mode, referrer = "", ...ids }: {
+    { mode, referrer = "", destination = "", ...ids }: {
       readonly mode: string;
+      readonly destination?: string;
       readonly referrer?: string;
       readonly clientId: string;
       readonly resultingClientId: string;
@@ -129,7 +139,7 @@ class PreviewBrowser {
     return new Promise((resolve) => {
       this.handlers.get("fetch")?.({
         ...ids,
-        request: { url, mode, method: "GET", referrer, headers: new Headers() },
+        request: { url, mode, method: "GET", referrer, destination, headers: new Headers() },
         waitUntil: () => undefined,
         respondWith: (answer) => void answer.then(resolve),
       });
@@ -190,6 +200,27 @@ describe("the prepared preview worker with two projects in two windows", () => {
     expect(await browser.open("/", frame)).toMatchObject({ address: "/preview/5173/", app: "water" });
     browser.stopWorker();
     expect(await browser.open("/about?tab=1", frame)).toMatchObject({ address: "/preview/5173/about?tab=1", app: "water" });
+  });
+
+  test("an app that reloads itself on its own address comes back in the preview, also after the browser stopped the worker", async () => {
+    const browser = new PreviewBrowser(source);
+    browser.openWindow("water", "w");
+    await browser.open("/preview/5173/?_vv_window=w");
+    const back = { status: 307, address: "/preview/5173/about?tab=1" };
+    expect(await browser.reloadAt("/about?tab=1")).toEqual(back);
+    browser.stopWorker();
+    expect(await browser.reloadAt("/about?tab=1")).toEqual(back);
+  });
+
+  test("with two windows open it comes back only when its window is known, never as the app of the other one", async () => {
+    const { browser } = openBoth();
+    const nowhere = { status: 404, address: null };
+    const dice = await browser.open("/preview/5173/?_vv_window=d");
+    expect(await browser.reloadAt("/about")).toEqual(nowhere);
+    const water = await browser.open("/preview/5174/?_vv_window=w");
+    expect(await browser.reloadAt("/about")).toEqual(nowhere);
+    expect(await browser.reloadAt("/about", water.frame)).toEqual({ status: 307, address: "/preview/5174/about" });
+    expect(await browser.reloadAt("/about", dice.frame)).toEqual({ status: 307, address: "/preview/5173/about" });
   });
 
   test("a closed window takes nothing with it, and a page that gives no name is served as before", async () => {

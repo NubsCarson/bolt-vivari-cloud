@@ -75,6 +75,29 @@ async function openInOwnWindow(event, url) {
   });
 }
 `;
+const SW_RELOADED_PAGE = `
+async function openReloadedPage(event, url) {
+  await loadWindows();
+  const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  const bridges = clients.filter(isBridgeClient);
+  const own = frameKernel.get(event.clientId) || frameKernel.get(event.resultingClientId);
+  const bridge = own ? bridges.find((c) => c.id === own) : bridges.length === 1 && bridges[0];
+  const pages = clients.filter((c) => bridge && isPreviewClient(c) && frameKernel.get(c.id) === bridge.id);
+  const prefixes = new Set(pages.map((c) => previewPrefixOfReferrer(c.url)));
+  const [prefix] = prefixes;
+  if (prefixes.size !== 1 || !prefix) return passThrough(event, url);
+  rememberFrame(event.resultingClientId, bridge.id);
+  return new Response(null, {
+    status: 307,
+    headers: {
+      Location: prefix + url.pathname + url.search,
+      "Cross-Origin-Embedder-Policy": "require-corp",
+      "Cross-Origin-Resource-Policy": "cross-origin",
+    },
+  });
+}
+`;
+const SW_OTHER_PAGE = '  if (event.request.mode === "navigate") return;\n';
 const SW_CONNECT = "    if (kernelPort) kernelPort.onmessage = onKernelPortMessage;\n";
 const SW_SINK = "async function resolveKernelSink(event, hintKernelId) {\n";
 const SW_PREVIEW_URL = "    let kernel = null;\n    if (url.searchParams.has(KERNEL_PARAM)) {\n";
@@ -85,7 +108,7 @@ const SW_ROOT_LINK = `                Location: prefix + url.pathname + url.sear
 const SW_REFERRER_FRAME = "    const known = event.clientId && frameKernel.get(event.clientId);\n";
 
 const SW_WINDOW_PATCHES: readonly SourcePatch[] = [
-  [`${SW_REMEMBER_FRAME}}\n`, `${SW_REMEMBER_FRAME}  saveWindows();\n}\n${SW_WINDOWS}`],
+  [`${SW_REMEMBER_FRAME}}\n`, `${SW_REMEMBER_FRAME}  saveWindows();\n}\n${SW_WINDOWS}${SW_RELOADED_PAGE}`],
   [
     SW_CONNECT,
     `${SW_CONNECT}    if (kernelPort && typeof d.token === "string" && event.source) {
@@ -110,6 +133,14 @@ const SW_WINDOW_PATCHES: readonly SourcePatch[] = [
 ${SW_PREVIEW_URL}`,
   ],
   [SW_NEW_FRAME, "  if (sink.clientId && event.resultingClientId) {\n"],
+  [
+    SW_OTHER_PAGE,
+    `  if (event.request.mode === "navigate" && event.request.destination === "iframe") {
+    event.respondWith(openReloadedPage(event, url));
+    return;
+  }
+${SW_OTHER_PAGE}`,
+  ],
   [SW_REFERRER_FRAME, `    await loadWindows();\n${SW_REFERRER_FRAME}`],
   [`${SW_ROOT_LINK}"same-origin",\n`, `${SW_ROOT_LINK}"cross-origin",\n`],
 ];
