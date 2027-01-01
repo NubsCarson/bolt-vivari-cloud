@@ -51,6 +51,12 @@ interface DiffLine {
   readonly newLine: number | null;
 }
 
+interface UnifiedDiff {
+  readonly lines: readonly DiffLine[];
+  readonly added: number;
+  readonly removed: number;
+}
+
 interface ContentSearchMatch {
   readonly key: string;
   readonly path: string;
@@ -66,6 +72,7 @@ interface UploadReport {
 
 const MAX_UPLOAD_BYTES = 512 * 1024;
 const MAX_SEARCH_MATCHES = 80;
+const MAX_COMPARED_LINE_PAIRS = 1_000_000;
 
 function cleanFilePath(rawPath: string): string {
   return rawPath
@@ -146,17 +153,11 @@ function searchAcrossFiles(
   return matches;
 }
 
-function computeUnifiedDiff(beforeText: string, afterText: string): {
-  readonly lines: readonly DiffLine[];
-  readonly added: number;
-  readonly removed: number;
-} {
-  const before = beforeText.length === 0 ? [] : beforeText.split("\n");
-  const after = afterText.length === 0 ? [] : afterText.split("\n");
+function compareChangedLines(before: readonly string[], after: readonly string[]): UnifiedDiff {
   const m = before.length;
   const n = after.length;
 
-  if (m * n > 40_000) {
+  if (m * n > MAX_COMPARED_LINE_PAIRS) {
     const lines: DiffLine[] = [
       ...before.map((text, idx) => ({
         key: `del:${String(idx)}`,
@@ -261,6 +262,39 @@ function computeUnifiedDiff(beforeText: string, afterText: string): {
   }
 
   return { lines, added, removed };
+}
+
+function computeUnifiedDiff(beforeText: string, afterText: string): UnifiedDiff {
+  const before = beforeText.length === 0 ? [] : beforeText.split("\n");
+  const after = afterText.length === 0 ? [] : afterText.split("\n");
+  const shorter = Math.min(before.length, after.length);
+  let start = 0;
+  while (start < shorter && before[start] === after[start]) start += 1;
+  let sameEnd = 0;
+  while (sameEnd < shorter - start && before.at(-1 - sameEnd) === after.at(-1 - sameEnd)) sameEnd += 1;
+  const oldEnd = before.length - sameEnd;
+  const newEnd = after.length - sameEnd;
+
+  const sameLine = (text: string, oldLine: number, newLine: number): DiffLine => ({
+    key: `line:${String(oldLine)}`,
+    kind: "same",
+    text,
+    oldLine,
+    newLine,
+  });
+  const changed = compareChangedLines(before.slice(start, oldEnd), after.slice(start, newEnd));
+  return {
+    ...changed,
+    lines: [
+      ...before.slice(0, start).map((text, idx) => sameLine(text, idx + 1, idx + 1)),
+      ...changed.lines.map((line) => ({
+        ...line,
+        oldLine: line.oldLine === null ? null : line.oldLine + start,
+        newLine: line.newLine === null ? null : line.newLine + start,
+      })),
+      ...before.slice(oldEnd).map((text, idx) => sameLine(text, oldEnd + idx + 1, newEnd + idx + 1)),
+    ],
+  };
 }
 
 function downloadSingleFile(filePath: string, content: string): void {

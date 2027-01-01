@@ -71,6 +71,48 @@ describe("parts of the Studio", () => {
   });
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
+  it("marks only the changed lines of a long file in the diff", () => {
+    const openEditor = () => ({ attach: () => undefined, show: () => undefined, showLine: () => undefined });
+    const show = (before: readonly string[], after: readonly string[]) => {
+      const files = { "src/App.tsx": after.join("\n") };
+      act(() =>
+        root.render(
+          <StudioCodeView
+            fileTree={buildLocalFileTree(files)}
+            files={files}
+            baselineFiles={{ "src/App.tsx": before.join("\n") }}
+            selectedFilePath="src/App.tsx"
+            theme="dark"
+            openEditor={openEditor}
+            onSelectFile={() => undefined}
+            onChangeContent={() => undefined}
+          />,
+        ),
+      );
+      if (!container.querySelector(".whitespace-pre")) press("Diff");
+      const rows = [...container.querySelectorAll(".whitespace-pre")].map((row) => [...row.children].map((cell) => cell.textContent));
+      return { rows: rows.length, changed: rows.filter((cells) => cells[2] !== " ").map((cells) => cells.join("|")) };
+    };
+    const long = (count: number) => Array.from({ length: count }, (_, index) => (index % 5 ? `line ${String(index + 1)}` : ""));
+
+    expect(show(long(250), long(250).with(41, "A new title"))).toEqual({
+      rows: 251,
+      changed: ["42||-|line 42", "|42|+|A new title"],
+    });
+    expect(container.textContent).toContain("+1 -1");
+
+    expect(show(long(600), long(600).with(2, "near the start").toSpliced(590, 1, "near the end", "one more"))).toEqual({
+      rows: 603,
+      changed: ["3||-|line 3", "|3|+|near the start", "591||-|", "|591|+|near the end", "|592|+|one more"],
+    });
+    expect(container.textContent).toContain("+3 -2");
+
+    expect(show(long(300), long(300).toSpliced(120, 0, "added"))).toEqual({ rows: 301, changed: ["|121|+|added"] });
+    expect(show(long(300), long(300))).toEqual({ rows: 300, changed: [] });
+    expect(container.textContent).toContain("No changes from baseline");
+  });
+
+  // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("offers Stop in the Console only while a command runs", async () => {
     const running = Promise.withResolvers<void>();
     const stopped = vi.fn(() => running.resolve());
