@@ -114,7 +114,7 @@ function localVivariPreview(): Plugin {
       }
       const isScript = pathname === "/sw.js";
       res.setHeader("Content-Type", isScript ? "text/javascript" : "text/html; charset=utf-8");
-      res.setHeader("Cross-Origin-Embedder-Policy", "credentialless");
+      res.setHeader("Cross-Origin-Embedder-Policy", isScript ? "credentialless" : "require-corp");
       res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
       res.setHeader("Service-Worker-Allowed", "/");
       const cacheFile = path.resolve(import.meta.dirname, ".cache/vivari-preview", pathname.slice(1));

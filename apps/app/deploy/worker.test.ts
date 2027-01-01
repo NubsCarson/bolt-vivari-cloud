@@ -391,7 +391,7 @@ test(
     );
     expect(previewBridge.status).toBe(200);
     expect(previewBridge.headers["content-type"]).toContain("text/html");
-    expect(previewBridge.headers["cross-origin-embedder-policy"]).toBe("credentialless");
+    expect(previewBridge.headers["cross-origin-embedder-policy"]).toBe("require-corp");
     expect(previewBridge.headers["cross-origin-resource-policy"]).toBe("cross-origin");
     expect(previewBridge.headers["service-worker-allowed"]).toBe("/");
     expect(previewBridge.headers["x-frame-options"]).toBeUndefined();
@@ -403,7 +403,7 @@ test(
     );
     expect(previewBoot.status).toBe(200);
     expect(previewBoot.headers["content-type"]).toContain("text/html");
-    expect(previewBoot.headers["cross-origin-embedder-policy"]).toBe("credentialless");
+    expect(previewBoot.headers["cross-origin-embedder-policy"]).toBe("require-corp");
     expect(previewBoot.headers["cross-origin-resource-policy"]).toBe("cross-origin");
     expect(previewBoot.headers["service-worker-allowed"]).toBe("/");
     expect(previewBoot.headers["x-frame-options"]).toBeUndefined();
@@ -413,7 +413,7 @@ test(
       httpRequestWithHost(url, "/preview/5173/", "preview.vibecel.dev"),
     );
     expect(previewStandaloneRoute.status).toBe(200);
-    expect(previewStandaloneRoute.headers["cross-origin-embedder-policy"]).toBe("credentialless");
+    expect(previewStandaloneRoute.headers["cross-origin-embedder-policy"]).toBe("require-corp");
     expect(previewStandaloneRoute.headers["cross-origin-resource-policy"]).toBe("cross-origin");
     expect(previewStandaloneRoute.headers["service-worker-allowed"]).toBe("/");
     expect(previewStandaloneRoute.headers["x-frame-options"]).toBeUndefined();

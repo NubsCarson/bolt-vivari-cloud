@@ -7,6 +7,11 @@ import { commands, runCli } from "../src/index.ts";
 import { keepPreviewWindowsApart, namePreviewBridge } from "../src/commands/prepare-vivari.ts";
 
 const ORIGIN = "https://preview.example.test";
+const ENGINE = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko)";
+const CHROME = `${ENGINE} Chrome/159.0.0.0 Safari/537.36`;
+const SAFARI = `${ENGINE} Version/27.0 Safari/605.1.15`;
+const CHROME_ON_IPHONE = `${ENGINE} CriOS/159.0.0.0 Mobile/15E148 Safari/604.1`;
+const FIREFOX = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:160.0) Gecko/20100101 Firefox/160.0";
 const templateRoot = path.resolve(import.meta.dirname, "../../..");
 
 interface PreviewRequest {
@@ -47,10 +52,12 @@ class PreviewBrowser {
   private readonly clients = new Map<string, Client>();
   private readonly saved = new Map<string, string>();
   private handlers = new Map<string, (event: WorkerEvent) => void>();
+  private readonly userAgent: string;
   private frames = 0;
 
-  constructor(source: string) {
+  constructor(source: string, userAgent = CHROME) {
     this.source = source;
+    this.userAgent = userAgent;
     this.stopWorker();
   }
 
@@ -62,6 +69,7 @@ class PreviewBrowser {
     };
     const worker = {
       location: new URL(`${ORIGIN}/sw.js`),
+      navigator: { userAgent: this.userAgent },
       addEventListener: (type: string, handler: (event: WorkerEvent) => void) => this.handlers.set(type, handler),
       clients: {
         get: (id: string) => Promise.resolve(this.clients.get(id)),
@@ -74,7 +82,8 @@ class PreviewBrowser {
       MessageChannel: ReplyChannel,
       setTimeout: (run: () => void, ms: number) => (ms < 1000 ? Promise.resolve().then(run) : null),
       clearTimeout: () => undefined,
-      fetch: () => Promise.resolve(new Response("", { status: 404 })),
+      fetch: (_file: unknown, options?: { readonly mode?: string }) =>
+        Promise.resolve(options?.mode === "cors" ? new Response("picture") : new Response("", { status: 404 })),
       URL,
       Response,
       Headers,
@@ -126,6 +135,20 @@ class PreviewBrowser {
     return { status: answer.status, address: answer.headers.get("location") };
   }
 
+  async policies(): Promise<{ readonly page: string | null; readonly outsidePicture: string | null }> {
+    const page = await this.ask(`${ORIGIN}/preview/5173/`, { mode: "navigate", clientId: "", resultingClientId: "page" });
+    const picture = await this.ask("https://pictures.example.test/cat.png", {
+      mode: "no-cors",
+      destination: "image",
+      clientId: "page",
+      resultingClientId: "",
+    });
+    return {
+      page: page.headers.get("cross-origin-embedder-policy"),
+      outsidePicture: picture.headers.get("cross-origin-resource-policy"),
+    };
+  }
+
   private ask(
     url: string,
     { mode, referrer = "", destination = "", ...ids }: {
@@ -137,12 +160,14 @@ class PreviewBrowser {
     },
   ): Promise<Response> {
     return new Promise((resolve) => {
+      let answer = Promise.resolve(new Response("left to the browser"));
       this.handlers.get("fetch")?.({
         ...ids,
         request: { url, mode, method: "GET", referrer, destination, headers: new Headers() },
         waitUntil: () => undefined,
-        respondWith: (answer) => void answer.then(resolve),
+        respondWith: (given) => void (answer = given),
       });
+      void answer.then(resolve);
     });
   }
 }
@@ -236,6 +261,17 @@ describe("the prepared preview worker with two projects in two windows", () => {
     expect(await browser.load("/src/App.tsx", known.frame)).toBe("water");
     water.close();
     expect(await browser.load("/src/App.tsx", known.frame)).toBe("dice");
+  });
+
+  test.for([
+    { browser: "Safari", userAgent: SAFARI, page: "require-corp", outsidePicture: "cross-origin" },
+    { browser: "Chrome on an iPhone", userAgent: CHROME_ON_IPHONE, page: "require-corp", outsidePicture: "cross-origin" },
+    { browser: "Chrome", userAgent: CHROME, page: "credentialless", outsidePicture: null },
+    { browser: "Firefox", userAgent: FIREFOX, page: "credentialless", outsidePicture: null },
+  ])("$browser gets a page it agrees to show, with pictures from other sites", async ({ userAgent, page, outsidePicture }) => {
+    const browser = new PreviewBrowser(source, userAgent);
+    browser.openWindow("water", "w");
+    expect(await browser.policies()).toEqual({ page, outsidePicture });
   });
 
   test("an SDK without the expected text stops the prepare step", () => {

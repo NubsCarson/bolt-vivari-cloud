@@ -178,7 +178,7 @@ function buildPreviewBridgeResponse(
     "content-type",
     isScript ? "text/javascript; charset=utf-8" : "text/html; charset=utf-8",
   );
-  headers.set("cross-origin-embedder-policy", "credentialless");
+  headers.set("cross-origin-embedder-policy", isScript ? "credentialless" : "require-corp");
   headers.set("cross-origin-resource-policy", "cross-origin");
   headers.set("service-worker-allowed", "/");
   headers.set("x-content-type-options", "nosniff");

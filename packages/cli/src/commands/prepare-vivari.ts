@@ -97,6 +97,20 @@ async function openReloadedPage(event, url) {
   });
 }
 `;
+const SW_SAFARI = `
+const WEBKIT = /AppleWebKit\\/(?!.*Chrom(e|ium)\\/)/.test(self.navigator.userAgent);
+const PAGE_POLICY = WEBKIT ? "require-corp" : "credentialless";
+async function openOutsideFile(request) {
+  const open = await fetch(request.url, { mode: "cors", credentials: "omit" }).catch(() => null);
+  if (!open?.ok) return fetch(request);
+  const headers = new Headers(open.headers);
+  headers.set("Cross-Origin-Resource-Policy", "cross-origin");
+  return new Response(open.body, { status: open.status, headers });
+}
+`;
+const SW_OUTSIDE_FILE = "  if (url.origin !== self.location.origin) return; // never touch cross-origin\n";
+const SW_CONNECTING_POLICY = '          "Cross-Origin-Embedder-Policy": "credentialless",\n';
+const SW_PAGE_POLICY = '    respHeaders.set("Cross-Origin-Embedder-Policy", "credentialless");\n';
 const SW_OTHER_PAGE = '  if (event.request.mode === "navigate") return;\n';
 const SW_CONNECT = "    if (kernelPort) kernelPort.onmessage = onKernelPortMessage;\n";
 const SW_SINK = "async function resolveKernelSink(event, hintKernelId) {\n";
@@ -108,7 +122,7 @@ const SW_ROOT_LINK = `                Location: prefix + url.pathname + url.sear
 const SW_REFERRER_FRAME = "    const known = event.clientId && frameKernel.get(event.clientId);\n";
 
 const SW_WINDOW_PATCHES: readonly SourcePatch[] = [
-  [`${SW_REMEMBER_FRAME}}\n`, `${SW_REMEMBER_FRAME}  saveWindows();\n}\n${SW_WINDOWS}${SW_RELOADED_PAGE}`],
+  [`${SW_REMEMBER_FRAME}}\n`, `${SW_REMEMBER_FRAME}  saveWindows();\n}\n${SW_WINDOWS}${SW_RELOADED_PAGE}${SW_SAFARI}`],
   [
     SW_CONNECT,
     `${SW_CONNECT}    if (kernelPort && typeof d.token === "string" && event.source) {
@@ -143,6 +157,19 @@ ${SW_OTHER_PAGE}`,
   ],
   [SW_REFERRER_FRAME, `    await loadWindows();\n${SW_REFERRER_FRAME}`],
   [`${SW_ROOT_LINK}"same-origin",\n`, `${SW_ROOT_LINK}"cross-origin",\n`],
+  [
+    SW_OUTSIDE_FILE,
+    `  if (url.origin !== self.location.origin) {
+    const { mode, destination } = event.request;
+    if (WEBKIT && mode === "no-cors" && ["image", "script", "style"].includes(destination)) {
+      event.respondWith(openOutsideFile(event.request));
+    }
+    return;
+  }
+`,
+  ],
+  [SW_CONNECTING_POLICY, SW_CONNECTING_POLICY.replace('"credentialless"', "PAGE_POLICY")],
+  [SW_PAGE_POLICY, SW_PAGE_POLICY.replace('"credentialless"', "PAGE_POLICY")],
 ];
 const NPM_PACK_REL = "vendor/npm-pack.bin";
 const SW_INJECTION_POINT = "const tag =\n    flag +";
