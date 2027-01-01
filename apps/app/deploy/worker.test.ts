@@ -220,6 +220,10 @@ test(
     const privacyRes = yield* Effect.promise(() => fetch(`${base}/privacy`));
     expect(privacyRes.status).toBe(200);
     expect(yield* Effect.promise(() => privacyRes.text())).toContain("Privacy Policy");
+    const previewTabRes = yield* Effect.promise(() => fetch(`${base}/full-preview`));
+    expect(previewTabRes.status).toBe(200);
+    expect(previewTabRes.headers.get("cross-origin-embedder-policy")).toBe("require-corp");
+    expect(yield* Effect.promise(() => previewTabRes.text())).toContain('title="Your app"');
 
     const vivariWorkerRes = yield* Effect.promise(() =>
       fetch(`${base}/assets/process-worker-BmvL8ir5.js`, { method: "HEAD" }),

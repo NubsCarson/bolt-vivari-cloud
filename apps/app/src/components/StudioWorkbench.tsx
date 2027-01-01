@@ -40,6 +40,7 @@ import type {
   PreviewViewport,
   StudioTab,
 } from "../state/platform-store.ts";
+import { buildPreviewTabUrl } from "../lib/preview-tab.ts";
 import { extractStudioError } from "../state/studio-errors.ts";
 import {
   findUnsentPrompt,
@@ -1039,7 +1040,7 @@ export function StudioWorkbench({ snapshot, store }: StudioWorkbenchProps) {
             previewPathDraft={previewPathDraft}
             onPreviewPathDraftChange={setPreviewPathDraft}
             onCommitPreviewPath={commitPreviewPath}
-            openUrl={previewSrc}
+            openUrl={previewSrc && buildPreviewTabUrl(previewSrc, navigator.userAgent)}
           />
 
           <TabsContent value="preview" className="flex min-h-0 flex-1 flex-col overflow-hidden">

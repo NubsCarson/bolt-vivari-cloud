@@ -255,6 +255,7 @@ describe("what the page says about the app and the AI", () => {
 
   // spec/studioSession.md, "Story: Transition from calm chat to self-healing Vivari Studio"
   it("keeps the name of its window in the address of a typed route path, and reloads that path too", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 AppleWebKit/537.36 Chrome/159.0.0.0 Safari/537.36");
     const page = await openPage({ projects: [SHOP], open: "ws-1" });
     await finish(page, "npm install");
     const APP = "http://bolt-preview.localhost:5173/preview/5173/";
